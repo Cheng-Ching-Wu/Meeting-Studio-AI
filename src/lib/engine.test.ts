@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computeVerdict, gpuUsable, sameGpu } from "./engine";
-import type { CudaDeviceProbe, ProbeReport } from "@/types/backend";
+import { computeVerdict, gpuUsable, probeMatchesHardware, sameGpu } from "./engine";
+import type { CudaDeviceProbe, HardwareReport, NvidiaDevice, ProbeReport } from "@/types/backend";
 
 const ok = { ok: true, maxAbsError: 0.05, elapsedMs: 0.1, dtype: "float16", error: null };
 const bad = { ...ok, ok: false };
@@ -46,5 +46,37 @@ describe("sameGpu", () => {
     expect(sameGpu("GPU-E40D5175-e076", "e40d5175-e076")).toBe(true);
     expect(sameGpu("GPU-a", "b")).toBe(false);
     expect(sameGpu(null, "a")).toBe(false);
+  });
+});
+
+function hw(nvidiaUuids: string[] | null, vendors: string[] = ["nvidia"]): HardwareReport {
+  return {
+    os: null, cpu: null, memory: null, disks: [], errors: [], detectedAt: "", elapsedMs: 0,
+    gpus: vendors.map((vendor) => ({ vendor })) as unknown as HardwareReport["gpus"],
+    nvidia: nvidiaUuids && {
+      driverVersion: null, cudaDriverVersion: null,
+      devices: nvidiaUuids.map((uuid, index) => ({ index, uuid }) as NvidiaDevice),
+    },
+  };
+}
+
+describe("probeMatchesHardware", () => {
+  const withUuid = (uuid: string) => ({ ...device(0, 4e9), uuid });
+  const probe = report([withUuid("aaaa")], 1);
+
+  it("keeps a probe of the same GPU", () => {
+    expect(probeMatchesHardware(probe, hw(["GPU-AAAA"]))).toBe(true);
+    expect(probeMatchesHardware(probe, null)).toBe(true);
+  });
+
+  it("drops it when the GPU was swapped, added or removed", () => {
+    expect(probeMatchesHardware(probe, hw(["GPU-bbbb"]))).toBe(false);
+    expect(probeMatchesHardware(probe, hw(["GPU-aaaa", "GPU-bbbb"]))).toBe(false);
+    expect(probeMatchesHardware(probe, hw(null, ["intel"]))).toBe(false);
+  });
+
+  it("trusts it when NVML cannot be read, or CUDA never worked", () => {
+    expect(probeMatchesHardware(probe, hw(null))).toBe(true);
+    expect(probeMatchesHardware(report([], 0), hw(["GPU-aaaa"]))).toBe(true);
   });
 });

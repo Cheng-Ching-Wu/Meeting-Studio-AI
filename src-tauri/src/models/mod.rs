@@ -9,11 +9,10 @@
 pub mod catalog;
 pub mod hf;
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -23,6 +22,7 @@ use serde_json::Value;
 use crate::credentials;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
+use crate::jobs::{JobContext, JobHandler};
 use crate::ollama::{self, OllamaStatus};
 use catalog::{CATALOG, CatalogEntry, ModelKind, Provider};
 use hf::{HfClient, HfError, RemoteFile};
@@ -108,8 +108,6 @@ pub struct ModelManager {
     hf: HfClient,
     models_dir: PathBuf,
     db: Arc<Db>,
-    /// Cancel flags of running downloads, by model id.
-    active: Mutex<HashMap<String, Arc<AtomicBool>>>,
     emit: Emit,
 }
 
@@ -135,7 +133,7 @@ fn hf_app_error(e: &HfError, entry: &CatalogEntry) -> AppError {
 
 impl ModelManager {
     pub fn new(models_dir: PathBuf, db: Arc<Db>, emit: Emit) -> AppResult<Arc<Self>> {
-        let m = Arc::new(Self { hf: HfClient::default(), models_dir, db, active: Mutex::default(), emit });
+        let m = Arc::new(Self { hf: HfClient::default(), models_dir, db, emit });
         m.db.with(|c| m.sync_catalog(c))?;
         Ok(m)
     }
@@ -188,8 +186,9 @@ impl ModelManager {
         Ok(())
     }
 
-    pub fn list(&self, ollama: Option<&OllamaStatus>) -> AppResult<Vec<ModelView>> {
-        let active: Vec<String> = self.active.lock().map(|a| a.keys().cloned().collect()).unwrap_or_default();
+    /// `downloading`: models with an unfinished download job.
+    pub fn list(&self, ollama: Option<&OllamaStatus>, downloading: &[String]) -> AppResult<Vec<ModelView>> {
+        let active = downloading;
         self.db.with(|c| {
             let mut out = Vec::with_capacity(CATALOG.len());
             for e in CATALOG {
@@ -283,71 +282,74 @@ impl ModelManager {
         (self.emit)(&ModelEvent::Changed { id: id.to_string() });
     }
 
-    fn begin(&self, id: &str) -> AppResult<Arc<AtomicBool>> {
-        let mut active = self.active.lock().map_err(|_| AppError::Internal("下載狀態鎖定失敗".into()))?;
-        if active.contains_key(id) {
-            return Err(AppError::coded("BUSY", "此模型正在下載中"));
-        }
-        let flag = Arc::new(AtomicBool::new(false));
-        active.insert(id.to_string(), flag.clone());
-        Ok(flag)
-    }
-
-    fn finish(&self, id: &str) {
-        if let Ok(mut a) = self.active.lock() {
-            a.remove(id);
-        }
-    }
-
-    pub fn cancel(&self, id: &str) -> bool {
-        self.active
-            .lock()
-            .ok()
-            .and_then(|a| a.get(id).map(|f| f.store(true, Ordering::Relaxed)))
-            .is_some()
-    }
-
-    /// Start downloading in the background. Problems that can be found
-    /// without the network (missing token, already running) fail here.
-    pub fn download(self: &Arc<Self>, id: &str) -> AppResult<()> {
+    /// Checks that need no network, done before queueing a download job.
+    pub fn check_downloadable(&self, id: &str) -> AppResult<&'static CatalogEntry> {
         let entry = catalog_entry(id)?;
-        let token = credentials::hf_token()?;
-        if entry.provider == Provider::Huggingface && entry.gated && token.is_none() {
-            return Err(hf_app_error(&HfError::TokenRequired, entry));
-        }
         if entry.provider == Provider::Bundled {
             return Err(AppError::InvalidInput("此模型已內建，不需要下載".into()));
         }
-        let cancel = self.begin(id)?;
-        self.set_status(id, "downloading", None);
-        let this = Arc::clone(self);
-        std::thread::Builder::new().name(format!("download-{id}")).spawn(move || {
-            let result = match entry.provider {
-                Provider::Huggingface => this.download_hf(entry, token.as_deref(), &cancel),
-                Provider::Ollama => this.pull_ollama(entry, &cancel),
-                Provider::Bundled => Ok(()),
-            };
-            this.finish(entry.id);
-            match result {
-                Ok(()) => {
-                    tracing::info!(id = entry.id, "model ready");
-                    this.set_status(entry.id, if entry.provider == Provider::Ollama { "not_downloaded" } else { "ready" }, None);
-                }
-                Err(e) if e.code() == "CANCELLED" => {
-                    tracing::info!(id = entry.id, "download paused");
-                    this.set_status(entry.id, if entry.provider == Provider::Ollama { "not_downloaded" } else { "paused" }, None);
-                }
-                Err(e) => {
-                    tracing::warn!(id = entry.id, code = e.code(), "download failed");
-                    this.set_status(entry.id, "error", Some(&e));
-                }
-            }
-        })?;
-        Ok(())
+        if entry.provider == Provider::Huggingface && entry.gated && credentials::hf_token()?.is_none() {
+            return Err(hf_app_error(&HfError::TokenRequired, entry));
+        }
+        Ok(entry)
     }
 
-    fn download_hf(&self, entry: &CatalogEntry, token: Option<&str>, cancel: &AtomicBool) -> AppResult<()> {
+    /// Mark a model as waiting for / in download (shown while queued too).
+    pub fn mark_downloading(&self, id: &str) {
+        self.set_status(id, "downloading", None);
+    }
+
+    /// The download itself; runs on a job thread. `report` gets a stage key
+    /// and progress (see JobContext::progress).
+    pub fn run_download(
+        &self,
+        entry: &'static CatalogEntry,
+        cancel: &AtomicBool,
+        report: &dyn Fn(&str, Option<f64>),
+    ) -> AppResult<()> {
+        self.set_status(entry.id, "downloading", None);
+        match entry.provider {
+            Provider::Huggingface => {
+                let token = credentials::hf_token()?;
+                if entry.gated && token.is_none() {
+                    return Err(hf_app_error(&HfError::TokenRequired, entry));
+                }
+                self.download_hf(entry, token.as_deref(), cancel, report)
+            }
+            Provider::Ollama => self.pull_ollama(entry, cancel, report),
+            Provider::Bundled => Ok(()),
+        }
+    }
+
+    /// Record how the download ended on the model itself.
+    pub fn finish_download(&self, entry: &CatalogEntry, result: &AppResult<()>) {
+        let ollama = entry.provider == Provider::Ollama;
+        match result {
+            Ok(()) => {
+                tracing::info!(id = entry.id, "model ready");
+                // Ollama models: installed state comes from Ollama itself.
+                self.set_status(entry.id, if ollama { "not_downloaded" } else { "ready" }, None);
+            }
+            Err(e) if e.code() == "CANCELLED" => {
+                tracing::info!(id = entry.id, "download paused");
+                self.set_status(entry.id, if ollama { "not_downloaded" } else { "paused" }, None);
+            }
+            Err(e) => {
+                tracing::warn!(id = entry.id, code = e.code(), "download failed");
+                self.set_status(entry.id, "error", Some(e));
+            }
+        }
+    }
+
+    fn download_hf(
+        &self,
+        entry: &CatalogEntry,
+        token: Option<&str>,
+        cancel: &AtomicBool,
+        report: &dyn Fn(&str, Option<f64>),
+    ) -> AppResult<()> {
         let err = |e: HfError| hf_app_error(&e, entry);
+        report("resolve", None);
         let (revision, files) = self.hf.resolve(entry.source, entry.files, token).map_err(err)?;
         let total: u64 = files.iter().map(|f| f.size).sum();
         let staging = self.staging_dir(entry.id);
@@ -401,6 +403,7 @@ impl ModelManager {
             let part = part_path(&staging, &file.path);
             let mut on_bytes = |delta: i64| {
                 downloaded = downloaded.saturating_add_signed(delta);
+                report("download", (total > 0).then(|| downloaded as f64 / total as f64));
                 if last_emit.elapsed() >= PROGRESS_INTERVAL {
                     last_emit = Instant::now();
                     let secs = started.elapsed().as_secs_f64().max(0.001);
@@ -415,6 +418,7 @@ impl ModelManager {
             let result = self.hf.download(entry.source, &revision, file, &part, token, cancel, &mut on_bytes);
             self.record_progress(entry.id, downloaded);
             result.map_err(err)?;
+            report("verify", (total > 0).then(|| downloaded as f64 / total as f64));
             if let Err(e) = hf::verify(&part, file) {
                 let _ = fs::remove_file(&part);
                 return Err(err(e));
@@ -423,6 +427,7 @@ impl ModelManager {
         }
 
         // Every file verified: publish the model directory in one step.
+        report("finalize", Some(1.0));
         let manifest = Manifest {
             repo: entry.source.to_string(),
             revision: revision.clone(),
@@ -457,10 +462,12 @@ impl ModelManager {
         });
     }
 
-    fn pull_ollama(&self, entry: &CatalogEntry, cancel: &AtomicBool) -> AppResult<()> {
+    fn pull_ollama(&self, entry: &CatalogEntry, cancel: &AtomicBool, report: &dyn Fn(&str, Option<f64>)) -> AppResult<()> {
         let started = Instant::now();
         let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
+        report("pull", None);
         ollama::pull(entry.source, cancel, &mut |done, total| {
+            report("pull", (total > 0).then(|| done as f64 / total as f64));
             if last_emit.elapsed() >= PROGRESS_INTERVAL {
                 last_emit = Instant::now();
                 let secs = started.elapsed().as_secs_f64().max(0.001);
@@ -501,10 +508,11 @@ impl ModelManager {
         Ok(())
     }
 
-    pub fn delete(&self, id: &str) -> AppResult<()> {
+    /// `downloading`: whether a download job for it is still unfinished.
+    pub fn delete(&self, id: &str, downloading: bool) -> AppResult<()> {
         let entry = catalog_entry(id)?;
-        if self.cancel(id) {
-            return Err(AppError::coded("BUSY", "下載進行中，已要求停止，請稍候再刪除"));
+        if downloading {
+            return Err(AppError::coded("BUSY", "下載尚未結束，請先暫停下載再刪除"));
         }
         match entry.provider {
             Provider::Bundled => return Err(AppError::InvalidInput("內建模型無法刪除".into())),
@@ -602,6 +610,29 @@ impl ModelManager {
     }
 }
 
+/// Runs model downloads on the job queue's IO lane.
+pub struct DownloadJob(pub Arc<ModelManager>);
+
+impl JobHandler for DownloadJob {
+    fn run(&self, ctx: &JobContext) -> AppResult<()> {
+        let id = ctx.model_id.as_deref().ok_or_else(|| AppError::InvalidInput("作業缺少模型".into()))?;
+        let entry = catalog_entry(id)?;
+        self.0.run_download(entry, ctx.cancel_flag(), &|stage, p| ctx.progress(stage, p))
+    }
+
+    fn finished(&self, ctx: &JobContext, result: &AppResult<()>) {
+        if let Some(entry) = ctx.model_id.as_deref().and_then(catalog::find) {
+            self.0.finish_download(entry, result);
+        }
+    }
+
+    fn dropped(&self, model_id: Option<&str>, _meeting_id: Option<&str>) {
+        if let Some(entry) = model_id.and_then(catalog::find) {
+            self.0.finish_download(entry, &Err(crate::jobs::cancelled()));
+        }
+    }
+}
+
 fn part_path(staging: &Path, rel: &str) -> PathBuf {
     staging.join(format!("{rel}.part"))
 }
@@ -620,7 +651,7 @@ mod tests {
     #[test]
     fn catalog_rows_and_recovery() {
         let (m, _dir) = manager();
-        let list = m.list(None).unwrap();
+        let list = m.list(None, &[]).unwrap();
         assert_eq!(list.len(), CATALOG.len());
         let vad = list.iter().find(|v| v.entry.id == "vad-silero").unwrap();
         assert!(matches!(vad.status, ModelStatus::Bundled));
@@ -636,7 +667,7 @@ mod tests {
         })
         .unwrap();
         m.db.with(|c| m.sync_catalog(c)).unwrap();
-        let list = m.list(None).unwrap();
+        let list = m.list(None, &[]).unwrap();
         let small = list.iter().find(|v| v.entry.id == "asr-small").unwrap();
         assert!(matches!(small.status, ModelStatus::Paused));
         let large = list.iter().find(|v| v.entry.id == "asr-large-v3").unwrap();
@@ -651,7 +682,7 @@ mod tests {
         m.set_default("asr-large-v3-turbo").unwrap();
         m.set_default("align-zh").unwrap();
         m.set_default("align-en").unwrap();
-        let list = m.list(None).unwrap();
+        let list = m.list(None, &[]).unwrap();
         let defaults: Vec<_> = list.iter().filter(|v| v.is_default).map(|v| v.entry.id).collect();
         assert_eq!(defaults, ["asr-large-v3-turbo", "align-zh", "align-en"]);
     }
@@ -677,9 +708,9 @@ mod tests {
         m.verify("asr-small").unwrap();
         fs::write(dir.join("config.json"), b"hellO\n").unwrap();
         assert_eq!(m.verify("asr-small").unwrap_err().code(), "INTEGRITY");
-        let small = m.list(None).unwrap().into_iter().find(|v| v.entry.id == "asr-small").unwrap();
+        let small = m.list(None, &[]).unwrap().into_iter().find(|v| v.entry.id == "asr-small").unwrap();
         assert!(matches!(small.status, ModelStatus::Error));
-        m.delete("asr-small").unwrap();
+        m.delete("asr-small", false).unwrap();
         assert!(!dir.exists());
     }
 }

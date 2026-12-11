@@ -215,4 +215,27 @@ export type ModelEvent =
   | { type: "progress"; id: string; downloadedBytes: number; totalBytes: number; bytesPerSec: number }
   | { type: "changed"; id: string };
 
+export type JobKind = "import" | "transcribe" | "diarize" | "summarize" | "model_download" | "export" | "backup";
+export type JobStatus = "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled" | "interrupted";
+
+export interface JobView {
+  id: string;
+  kind: JobKind;
+  status: JobStatus;
+  /** Machine stage key (e.g. "download", "verify"); labelled in the UI. */
+  stage: string | null;
+  /** 0..1, or null when the work cannot be measured. */
+  progress: number | null;
+  meetingId: string | null;
+  modelId: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  attempts: number;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export type JobEvent = { type: "changed"; job: JobView };
+
 export type ThemePreference = "dark" | "light" | "system";

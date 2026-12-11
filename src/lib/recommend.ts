@@ -34,6 +34,9 @@ function fits(m: ModelView, free: number | null): boolean {
 /** Best model per kind (per language for alignment), or nothing if none applies. */
 export function recommend(models: ModelView[], res: Resources): Map<string, Recommendation> {
   const out = new Map<string, Recommendation>();
+  // Without a probe nothing is known about this machine yet: say nothing
+  // rather than guess "CPU" and be wrong for a machine with a good GPU.
+  if (res.verdict.kind === "none") return out;
   const byId = (id: string) => models.find((m) => m.id === id);
   const gpu = res.verdict.kind === "gpu";
   const free = gpu ? res.freeVram : null;

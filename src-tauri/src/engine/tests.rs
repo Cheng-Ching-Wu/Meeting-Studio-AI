@@ -17,7 +17,7 @@ fn manager() -> Option<(Arc<EngineManager>, Arc<Mutex<Vec<String>>>, tempfile::T
         let name = serde_json::to_value(s).unwrap()["state"].as_str().unwrap().to_string();
         sink.lock().unwrap().push(name);
     });
-    Some((EngineManager::new(Ok(launch), listener), seen, dir))
+    Some((EngineManager::new(Ok(launch), listener, Some(dir.path().join("probe.json"))), seen, dir))
 }
 
 fn code(e: AppError) -> String {
@@ -26,7 +26,7 @@ fn code(e: AppError) -> String {
 
 #[test]
 fn lifecycle_requests_and_failures() {
-    let Some((m, seen, _dir)) = manager() else {
+    let Some((m, seen, dir)) = manager() else {
         eprintln!("engine/.venv not found; skipping");
         return;
     };
@@ -53,6 +53,14 @@ fn lifecycle_requests_and_failures() {
     assert!(report.cpu.matmul.ok);
     assert!(report.probed_at.is_some());
     assert!(m.last_probe().is_some());
+
+    // It survives a restart of the app, and the same torch build keeps it.
+    let launch = Launch::resolve(None, dir.path().join("models"), dir.path().to_path_buf()).unwrap();
+    let again = EngineManager::new(Ok(launch), Box::new(|_: &EngineState| {}), Some(dir.path().join("probe.json")));
+    assert_eq!(again.last_probe().map(|p| p.probed_at), Some(report.probed_at.clone()));
+    again.start().expect("second engine starts");
+    assert!(again.last_probe().is_some(), "same torch build must keep the saved probe");
+    again.stop();
     for d in &report.cuda_devices {
         assert!(d.matmul.ok, "CUDA matmul failed on {}", d.name);
     }
@@ -77,7 +85,7 @@ fn lifecycle_requests_and_failures() {
 
 #[test]
 fn not_installed_is_reported() {
-    let m = EngineManager::new(Err("找不到".into()), Box::new(|_: &EngineState| {}));
+    let m = EngineManager::new(Err("找不到".into()), Box::new(|_: &EngineState| {}), None);
     assert!(matches!(m.state(), EngineState::NotInstalled { .. }));
     assert_eq!(code(m.start().unwrap_err()), "ENGINE_NOT_INSTALLED");
 }

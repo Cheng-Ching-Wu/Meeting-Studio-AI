@@ -10,6 +10,7 @@ use crate::db::{self, settings};
 use crate::engine::{EngineInfo, EngineState, ProbeReport};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
+use crate::jobs::{JobKind, JobView};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::state::AppState;
@@ -139,27 +140,51 @@ async fn blocking<T: Send + 'static>(what: &str, f: impl FnOnce() -> AppResult<T
 #[tauri::command]
 pub async fn models_list(state: State<'_, AppState>) -> AppResult<Vec<ModelView>> {
     let models = state.models.clone();
+    let jobs = state.jobs.clone();
     blocking("模型清單讀取", move || {
         let ollama = ollama::status();
-        models.list(Some(&ollama))
+        let busy = jobs.busy_models(JobKind::ModelDownload)?;
+        models.list(Some(&ollama), &busy)
     })
     .await
 }
 
+/// Queue a download. A paused, failed or interrupted download of the same
+/// model is resumed (same job, files already on disk are kept).
 #[tauri::command]
-pub fn model_download(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    state.models.download(&id)
+pub fn model_download(state: State<'_, AppState>, id: String) -> AppResult<JobView> {
+    state.models.check_downloadable(&id)?;
+    let job = match state.jobs.latest_for_model(JobKind::ModelDownload, &id)? {
+        Some(j) if matches!(j.status.as_str(), "queued" | "running") => {
+            return Err(AppError::coded("BUSY", "此模型已在下載佇列中"));
+        }
+        Some(j) if matches!(j.status.as_str(), "interrupted" | "failed" | "cancelled") => {
+            state.jobs.retry(&j.id)?;
+            state.jobs.get(&j.id)?
+        }
+        _ => state.jobs.enqueue(JobKind::ModelDownload, None, Some(&id), &Value::Null)?,
+    };
+    state.models.mark_downloading(&id);
+    Ok(job)
 }
 
 #[tauri::command]
-pub fn model_cancel(state: State<'_, AppState>, id: String) -> bool {
-    state.models.cancel(&id)
+pub fn model_cancel(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    match state.jobs.latest_for_model(JobKind::ModelDownload, &id)? {
+        Some(j) if matches!(j.status.as_str(), "queued" | "running") => state.jobs.cancel(&j.id),
+        _ => Err(AppError::InvalidInput("此模型沒有進行中的下載".into())),
+    }
 }
 
 #[tauri::command]
 pub async fn model_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let models = state.models.clone();
-    blocking("模型刪除", move || models.delete(&id)).await
+    let jobs = state.jobs.clone();
+    blocking("模型刪除", move || {
+        let downloading = jobs.busy_models(JobKind::ModelDownload)?.contains(&id);
+        models.delete(&id, downloading)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -228,4 +253,33 @@ pub fn hf_token_delete() -> AppResult<()> {
     credentials::delete_hf_token()?;
     tracing::info!("hugging face token removed");
     Ok(())
+}
+
+#[tauri::command]
+pub fn jobs_list(state: State<'_, AppState>) -> AppResult<Vec<JobView>> {
+    state.jobs.list()
+}
+
+#[tauri::command]
+pub fn job_cancel(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.jobs.cancel(&id)
+}
+
+#[tauri::command]
+pub fn job_retry(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let job = state.jobs.get(&id)?;
+    if job.kind == JobKind::ModelDownload {
+        if let Some(model) = &job.model_id {
+            state.models.check_downloadable(model)?;
+            state.jobs.retry(&id)?;
+            state.models.mark_downloading(model);
+            return Ok(());
+        }
+    }
+    state.jobs.retry(&id)
+}
+
+#[tauri::command]
+pub fn job_dismiss(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.jobs.dismiss(&id)
 }

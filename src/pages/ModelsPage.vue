@@ -39,7 +39,7 @@ const engineBusy = computed(() => engine.value?.state === "starting" || system.r
 function compatibility(g: GpuInfo): { label: string; tone: "ok" | "bad" | "none" } {
   if (g.vendor !== "nvidia") return { label: "此版本僅支援 NVIDIA CUDA", tone: "none" };
   const p = probe.value;
-  if (!p) return { label: "推論相容性：尚未測試", tone: "none" };
+  if (!p || system.probeStale) return { label: "推論相容性：尚未測試", tone: "none" };
   const nv = nvidiaFor(g.name);
   const d = p.cudaDevices.find((x) => sameGpu(nv?.uuid, x.uuid)) ?? p.cudaDevices.find((x) => x.name === g.name);
   if (!d) return { label: "推論相容性：AI 引擎看不到此顯示卡", tone: "bad" };
@@ -199,6 +199,9 @@ onMounted(() => {
               相容性測試會在每個裝置上實際執行運算並比對結果，第一次需要數秒到一分鐘載入 PyTorch。測試不會連線網路。
             </p>
             <p v-if="system.probeError" class="text-destructive" role="alert">{{ system.probeError }}</p>
+            <p v-if="system.probeStale" class="text-warning" role="status">
+              顯示卡和上次測試時不同，下面是舊的結果，不會用來決定運算裝置。請重新執行相容性測試。
+            </p>
             <Skeleton v-if="system.probing && !probe" class="h-20" />
 
             <template v-if="probe">

@@ -12,6 +12,7 @@ pub mod types;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -63,6 +64,19 @@ pub struct EngineManager {
     next_id: AtomicU64,
     listener: Listener,
     last_probe: RwLock<Option<ProbeReport>>,
+    /// Where the last probe is kept across restarts, if anywhere.
+    probe_file: Option<PathBuf>,
+}
+
+fn load_probe(path: &std::path::Path) -> Option<ProbeReport> {
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(report) => Some(report),
+        Err(e) => {
+            tracing::warn!("ignoring unreadable probe report: {e}");
+            None
+        }
+    }
 }
 
 fn engine_err(code: &str, message: impl Into<String>) -> AppError {
@@ -70,7 +84,7 @@ fn engine_err(code: &str, message: impl Into<String>) -> AppError {
 }
 
 impl EngineManager {
-    pub fn new(launch: Result<Launch, String>, listener: Listener) -> Arc<Self> {
+    pub fn new(launch: Result<Launch, String>, listener: Listener, probe_file: Option<PathBuf>) -> Arc<Self> {
         let state = match &launch {
             Ok(_) => EngineState::Stopped,
             Err(message) => EngineState::NotInstalled { message: message.clone() },
@@ -81,7 +95,8 @@ impl EngineManager {
             pending: Arc::default(),
             next_id: AtomicU64::new(1),
             listener,
-            last_probe: RwLock::new(None),
+            last_probe: RwLock::new(probe_file.as_deref().and_then(load_probe)),
+            probe_file,
         })
     }
 
@@ -157,6 +172,7 @@ impl EngineManager {
         match result {
             Ok(info) => {
                 tracing::info!(engine = %info.engine_version, python = %info.python, "engine ready");
+                self.drop_stale_probe(&info);
                 self.set_state(&mut inner, EngineState::Ready { info: info.clone() });
                 Ok(info)
             }
@@ -300,7 +316,30 @@ impl EngineManager {
         if let Ok(mut slot) = self.last_probe.write() {
             *slot = Some(report.clone());
         }
+        if let Some(path) = &self.probe_file {
+            let saved = serde_json::to_vec_pretty(&report)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| std::fs::write(path, bytes));
+            if let Err(e) = saved {
+                tracing::warn!("could not save probe report: {e}");
+            }
+        }
         Ok(report)
+    }
+
+    /// A saved probe describes the torch build that ran it; after the engine
+    /// is updated it no longer says anything about this one.
+    fn drop_stale_probe(&self, info: &EngineInfo) {
+        let Ok(mut slot) = self.last_probe.write() else { return };
+        let current = info.packages.get("torch").cloned().flatten();
+        let stale = slot.as_ref().is_some_and(|p| current.as_deref() != Some(p.torch.version.as_str()));
+        if stale {
+            tracing::info!("saved probe is from another torch build; discarding it");
+            *slot = None;
+            if let Some(path) = &self.probe_file {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     fn pending_lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, Sender<Incoming>)>> {

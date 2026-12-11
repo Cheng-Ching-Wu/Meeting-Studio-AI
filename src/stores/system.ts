@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { useIntervalFn } from "@vueuse/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
-import { computeVerdict } from "@/lib/engine";
+import { computeVerdict, probeMatchesHardware } from "@/lib/engine";
 import type { EngineState, HardwareReport, OllamaStatus, ProbeReport, ResourceUsage } from "@/types/backend";
 
 /** Hardware, live resource usage and engine availability. All values are measured. */
@@ -110,7 +110,9 @@ export const useSystemStore = defineStore("system", () => {
   /** First NVIDIA device seen by NVML, if any. Inference support is not implied. */
   const primaryNvidia = computed(() => hardware.value?.nvidia?.devices[0] ?? null);
 
-  const verdict = computed(() => computeVerdict(probe.value));
+  /** A probe saved in an earlier session no longer counts once the GPUs changed. */
+  const probeStale = computed(() => !!probe.value && !probeMatchesHardware(probe.value, hardware.value));
+  const verdict = computed(() => computeVerdict(probeStale.value ? null : probe.value));
 
   return {
     hardware,
@@ -124,6 +126,7 @@ export const useSystemStore = defineStore("system", () => {
     probing,
     probeError,
     restartingEngine,
+    probeStale,
     verdict,
     detectHardware,
     refreshOllama,

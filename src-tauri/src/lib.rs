@@ -4,6 +4,7 @@ mod db;
 mod engine;
 mod error;
 mod hardware;
+mod jobs;
 mod logging;
 mod models;
 mod ollama;
@@ -49,6 +50,7 @@ pub fn run() {
                 Box::new(move |s: &EngineState| {
                     let _ = handle.emit("engine://state", s);
                 }),
+                Some(paths.data_dir.join("probe-report.json")),
             );
             // Start in the background: the window must not wait for Python.
             // Startup only loads the protocol loop; heavy libraries load on first use.
@@ -69,7 +71,18 @@ pub fn run() {
             )
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
 
-            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models });
+            let handle = app.handle().clone();
+            let jobs = jobs::JobQueue::new(
+                db.clone(),
+                Box::new(move |e: &jobs::JobEvent| {
+                    let _ = handle.emit("jobs://event", e);
+                }),
+            )
+            .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+            jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
+            jobs.start();
+
+            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models, jobs });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -93,12 +106,18 @@ pub fn run() {
             commands::hf_token_status,
             commands::hf_token_set,
             commands::hf_token_delete,
+            commands::jobs_list,
+            commands::job_cancel,
+            commands::job_retry,
+            commands::job_dismiss,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<AppState>() {
+                    // Running jobs stay "running" and come back as interrupted next time.
+                    state.jobs.shutdown();
                     state.engine.stop();
                 }
             }

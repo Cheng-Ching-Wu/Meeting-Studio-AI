@@ -85,7 +85,7 @@ export const useModelsStore = defineStore("models", () => {
     }
   }
 
-  const download = (m: ModelView) => run(m.id, "開始下載", () => ipc.modelDownload(m.id));
+  const download = (m: ModelView) => run(m.id, "加入下載佇列", () => ipc.modelDownload(m.id));
   const cancel = (m: ModelView) => run(m.id, "暫停", () => ipc.modelCancel(m.id));
   const remove = (m: ModelView) => run(m.id, "刪除", () => ipc.modelDelete(m.id), `已刪除 ${m.name}`);
   const verify = (m: ModelView) => run(m.id, "校驗", () => ipc.modelVerify(m.id), `${m.name} 檔案完整`);

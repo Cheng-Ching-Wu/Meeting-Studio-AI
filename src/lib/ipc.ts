@@ -8,6 +8,7 @@ import type {
   EngineInfo,
   EngineStatus,
   HardwareReport,
+  JobView,
   LoadTestResult,
   ModelView,
   OllamaStatus,
@@ -56,8 +57,8 @@ export const ipc = {
   engineRestart: () => call<EngineInfo>("engine_restart"),
   engineProbe: () => call<ProbeReport>("engine_probe"),
   modelsList: () => call<ModelView[]>("models_list"),
-  modelDownload: (id: string) => call<void>("model_download", { id }),
-  modelCancel: (id: string) => call<boolean>("model_cancel", { id }),
+  modelDownload: (id: string) => call<JobView>("model_download", { id }),
+  modelCancel: (id: string) => call<void>("model_cancel", { id }),
   modelDelete: (id: string) => call<void>("model_delete", { id }),
   modelVerify: (id: string) => call<void>("model_verify", { id }),
   modelSetDefault: (id: string) => call<void>("model_set_default", { id }),
@@ -66,4 +67,8 @@ export const ipc = {
   /** Validates with Hugging Face, stores in Windows Credential Manager, returns the account name. */
   hfTokenSet: (token: string) => call<string>("hf_token_set", { token }),
   hfTokenDelete: () => call<void>("hf_token_delete"),
+  jobsList: () => call<JobView[]>("jobs_list"),
+  jobCancel: (id: string) => call<void>("job_cancel", { id }),
+  jobRetry: (id: string) => call<void>("job_retry", { id }),
+  jobDismiss: (id: string) => call<void>("job_dismiss", { id }),
 };

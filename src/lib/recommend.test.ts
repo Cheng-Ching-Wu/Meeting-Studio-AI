@@ -62,4 +62,8 @@ describe("recommend", () => {
     expect(r.get("asr")?.device).toBe("cpu");
     expect(r.get("summary")?.id).toBe("summary-qwen3-4b");
   });
+
+  it("recommends nothing before the machine has been probed", () => {
+    expect(recommend(models, { verdict: { kind: "none" }, freeVram: 24 * GB, freeRam: 8 * GB }).size).toBe(0);
+  });
 });

@@ -1,13 +1,25 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Cpu, MemoryStick, Server, Sparkles } from "@lucide/vue";
+import { Cpu, ListTodo, Loader2, MemoryStick, Server, Sparkles } from "@lucide/vue";
+import JobsPanel from "@/components/patterns/JobsPanel.vue";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useJobsStore } from "@/stores/jobs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSystemStore } from "@/stores/system";
 import { formatBytes } from "@/lib/format";
 
 const { t } = useI18n();
 const system = useSystemStore();
+const jobs = useJobsStore();
+
+const jobsLabel = computed(() => {
+  const running = jobs.active.filter((j) => j.status === "running").length;
+  const queued = jobs.active.length - running;
+  if (running || queued) return [running && `${running} 進行中`, queued && `${queued} 排隊`].filter(Boolean).join("、");
+  if (jobs.attention.length) return `${jobs.attention.length} 需要處理`;
+  return "無";
+});
 
 const engine = computed(() => {
   const s = system.engine;
@@ -90,6 +102,23 @@ const vram = computed(() => {
       </TooltipTrigger>
       <TooltipContent v-if="ollama.detail">{{ ollama.detail }}</TooltipContent>
     </Tooltip>
+
+    <Popover>
+      <PopoverTrigger as-child>
+        <button
+          type="button"
+          class="flex items-center gap-1.5 rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          :aria-label="`背景作業：${jobsLabel}，開啟作業清單`"
+        >
+          <Loader2 v-if="jobs.active.length" class="size-3.5 animate-spin text-primary" aria-hidden="true" />
+          <ListTodo v-else class="size-3.5" aria-hidden="true" />
+          背景作業：<span :class="jobs.attention.length && !jobs.active.length ? 'text-warning' : ''">{{ jobsLabel }}</span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" class="w-auto p-0">
+        <JobsPanel />
+      </PopoverContent>
+    </Popover>
 
     <span class="ml-auto flex items-center gap-1.5">
       <MemoryStick class="size-3.5" aria-hidden="true" />

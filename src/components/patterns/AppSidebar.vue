@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
 import {
-  AudioLines,
   BookText,
   Boxes,
   FilePlus2,
@@ -12,6 +11,7 @@ import {
   Settings,
 } from "@lucide/vue";
 import type { Component } from "vue";
+import AppLogo from "@/components/patterns/AppLogo.vue";
 
 const { t } = useI18n();
 
@@ -42,7 +42,7 @@ const manage: NavItem[] = [
     aria-label="主要導覽"
   >
     <div class="flex h-12 items-center gap-2 px-4">
-      <AudioLines class="size-5 text-sidebar-primary" aria-hidden="true" />
+      <AppLogo class="size-6 shrink-0" />
       <span class="text-sm font-semibold tracking-tight">{{ t("app.name") }}</span>
     </div>
 

@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod engine;
 mod error;
 mod hardware;
 mod logging;
@@ -9,8 +10,9 @@ mod state;
 
 use std::sync::RwLock;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager, RunEvent};
 
+use crate::engine::{EngineManager, EngineState, Launch};
 use crate::paths::AppPaths;
 use crate::state::AppState;
 
@@ -33,7 +35,28 @@ pub fn run() {
                 Box::<dyn std::error::Error>::from(e.to_string())
             })?;
 
-            app.manage(AppState { paths, db, hardware: RwLock::new(None) });
+            let launch = Launch::resolve(
+                app.path().resource_dir().ok().as_deref(),
+                paths.models_dir.clone(),
+                paths.cache_dir.clone(),
+            );
+            let handle = app.handle().clone();
+            let engine = EngineManager::new(
+                launch,
+                Box::new(move |s: &EngineState| {
+                    let _ = handle.emit("engine://state", s);
+                }),
+            );
+            // Start in the background: the window must not wait for Python.
+            // Startup only loads the protocol loop; heavy libraries load on first use.
+            let starter = engine.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = starter.start() {
+                    tracing::warn!(code = e.code(), "engine did not start: {e}");
+                }
+            });
+
+            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -44,7 +67,17 @@ pub fn run() {
             commands::settings_set,
             commands::ollama_status,
             commands::overview_stats,
+            commands::engine_status,
+            commands::engine_restart,
+            commands::engine_probe,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.engine.stop();
+                }
+            }
+        });
 }

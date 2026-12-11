@@ -24,10 +24,15 @@ pub enum AppError {
 
     #[error("{0}")]
     Internal(String),
+
+    /// Raised by or about the AI engine; `code` comes from the engine
+    /// protocol (docs/IPC_PROTOCOL.md) and `message` is already user-facing.
+    #[error("{message}")]
+    Engine { code: String, message: String },
 }
 
 impl AppError {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> &str {
         match self {
             AppError::Database(_) => "DB_ERROR",
             AppError::Io(_) => "IO_ERROR",
@@ -35,6 +40,7 @@ impl AppError {
             AppError::NotFound(_) => "NOT_FOUND",
             AppError::SchemaTooNew { .. } => "DB_SCHEMA_TOO_NEW",
             AppError::Internal(_) => "INTERNAL",
+            AppError::Engine { code, .. } => code,
         }
     }
 }

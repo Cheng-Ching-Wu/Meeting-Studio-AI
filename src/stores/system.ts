@@ -1,8 +1,10 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { useIntervalFn } from "@vueuse/core";
+import { listen } from "@tauri-apps/api/event";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
-import type { HardwareReport, OllamaStatus, ResourceUsage } from "@/types/backend";
+import { computeVerdict } from "@/lib/engine";
+import type { EngineState, HardwareReport, OllamaStatus, ProbeReport, ResourceUsage } from "@/types/backend";
 
 /** Hardware, live resource usage and engine availability. All values are measured. */
 export const useSystemStore = defineStore("system", () => {
@@ -12,6 +14,12 @@ export const useSystemStore = defineStore("system", () => {
 
   const usage = ref<ResourceUsage | null>(null);
   const ollama = ref<OllamaStatus | null>(null);
+
+  const engine = ref<EngineState | null>(null);
+  const probe = ref<ProbeReport | null>(null);
+  const probing = ref(false);
+  const probeError = ref<string | null>(null);
+  const restartingEngine = ref(false);
 
   async function detectHardware() {
     if (!inTauri()) {
@@ -47,18 +55,62 @@ export const useSystemStore = defineStore("system", () => {
     }
   }
 
+  async function refreshEngine() {
+    if (!inTauri()) return;
+    try {
+      const status = await ipc.engineStatus();
+      engine.value = status.engine;
+      probe.value = status.probe;
+    } catch (e) {
+      engine.value = { state: "failed", message: e instanceof IpcError ? e.message : "無法查詢 AI 引擎狀態" };
+    }
+  }
+
+  async function restartEngine() {
+    restartingEngine.value = true;
+    try {
+      await ipc.engineRestart();
+    } catch {
+      /* the state event carries the failure message */
+    } finally {
+      restartingEngine.value = false;
+      await refreshEngine();
+    }
+  }
+
+  /** Real inference test on every device (takes a few seconds). */
+  async function runProbe() {
+    probing.value = true;
+    probeError.value = null;
+    try {
+      probe.value = await ipc.engineProbe();
+    } catch (e) {
+      probeError.value = e instanceof IpcError ? e.message : "相容性測試失敗";
+    } finally {
+      probing.value = false;
+    }
+  }
+
   // Status bar polling. Cheap calls only; full detection is on demand.
   const usagePoll = useIntervalFn(refreshUsage, 5000, { immediate: false });
   const ollamaPoll = useIntervalFn(refreshOllama, 15000, { immediate: false });
 
   async function start() {
-    await Promise.all([detectHardware(), refreshUsage(), refreshOllama()]);
+    if (inTauri()) {
+      // Pushed by the backend on every engine state change.
+      await listen<EngineState>("engine://state", (e) => {
+        engine.value = e.payload;
+      });
+    }
+    await Promise.all([detectHardware(), refreshUsage(), refreshOllama(), refreshEngine()]);
     usagePoll.resume();
     ollamaPoll.resume();
   }
 
   /** First NVIDIA device seen by NVML, if any. Inference support is not implied. */
   const primaryNvidia = computed(() => hardware.value?.nvidia?.devices[0] ?? null);
+
+  const verdict = computed(() => computeVerdict(probe.value));
 
   return {
     hardware,
@@ -67,8 +119,17 @@ export const useSystemStore = defineStore("system", () => {
     usage,
     ollama,
     primaryNvidia,
+    engine,
+    probe,
+    probing,
+    probeError,
+    restartingEngine,
+    verdict,
     detectHardware,
     refreshOllama,
+    refreshEngine,
+    restartEngine,
+    runProbe,
     start,
   };
 });

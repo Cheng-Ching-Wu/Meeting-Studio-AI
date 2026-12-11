@@ -5,9 +5,12 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
   AppInfo,
+  EngineInfo,
+  EngineStatus,
   HardwareReport,
   OllamaStatus,
   OverviewStats,
+  ProbeReport,
   ResourceUsage,
 } from "@/types/backend";
 
@@ -47,4 +50,7 @@ export const ipc = {
   settingsSet: (key: string, value: unknown) => call<void>("settings_set", { key, value }),
   ollamaStatus: () => call<OllamaStatus>("ollama_status"),
   overviewStats: () => call<OverviewStats>("overview_stats"),
+  engineStatus: () => call<EngineStatus>("engine_status"),
+  engineRestart: () => call<EngineInfo>("engine_restart"),
+  engineProbe: () => call<ProbeReport>("engine_probe"),
 };

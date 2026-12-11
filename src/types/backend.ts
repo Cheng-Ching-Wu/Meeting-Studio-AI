@@ -111,4 +111,58 @@ export interface OverviewStats {
   summarizedCount: number;
 }
 
+export interface EngineInfo {
+  engineVersion: string;
+  protocolVersion: number;
+  python: string;
+  executable: string;
+  packages: Record<string, string | null>;
+}
+
+export type EngineState =
+  | { state: "notInstalled"; message: string }
+  | { state: "stopped" }
+  | { state: "starting" }
+  | { state: "ready"; info: EngineInfo }
+  | { state: "failed"; message: string };
+
+export interface MatmulCheck {
+  ok: boolean;
+  maxAbsError: number | null;
+  elapsedMs: number | null;
+  dtype: string | null;
+  error: string | null;
+}
+
+export interface CudaDeviceProbe {
+  index: number;
+  name: string;
+  uuid: string | null;
+  computeCapability: string;
+  totalMemory: number;
+  freeMemory: number | null;
+  binaryCompatible: boolean;
+  matmul: MatmulCheck;
+}
+
+export interface ProbeReport {
+  torch: { version: string; cudaBuild: string | null; cudnn: number | null; cudaAvailable: boolean; archList: string[] };
+  cudaDevices: CudaDeviceProbe[];
+  cpu: { threads: number; matmul: MatmulCheck };
+  ctranslate2: {
+    version: string | null;
+    cudaDeviceCount: number | null;
+    cpuComputeTypes: string[];
+    cudaComputeTypes: string[][];
+    error: string | null;
+  };
+  timings: { importTorchMs: number; totalMs: number };
+  probedAt: string | null;
+}
+
+export interface EngineStatus {
+  engine: EngineState;
+  probe: ProbeReport | null;
+}
+
 export type ThemePreference = "dark" | "light" | "system";

@@ -6,6 +6,7 @@ use serde_json::Value;
 use tauri::State;
 
 use crate::db::{self, settings};
+use crate::engine::{EngineInfo, EngineState, ProbeReport};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::ollama::{self, OllamaStatus};
@@ -97,4 +98,34 @@ pub fn overview_stats(state: State<'_, AppState>) -> AppResult<OverviewStats> {
             },
         )?)
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatus {
+    pub engine: EngineState,
+    /// Result of the last compatibility probe in this session, if any.
+    pub probe: Option<ProbeReport>,
+}
+
+#[tauri::command]
+pub fn engine_status(state: State<'_, AppState>) -> EngineStatus {
+    EngineStatus { engine: state.engine.state(), probe: state.engine.last_probe() }
+}
+
+#[tauri::command]
+pub async fn engine_restart(state: State<'_, AppState>) -> AppResult<EngineInfo> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.restart())
+        .await
+        .map_err(|e| AppError::Internal(format!("AI 引擎重新啟動中斷：{e}")))?
+}
+
+/// Run real work on each device to see what this machine can do (seconds).
+#[tauri::command]
+pub async fn engine_probe(state: State<'_, AppState>) -> AppResult<ProbeReport> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.probe())
+        .await
+        .map_err(|e| AppError::Internal(format!("相容性測試中斷：{e}")))?
 }

@@ -9,10 +9,28 @@ import { formatBytes } from "@/lib/format";
 const { t } = useI18n();
 const system = useSystemStore();
 
-// The AI engine (Python sidecar) is not wired up yet: say so instead of pretending.
-const engineLabel = computed(() => t("status.aiEngineNotSetup"));
+const engine = computed(() => {
+  const s = system.engine;
+  if (!s) return { cls: "", label: t("status.checking"), detail: "" };
+  switch (s.state) {
+    case "ready":
+      return { cls: "text-success", label: t("status.engineReady"), detail: `引擎 ${s.info.engineVersion}，Python ${s.info.python}` };
+    case "starting":
+      return { cls: "", label: t("status.engineStarting"), detail: "" };
+    case "stopped":
+      return { cls: "text-warning", label: t("status.engineStopped"), detail: "" };
+    case "notInstalled":
+      return { cls: "text-warning", label: t("status.engineNotInstalled"), detail: s.message };
+    case "failed":
+      return { cls: "text-destructive", label: t("status.engineFailed"), detail: s.message };
+  }
+});
 
 const deviceLabel = computed(() => {
+  // A measured result wins over what the hardware report suggests.
+  const v = system.verdict;
+  if (v.kind === "gpu") return t("status.deviceGpuVerified", { name: v.device.name });
+  if (v.kind === "cpu") return v.reason === "gpuFailed" ? t("status.deviceCpuGpuFailed") : t("status.deviceCpuVerified");
   if (system.detecting && !system.hardware) return t("status.checking");
   const nv = system.primaryNvidia;
   if (nv?.name) return t("status.deviceGpuDetected", { name: nv.name });
@@ -45,10 +63,15 @@ const vram = computed(() => {
     role="status"
     aria-live="polite"
   >
-    <span class="flex items-center gap-1.5">
-      <Sparkles class="size-3.5" aria-hidden="true" />
-      {{ t("status.aiEngine") }}：<span class="text-warning">{{ engineLabel }}</span>
-    </span>
+    <Tooltip>
+      <TooltipTrigger as-child>
+        <RouterLink to="/models" class="flex items-center gap-1.5 rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          <Sparkles class="size-3.5" aria-hidden="true" />
+          {{ t("status.aiEngine") }}：<span :class="engine.cls">{{ engine.label }}</span>
+        </RouterLink>
+      </TooltipTrigger>
+      <TooltipContent v-if="engine.detail" class="max-w-96">{{ engine.detail }}</TooltipContent>
+    </Tooltip>
 
     <span class="flex items-center gap-1.5">
       <Cpu class="size-3.5" aria-hidden="true" />

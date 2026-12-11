@@ -1,0 +1,178 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/noto-sans-tc";
+
+/*
+ * Meeting Studio AI design tokens (docs/UI_DESIGN_SYSTEM.md).
+ * Dark values follow the V1 spec 6.1; light values are derived with the
+ * same hue and contrast intent. Components only use the semantic names.
+ */
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --radius: 0.5rem;
+
+  --background: #f7f8fa;
+  --foreground: #161a22;
+  --card: #ffffff;
+  --card-foreground: #161a22;
+  --popover: #ffffff;
+  --popover-foreground: #161a22;
+  --primary: #4d66d6;
+  --primary-foreground: #ffffff;
+  --secondary: #eef0f4;
+  --secondary-foreground: #161a22;
+  --muted: #eef0f4;
+  --muted-foreground: #5b6578;
+  --accent: #e7eaf2;
+  --accent-foreground: #161a22;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #dde1e8;
+  --input: #dde1e8;
+  --ring: #4d66d6;
+
+  --sidebar: #eef0f4;
+  --sidebar-foreground: #161a22;
+  --sidebar-primary: #4d66d6;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e1e5ee;
+  --sidebar-accent-foreground: #161a22;
+  --sidebar-border: #dde1e8;
+  --sidebar-ring: #4d66d6;
+
+  --success: #059669;
+  --warning: #b45309;
+
+  --speaker-1: #4f6fe0;
+  --speaker-2: #8a63d8;
+  --speaker-3: #0f9f78;
+  --speaker-4: #c2770e;
+  --speaker-5: #d14d72;
+  --speaker-6: #2389a8;
+  --speaker-7: #6f8a1d;
+  --speaker-8: #a0522d;
+}
+
+.dark {
+  --background: #101319;
+  --foreground: #e5e9f2;
+  --card: #191e28;
+  --card-foreground: #e5e9f2;
+  --popover: #191e28;
+  --popover-foreground: #e5e9f2;
+  --primary: #637ce5;
+  --primary-foreground: #ffffff;
+  --secondary: #1f2531;
+  --secondary-foreground: #e5e9f2;
+  --muted: #1f2531;
+  --muted-foreground: #8e99ac;
+  --accent: #252d3c;
+  --accent-foreground: #e5e9f2;
+  --destructive: #f87171;
+  --destructive-foreground: #101319;
+  --border: #2a303d;
+  --input: #2a303d;
+  --ring: #637ce5;
+
+  --sidebar: #151922;
+  --sidebar-foreground: #e5e9f2;
+  --sidebar-primary: #637ce5;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #252d3c;
+  --sidebar-accent-foreground: #e5e9f2;
+  --sidebar-border: #2a303d;
+  --sidebar-ring: #637ce5;
+
+  --success: #34d399;
+  --warning: #fbbf24;
+
+  --speaker-1: #86a6ff;
+  --speaker-2: #b8a0f4;
+  --speaker-3: #5ac9a6;
+  --speaker-4: #f2b766;
+  --speaker-5: #f28da9;
+  --speaker-6: #6fc7e0;
+  --speaker-7: #b5cf6b;
+  --speaker-8: #d9a07a;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", "Noto Sans TC Variable", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-speaker-1: var(--speaker-1);
+  --color-speaker-2: var(--speaker-2);
+  --color-speaker-3: var(--speaker-3);
+  --color-speaker-4: var(--speaker-4);
+  --color-speaker-5: var(--speaker-5);
+  --color-speaker-6: var(--speaker-6);
+  --color-speaker-7: var(--speaker-7);
+  --color-speaker-8: var(--speaker-8);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "cv11", "ss01";
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  /* Text the user works with stays selectable. */
+  input,
+  textarea,
+  [contenteditable="true"],
+  .selectable {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+}

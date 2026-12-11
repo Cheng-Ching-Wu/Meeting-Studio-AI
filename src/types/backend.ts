@@ -1,0 +1,114 @@
+// Mirrors of the Rust types returned by Tauri commands (src-tauri/src).
+// Keep in sync with the serde definitions; fields that the backend could not
+// detect are null and must be rendered as 「無法偵測」, never guessed.
+
+export interface AppError {
+  code: string;
+  message: string;
+}
+
+export interface AppInfo {
+  version: string;
+  schemaVersion: number;
+  dataDir: string;
+  database: string;
+}
+
+export interface OsInfo {
+  caption: string | null;
+  version: string | null;
+  build: string | null;
+  architecture: string | null;
+}
+
+export interface CpuInfo {
+  name: string | null;
+  manufacturer: string | null;
+  cores: number | null;
+  logicalProcessors: number | null;
+}
+
+export interface MemoryInfo {
+  totalBytes: number;
+  availableBytes: number;
+}
+
+export type GpuVendor = "nvidia" | "amd" | "intel" | "microsoft" | "qualcomm" | "other";
+
+export interface GpuInfo {
+  name: string;
+  vendor: GpuVendor;
+  vendorId: number;
+  deviceId: number;
+  luid: string;
+  dedicatedVideoMemory: number;
+  sharedSystemMemory: number;
+  driverVersion: string | null;
+  driverDate: string | null;
+}
+
+export interface NvidiaDevice {
+  index: number;
+  name: string | null;
+  uuid: string | null;
+  pciBusId: string | null;
+  architecture: string | null;
+  computeCapability: string | null;
+  memoryTotal: number | null;
+  memoryUsed: number | null;
+  memoryFree: number | null;
+}
+
+export interface NvidiaInfo {
+  driverVersion: string | null;
+  cudaDriverVersion: string | null;
+  devices: NvidiaDevice[];
+}
+
+export interface DiskInfo {
+  root: string;
+  totalBytes: number;
+  freeBytes: number;
+}
+
+export interface HardwareReport {
+  os: OsInfo | null;
+  cpu: CpuInfo | null;
+  memory: MemoryInfo | null;
+  gpus: GpuInfo[];
+  nvidia: NvidiaInfo | null;
+  disks: DiskInfo[];
+  errors: string[];
+  detectedAt: string;
+  elapsedMs: number;
+}
+
+export interface GpuMemory {
+  index: number;
+  used: number;
+  total: number;
+}
+
+export interface ResourceUsage {
+  memory: MemoryInfo | null;
+  gpuMemory: GpuMemory[];
+}
+
+export interface OllamaModel {
+  name: string;
+  size: number;
+  details: { parameterSize: string | null; quantizationLevel: string | null } | null;
+}
+
+export type OllamaStatus =
+  | { state: "running"; version: string; models: OllamaModel[] }
+  | { state: "notRunning"; message: string };
+
+export interface OverviewStats {
+  meetingCount: number;
+  totalDurationMs: number;
+  activeJobs: number;
+  summarizedCount: number;
+}
+
+export type ThemePreference = "dark" | "light" | "system";

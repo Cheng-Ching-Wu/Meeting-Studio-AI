@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Meeting Studio AI app icon. Source for `pnpm tauri icon`.
+       Background = sidebar token, bars = primary + speaker tokens (docs/UI_DESIGN_SYSTEM.md). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1B2030"/>
+      <stop offset="1" stop-color="#121620"/>
+    </linearGradient>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="216" fill="url(#bg)"/>
+  <rect x="50" y="50" width="924" height="924" rx="214" fill="none" stroke="#2A303D" stroke-width="4"/>
+  <!-- waveform: five rounded bars, one color per speaker -->
+  <g stroke-linecap="round" stroke-width="104" fill="none">
+    <line x1="256" y1="440" x2="256" y2="584" stroke="#5AC9A6"/>
+    <line x1="384" y1="336" x2="384" y2="688" stroke="#86A6FF"/>
+    <line x1="512" y1="248" x2="512" y2="776" stroke="#637CE5"/>
+    <line x1="640" y1="360" x2="640" y2="664" stroke="#B8A0F4"/>
+    <line x1="768" y1="464" x2="768" y2="560" stroke="#86A6FF"/>
+  </g>
+</svg>

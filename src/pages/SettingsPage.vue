@@ -1,0 +1,82 @@
+<script setup lang="ts">
+import { onMounted, ref } from "vue";
+import { Monitor, Moon, Sun } from "@lucide/vue";
+import PageHeader from "@/components/patterns/PageHeader.vue";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useSettingsStore } from "@/stores/settings";
+import { inTauri, ipc } from "@/lib/ipc";
+import type { AppInfo, ThemePreference } from "@/types/backend";
+import { cn } from "@/lib/utils";
+
+const settings = useSettingsStore();
+const info = ref<AppInfo | null>(null);
+
+const themes: { value: ThemePreference; label: string; icon: typeof Moon }[] = [
+  { value: "dark", label: "深色", icon: Moon },
+  { value: "light", label: "淺色", icon: Sun },
+  { value: "system", label: "跟隨系統", icon: Monitor },
+];
+
+onMounted(async () => {
+  if (inTauri()) info.value = await ipc.appInfo();
+});
+</script>
+
+<template>
+  <div>
+    <PageHeader title="系統設定" />
+    <div class="flex max-w-3xl flex-col gap-4 px-8 py-6">
+      <Card class="gap-3 py-4">
+        <CardHeader class="px-4">
+          <CardTitle class="text-sm">外觀</CardTitle>
+        </CardHeader>
+        <CardContent class="px-4">
+          <div role="radiogroup" aria-label="主題" class="inline-flex gap-1 rounded-md border border-border p-1">
+            <button
+              v-for="th in themes"
+              :key="th.value"
+              type="button"
+              role="radio"
+              :aria-checked="settings.theme === th.value"
+              :class="cn(
+                'flex items-center gap-1.5 rounded px-3 py-1.5 text-sm transition-colors',
+                settings.theme === th.value ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:text-foreground',
+              )"
+              @click="settings.setTheme(th.value)"
+            >
+              <component :is="th.icon" class="size-4" />{{ th.label }}
+            </button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card class="gap-3 py-4">
+        <CardHeader class="px-4">
+          <CardTitle class="text-sm">資料儲存</CardTitle>
+          <CardDescription>所有會議、音訊與模型都儲存在這台電腦上，不會上傳。</CardDescription>
+        </CardHeader>
+        <CardContent class="px-4 text-sm">
+          <dl v-if="info" class="grid grid-cols-[8rem_1fr] gap-y-1.5">
+            <dt class="text-muted-foreground">資料目錄</dt><dd class="font-mono text-xs break-all selectable">{{ info.dataDir }}</dd>
+            <dt class="text-muted-foreground">資料庫</dt><dd class="font-mono text-xs break-all selectable">{{ info.database }}</dd>
+            <dt class="text-muted-foreground">版本</dt><dd>{{ info.version }}（資料庫結構 v{{ info.schemaVersion }}）</dd>
+          </dl>
+          <p v-else class="text-muted-foreground">需在桌面應用程式中執行才能顯示。</p>
+        </CardContent>
+      </Card>
+
+      <Card class="gap-3 py-4">
+        <CardHeader class="px-4">
+          <CardTitle class="text-sm">隱私</CardTitle>
+        </CardHeader>
+        <CardContent class="px-4 text-sm text-muted-foreground">
+          <ul class="list-disc space-y-1 pl-5">
+            <li>不收集使用資料，沒有遙測與雲端同步。</li>
+            <li>摘要只透過本機 Ollama（127.0.0.1）產生。</li>
+            <li>紀錄檔不包含逐字稿內容或任何憑證。</li>
+          </ul>
+        </CardContent>
+      </Card>
+    </div>
+  </div>
+</template>

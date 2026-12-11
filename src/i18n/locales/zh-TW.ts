@@ -1,0 +1,35 @@
+// 繁體中文（台灣用語）
+export default {
+  app: { name: "Meeting Studio AI" },
+  nav: {
+    overview: "總覽",
+    newMeeting: "新增會議",
+    recording: "會議錄音",
+    history: "歷史會議",
+    vocabulary: "專有名詞",
+    templates: "摘要範本",
+    models: "模型管理",
+    settings: "系統設定",
+  },
+  status: {
+    aiEngine: "AI 引擎",
+    aiEngineNotSetup: "尚未設定",
+    device: "運算裝置",
+    deviceGpuDetected: "偵測到 {name}（尚未驗證推論）",
+    deviceCpuOnly: "CPU",
+    ollama: "Ollama",
+    ollamaRunning: "執行中 {version}",
+    ollamaNotRunning: "未連線",
+    checking: "檢查中…",
+    memory: "記憶體",
+    vram: "顯示記憶體",
+  },
+  common: {
+    unknown: "無法偵測",
+    refresh: "重新偵測",
+    loading: "載入中…",
+    notYetAvailable: "此功能尚在開發中",
+    retry: "重試",
+  },
+  theme: { dark: "深色", light: "淺色", system: "跟隨系統" },
+} as const;

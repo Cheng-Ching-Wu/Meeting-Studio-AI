@@ -1,0 +1,204 @@
+//! SQLite access. One connection behind a mutex is enough for a desktop app;
+//! long work runs on blocking threads and keeps transactions short.
+
+pub mod settings;
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::error::{AppError, AppResult};
+
+/// Ordered migrations. Never edit a shipped entry: add a new one.
+const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("../../migrations/0001_init.sql"))];
+
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> AppResult<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> AppResult<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> AppResult<Self> {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        migrate(&mut conn)?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    /// Run `f` with the connection. Keep the closure short: it holds the lock.
+    pub fn with<T>(&self, f: impl FnOnce(&mut Connection) -> AppResult<T>) -> AppResult<T> {
+        let mut guard = self.conn.lock().map_err(|_| AppError::Internal("資料庫連線狀態異常，請重新啟動應用程式".into()))?;
+        f(&mut guard)
+    }
+}
+
+fn migrate(conn: &mut Connection) -> AppResult<()> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current > SCHEMA_VERSION {
+        return Err(AppError::SchemaTooNew { found: current, supported: SCHEMA_VERSION });
+    }
+    for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        let version = i as i64 + 1;
+        tracing::info!(migration = name, version, "applying migration");
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Db {
+        Db::open_in_memory().unwrap()
+    }
+
+    fn add_meeting(c: &Connection, id: &str, title: &str) {
+        c.execute("INSERT INTO meetings(id, title, meeting_date) VALUES (?1, ?2, '2026-12-11')", (id, title)).unwrap();
+    }
+
+    fn search(c: &Connection, q: &str) -> Vec<(String, String)> {
+        let mut st = c
+            .prepare(
+                "SELECT r.source, r.meeting_id FROM search_index s JOIN search_refs r ON r.id = s.rowid
+                 WHERE search_index MATCH ?1 ORDER BY r.source",
+            )
+            .unwrap();
+        st.query_map([format!("\"{q}\"")], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn migrates_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.db");
+        drop(Db::open(&p).unwrap());
+        let db = Db::open(&p).unwrap(); // second open must not re-run migrations
+        let v: i64 = db.with(|c| Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn refuses_newer_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.db");
+        drop(Db::open(&p).unwrap());
+        Connection::open(&p).unwrap().pragma_update(None, "user_version", 99).unwrap();
+        assert!(matches!(Db::open(&p), Err(AppError::SchemaTooNew { found: 99, .. })));
+    }
+
+    #[test]
+    fn has_no_action_item_tables() {
+        let db = db();
+        let names: Vec<String> = db
+            .with(|c| {
+                let mut st = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
+                let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                Ok(v)
+            })
+            .unwrap();
+        for n in &names {
+            let l = n.to_lowercase();
+            assert!(!l.contains("action") && !l.contains("todo") && !l.contains("task"), "unexpected table {n}");
+        }
+    }
+
+    #[test]
+    fn deleting_meeting_cascades_and_cleans_search() {
+        let db = db();
+        db.with(|c| {
+            add_meeting(c, "m1", "登入系統改版週會");
+            c.execute("INSERT INTO speakers(id, meeting_id, label) VALUES ('s1','m1','A')", [])?;
+            c.execute(
+                "INSERT INTO transcript_versions(id, meeting_id, version_no, source, is_current) VALUES ('v1','m1',1,'asr',1)",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO transcript_segments(id, version_id, seq, speaker_id, start_ms, end_ms, raw_text, normalized_text)
+                 VALUES ('g1','v1',1,'s1',0,5200,'讲者分离的部分','講者分離的部分')",
+                [],
+            )?;
+            assert_eq!(search(c, "講者分離").len(), 1);
+            c.execute("DELETE FROM meetings WHERE id = 'm1'", [])?;
+            for t in ["speakers", "transcript_versions", "transcript_segments", "search_refs"] {
+                let n: i64 = c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))?;
+                assert_eq!(n, 0, "{t} not cleaned");
+            }
+            let n: i64 = c.query_row("SELECT count(*) FROM search_index", [], |r| r.get(0))?;
+            assert_eq!(n, 0);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn search_follows_edits_and_titles() {
+        let db = db();
+        db.with(|c| {
+            add_meeting(c, "m1", "專案週會");
+            c.execute("INSERT INTO transcript_versions(id, meeting_id, version_no, source) VALUES ('v1','m1',1,'asr')", [])?;
+            c.execute(
+                "INSERT INTO transcript_segments(id, version_id, seq, start_ms, end_ms, raw_text, normalized_text)
+                 VALUES ('g1','v1',1,0,1000,'x','整合測試下週完成')",
+                [],
+            )?;
+            assert_eq!(search(c, "整合測試"), vec![("segment".into(), "m1".into())]);
+
+            // edited text wins and the index follows it
+            c.execute("UPDATE transcript_segments SET edited_text = '效能測試下週完成' WHERE id = 'g1'", [])?;
+            assert!(search(c, "整合測試").is_empty());
+            assert_eq!(search(c, "效能測試").len(), 1);
+
+            c.execute("UPDATE meetings SET title = '登入系統週會' WHERE id = 'm1'", [])?;
+            assert!(search(c, "專案週會").is_empty());
+            assert_eq!(search(c, "登入系統"), vec![("title".into(), "m1".into())]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn only_one_current_transcript_version() {
+        let db = db();
+        let r = db.with(|c| {
+            add_meeting(c, "m1", "t");
+            c.execute("INSERT INTO transcript_versions(id, meeting_id, version_no, source, is_current) VALUES ('v1','m1',1,'asr',1)", [])?;
+            Ok(c.execute(
+                "INSERT INTO transcript_versions(id, meeting_id, version_no, source, is_current) VALUES ('v2','m1',2,'manual',1)",
+                [],
+            )?)
+        });
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn replace_rule_needs_replacement() {
+        let db = db();
+        let r = db.with(|c| Ok(c.execute("INSERT INTO vocabulary(id, kind, term) VALUES ('1','replace','Pianote')", [])?));
+        assert!(r.is_err());
+    }
+}

@@ -70,6 +70,9 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 - 檢查 CTranslate2 看得到幾張 CUDA 卡，以及支援哪些精度。
 - 一張卡判定為「可用」的條件：矩陣乘法驗算通過，而且 CTranslate2 看得到它。判斷邏輯在 `src/lib/engine.ts`。
 - `binaryCompatible`：PyTorch 是否內建這張卡可直接執行的 kernel。同一主版本、較舊或相同次版本的 kernel 都能執行，例如 sm_86 的 kernel 可在 sm_89 卡上跑。
+- 主程式把最近一次的結果存成資料夾中的 `probe-report.json`，重新開啟後沿用。引擎握手回報的 PyTorch 版本與結果不同時作廢；前端在顯示卡與結果對不上時不採用（`probeMatchesHardware`）。
+
+前端可呼叫的 Rust 指令（不是這個協定）以 `src-tauri/src/commands.rs` 與 `src/lib/ipc.ts` 為準。
 
 ## 錯誤碼
 

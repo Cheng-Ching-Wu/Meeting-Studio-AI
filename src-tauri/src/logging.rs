@@ -1,4 +1,4 @@
-//! File logging. Policy (docs/PRIVACY.md): logs never contain credentials or
+//! File logging. Policy (docs/ARCHITECTURE.md, "隱私"): logs never contain credentials or
 //! transcript / summary text; only ids, stages, timings and error codes.
 
 use std::path::Path;

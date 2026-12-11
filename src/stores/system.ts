@@ -4,7 +4,7 @@ import { useIntervalFn } from "@vueuse/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import { computeVerdict, probeMatchesHardware } from "@/lib/engine";
-import type { EngineState, HardwareReport, OllamaStatus, ProbeReport, ResourceUsage } from "@/types/backend";
+import type { EngineState, FfmpegStatus, HardwareReport, OllamaStatus, ProbeReport, ResourceUsage } from "@/types/backend";
 
 /** Hardware, live resource usage and engine availability. All values are measured. */
 export const useSystemStore = defineStore("system", () => {
@@ -14,6 +14,7 @@ export const useSystemStore = defineStore("system", () => {
 
   const usage = ref<ResourceUsage | null>(null);
   const ollama = ref<OllamaStatus | null>(null);
+  const ffmpeg = ref<FfmpegStatus | null>(null);
 
   const engine = ref<EngineState | null>(null);
   const probe = ref<ProbeReport | null>(null);
@@ -52,6 +53,15 @@ export const useSystemStore = defineStore("system", () => {
       ollama.value = await ipc.ollamaStatus();
     } catch (e) {
       ollama.value = { state: "notRunning", message: e instanceof IpcError ? e.message : "無法查詢 Ollama 狀態" };
+    }
+  }
+
+  async function refreshFfmpeg() {
+    if (!inTauri()) return;
+    try {
+      ffmpeg.value = await ipc.ffmpegStatus();
+    } catch (e) {
+      ffmpeg.value = { state: "notFound", message: e instanceof IpcError ? e.message : "無法檢查 FFmpeg" };
     }
   }
 
@@ -102,7 +112,7 @@ export const useSystemStore = defineStore("system", () => {
         engine.value = e.payload;
       });
     }
-    await Promise.all([detectHardware(), refreshUsage(), refreshOllama(), refreshEngine()]);
+    await Promise.all([detectHardware(), refreshUsage(), refreshOllama(), refreshEngine(), refreshFfmpeg()]);
     usagePoll.resume();
     ollamaPoll.resume();
   }
@@ -120,6 +130,7 @@ export const useSystemStore = defineStore("system", () => {
     detecting,
     usage,
     ollama,
+    ffmpeg,
     primaryNvidia,
     engine,
     probe,
@@ -130,6 +141,7 @@ export const useSystemStore = defineStore("system", () => {
     verdict,
     detectHardware,
     refreshOllama,
+    refreshFfmpeg,
     refreshEngine,
     restartEngine,
     runProbe,

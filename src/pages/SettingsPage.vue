@@ -1,15 +1,27 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { Monitor, Moon, Sun } from "@lucide/vue";
+import { useRouter } from "vue-router";
+import { FolderOpen, ListChecks, Monitor, Moon, Sun } from "@lucide/vue";
+import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/patterns/PageHeader.vue";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useSettingsStore } from "@/stores/settings";
-import { inTauri, ipc } from "@/lib/ipc";
+import { inTauri, ipc, IpcError } from "@/lib/ipc";
+import { toast } from "vue-sonner";
 import type { AppInfo, ThemePreference } from "@/types/backend";
 import { cn } from "@/lib/utils";
 
 const settings = useSettingsStore();
 const info = ref<AppInfo | null>(null);
+const router = useRouter();
+
+async function openData() {
+  try {
+    await ipc.openFolder("data");
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : "無法開啟資料夾");
+  }
+}
 
 const themes: { value: ThemePreference; label: string; icon: typeof Moon }[] = [
   { value: "dark", label: "深色", icon: Moon },
@@ -54,6 +66,9 @@ onMounted(async () => {
         <CardHeader class="px-4">
           <CardTitle class="text-sm">資料儲存</CardTitle>
           <CardDescription>所有會議、音訊與模型都儲存在這台電腦上，不會上傳。</CardDescription>
+          <CardAction v-if="info">
+            <Button variant="outline" size="sm" @click="openData"><FolderOpen class="size-4" />開啟資料夾</Button>
+          </CardAction>
         </CardHeader>
         <CardContent class="px-4 text-sm">
           <dl v-if="info" class="grid grid-cols-[8rem_1fr] gap-y-1.5">
@@ -63,6 +78,16 @@ onMounted(async () => {
           </dl>
           <p v-else class="text-muted-foreground">需在桌面應用程式中執行才能顯示。</p>
         </CardContent>
+      </Card>
+
+      <Card class="gap-3 py-4">
+        <CardHeader class="px-4">
+          <CardTitle class="text-sm">首次設定</CardTitle>
+          <CardDescription>重新檢查 AI 引擎、FFmpeg、Ollama 與模型，並執行環境測試。</CardDescription>
+          <CardAction>
+            <Button variant="outline" size="sm" @click="router.push({ name: 'onboarding' })"><ListChecks class="size-4" />重新執行</Button>
+          </CardAction>
+        </CardHeader>
       </Card>
 
       <Card class="gap-3 py-4">

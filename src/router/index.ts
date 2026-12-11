@@ -4,6 +4,8 @@ declare module "vue-router" {
   interface RouteMeta {
     /** i18n key of the page title */
     titleKey?: string;
+    /** Full window, without sidebar and status bar (first-run setup). */
+    bare?: boolean;
   }
 }
 
@@ -17,6 +19,7 @@ const routes: RouteRecordRaw[] = [
   { path: "/templates", name: "templates", component: () => import("@/pages/TemplatesPage.vue"), meta: { titleKey: "nav.templates" } },
   { path: "/models", name: "models", component: () => import("@/pages/ModelsPage.vue"), meta: { titleKey: "nav.models" } },
   { path: "/settings", name: "settings", component: () => import("@/pages/SettingsPage.vue"), meta: { titleKey: "nav.settings" } },
+  { path: "/welcome", name: "onboarding", component: () => import("@/pages/OnboardingPage.vue"), meta: { bare: true } },
   { path: "/:pathMatch(.*)*", redirect: "/overview" },
 ];
 

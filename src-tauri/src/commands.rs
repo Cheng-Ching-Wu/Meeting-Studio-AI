@@ -3,11 +3,13 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::credentials;
 use crate::db::{self, settings};
 use crate::engine::{EngineInfo, EngineState, ProbeReport};
+use crate::ffmpeg::{self, FfmpegStatus};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
@@ -22,6 +24,11 @@ pub struct AppInfo {
     pub schema_version: i64,
     pub data_dir: String,
     pub database: String,
+    pub meetings_dir: String,
+    pub models_dir: String,
+    pub logs_dir: String,
+    /// Free space on the data folder's drive, if it can be read.
+    pub data_free_bytes: Option<u64>,
 }
 
 #[tauri::command]
@@ -31,7 +38,35 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         schema_version: db::SCHEMA_VERSION,
         data_dir: state.paths.data_dir.display().to_string(),
         database: state.paths.database.display().to_string(),
+        meetings_dir: state.paths.meetings_dir.display().to_string(),
+        models_dir: state.paths.models_dir.display().to_string(),
+        logs_dir: state.paths.logs_dir.display().to_string(),
+        data_free_bytes: hardware::free_space(&state.paths.data_dir),
     }
+}
+
+/// Open one of the app's own folders in Explorer. Only these fixed folders:
+/// the frontend never passes a path.
+#[tauri::command]
+pub fn open_folder(app: AppHandle, state: State<'_, AppState>, which: String) -> AppResult<()> {
+    let p = &state.paths;
+    let dir = match which.as_str() {
+        "data" => &p.data_dir,
+        "meetings" => &p.meetings_dir,
+        "models" => &p.models_dir,
+        "logs" => &p.logs_dir,
+        _ => return Err(AppError::InvalidInput(format!("不支援的資料夾：{which}"))),
+    };
+    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|e| {
+        tracing::warn!("open folder failed: {e}");
+        AppError::Internal("無法開啟資料夾".into())
+    })
+}
+
+#[tauri::command]
+pub async fn ffmpeg_status(app: AppHandle) -> AppResult<FfmpegStatus> {
+    let resources = app.path().resource_dir().ok();
+    blocking("FFmpeg 檢查", move || Ok(ffmpeg::status(resources.as_deref()))).await
 }
 
 /// Full hardware detection (WMI is slow-ish: run on a blocking thread).

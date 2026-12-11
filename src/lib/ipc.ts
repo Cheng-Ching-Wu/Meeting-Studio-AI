@@ -4,9 +4,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
+  AppFolder,
   AppInfo,
   EngineInfo,
   EngineStatus,
+  FfmpegStatus,
   HardwareReport,
   JobView,
   LoadTestResult,
@@ -47,6 +49,8 @@ export function inTauri(): boolean {
 
 export const ipc = {
   appInfo: () => call<AppInfo>("app_info"),
+  openFolder: (which: AppFolder) => call<void>("open_folder", { which }),
+  ffmpegStatus: () => call<FfmpegStatus>("ffmpeg_status"),
   hardwareDetect: () => call<HardwareReport>("hardware_detect"),
   hardwareUsage: () => call<ResourceUsage>("hardware_usage"),
   settingsGetAll: () => call<Record<string, unknown>>("settings_get_all"),

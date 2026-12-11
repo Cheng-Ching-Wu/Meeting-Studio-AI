@@ -12,7 +12,19 @@ export interface AppInfo {
   schemaVersion: number;
   dataDir: string;
   database: string;
+  meetingsDir: string;
+  modelsDir: string;
+  logsDir: string;
+  dataFreeBytes: number | null;
 }
+
+export type AppFolder = "data" | "meetings" | "models" | "logs";
+
+export type FfmpegSource = "override" | "bundled" | "development" | "systemPath";
+export type FfmpegStatus =
+  | { state: "ready"; version: string; dir: string; source: FfmpegSource }
+  | { state: "notFound"; message: string }
+  | { state: "broken"; dir: string; source: FfmpegSource; message: string };
 
 export interface OsInfo {
   caption: string | null;

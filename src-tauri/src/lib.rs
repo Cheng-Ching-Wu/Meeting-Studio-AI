@@ -3,6 +3,7 @@ mod credentials;
 mod db;
 mod engine;
 mod error;
+mod ffmpeg;
 mod hardware;
 mod jobs;
 mod logging;
@@ -87,6 +88,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            commands::open_folder,
+            commands::ffmpeg_status,
             commands::hardware_detect,
             commands::hardware_usage,
             commands::settings_get_all,

@@ -9,6 +9,8 @@ const THEMES: ThemePreference[] = ["dark", "light", "system"];
 export const useSettingsStore = defineStore("settings", () => {
   const theme = ref<ThemePreference>("dark");
   const loaded = ref(false);
+  /** First-run setup finished (or dismissed). False until settings are read. */
+  const onboardingCompleted = ref(false);
   const prefersDark = usePreferredDark();
 
   const resolvedTheme = computed<"dark" | "light">(() =>
@@ -26,6 +28,7 @@ export const useSettingsStore = defineStore("settings", () => {
       const all = await ipc.settingsGetAll();
       const t = all["appearance.theme"];
       if (typeof t === "string" && THEMES.includes(t as ThemePreference)) theme.value = t as ThemePreference;
+      onboardingCompleted.value = all["onboarding.completed"] === true;
     }
     loaded.value = true;
     applyTheme();
@@ -36,7 +39,12 @@ export const useSettingsStore = defineStore("settings", () => {
     if (inTauri()) await ipc.settingsSet("appearance.theme", t);
   }
 
+  async function setOnboardingCompleted(done: boolean) {
+    if (inTauri()) await ipc.settingsSet("onboarding.completed", done);
+    onboardingCompleted.value = done;
+  }
+
   watch([theme, prefersDark], applyTheme);
 
-  return { theme, resolvedTheme, loaded, load, setTheme };
+  return { theme, resolvedTheme, loaded, onboardingCompleted, load, setTheme, setOnboardingCompleted };
 });

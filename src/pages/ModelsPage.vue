@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
-import { AlertTriangle, CheckCircle2, Cpu, FlaskConical, HardDrive, MemoryStick, MonitorCog, RefreshCw, RotateCcw, Server, Sparkles, XCircle } from "@lucide/vue";
+import { AlertTriangle, CheckCircle2, Cpu, FlaskConical, HardDrive, MemoryStick, MonitorCog, RefreshCw, RotateCcw, Sparkles, XCircle } from "@lucide/vue";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useSystemStore } from "@/stores/system";
 import { formatBytes, orUnknown } from "@/lib/format";
 import { gpuUsable, sameGpu } from "@/lib/engine";
-import type { GpuInfo } from "@/types/backend";
+import { recommendationKey } from "@/lib/recommend";
+import HfTokenCard from "@/components/models/HfTokenCard.vue";
+import ModelItem from "@/components/models/ModelItem.vue";
+import { useModelsStore } from "@/stores/models";
+import type { GpuInfo, ModelKind } from "@/types/backend";
 
 const system = useSystemStore();
 const hw = computed(() => system.hardware);
@@ -42,9 +46,31 @@ function compatibility(g: GpuInfo): { label: string; tone: "ok" | "bad" | "none"
   return gpuUsable(p, d) ? { label: "推論相容性：已驗證（CUDA）", tone: "ok" } : { label: "推論相容性：未通過測試", tone: "bad" };
 }
 
+const models = useModelsStore();
+
+const GROUPS: { kind: ModelKind; title: string; description: string }[] = [
+  { kind: "asr", title: "語音辨識", description: "把語音轉成文字。" },
+  { kind: "diarization", title: "講者分離", description: "判斷每段話由哪位講者說出。" },
+  { kind: "alignment", title: "字詞對齊", description: "取得每個字的時間點。" },
+  { kind: "vad", title: "語音偵測", description: "略過靜音與雜音。" },
+  { kind: "summary", title: "摘要", description: "產生會議摘要，透過 Ollama 在本機執行。" },
+];
+
+const groups = computed(() =>
+  GROUPS.map((g) => ({ ...g, items: models.models.filter((m) => m.kind === g.kind) })).filter((g) => g.items.length),
+);
+
+const otherOllama = computed(() => {
+  const s = system.ollama;
+  if (s?.state !== "running") return [];
+  const known = new Set(models.models.filter((m) => m.provider === "ollama").map((m) => m.source));
+  return s.models.filter((o) => !known.has(o.name));
+});
+
 onMounted(() => {
   if (!system.ollama) system.refreshOllama();
   system.refreshEngine();
+  models.start();
 });
 </script>
 
@@ -224,31 +250,38 @@ onMounted(() => {
       <!-- Models -->
       <section aria-labelledby="models-heading" class="flex flex-col gap-3">
         <h2 id="models-heading" class="text-sm font-medium">AI 模型</h2>
+        <p class="text-sm text-muted-foreground">
+          <template v-if="system.verdict.kind === 'gpu'">
+            推薦依據：{{ system.verdict.device.name }} 目前可用顯示記憶體 {{ formatBytes(models.freeVram) }}、可用記憶體
+            {{ formatBytes(system.usage?.memory?.availableBytes) }}。各階段的模型依序載入、用完即釋放，所以逐一比較。
+          </template>
+          <template v-else-if="system.verdict.kind === 'cpu'">推薦依據：沒有通過測試的 GPU，模型將在 CPU 上執行。</template>
+          <template v-else>請先執行上方的「相容性測試」，才能依這台電腦的實測結果推薦模型。</template>
+        </p>
+        <p v-if="models.loadError" class="text-sm text-destructive" role="alert">{{ models.loadError }}</p>
 
-        <Card class="gap-2 py-4">
-          <CardHeader class="px-4">
-            <CardTitle class="text-sm">語音辨識、講者分離、對齊</CardTitle>
-            <CardDescription>模型下載、完整性驗證與載入測試尚在開發中。</CardDescription>
-          </CardHeader>
-        </Card>
+        <HfTokenCard />
 
-        <Card class="gap-3 py-4">
-          <CardHeader class="px-4">
-            <CardTitle class="flex items-center gap-2 text-sm"><Server class="size-4" />摘要模型（Ollama）</CardTitle>
-            <CardDescription v-if="system.ollama?.state === 'running'">Ollama {{ system.ollama.version }}，僅連線本機 127.0.0.1</CardDescription>
-            <CardDescription v-else-if="system.ollama?.state === 'notRunning'" class="text-destructive">{{ system.ollama.message }}</CardDescription>
+        <Card v-for="g in groups" :key="g.kind" class="gap-0 py-0">
+          <CardHeader class="border-b border-border px-4 py-3">
+            <CardTitle class="text-sm">{{ g.title }}</CardTitle>
+            <CardDescription>{{ g.description }}</CardDescription>
           </CardHeader>
-          <CardContent v-if="system.ollama?.state === 'running'" class="px-4">
-            <p v-if="!system.ollama.models.length" class="text-sm text-muted-foreground">尚未安裝任何模型。</p>
-            <ul class="divide-y divide-border">
-              <li v-for="m in system.ollama.models" :key="m.name" class="flex items-center gap-6 py-2.5 text-sm">
-                <span class="min-w-40 font-medium selectable">{{ m.name }}</span>
-                <span class="text-muted-foreground">{{ formatBytes(m.size) }}</span>
-                <span class="text-muted-foreground">{{ orUnknown(m.details?.parameterSize) }}</span>
-                <span class="text-muted-foreground">{{ orUnknown(m.details?.quantizationLevel) }}</span>
-              </li>
-            </ul>
-          </CardContent>
+          <ul class="divide-y divide-border">
+            <ModelItem
+              v-for="m in g.items"
+              :key="m.id"
+              :model="m"
+              :recommendation="models.recommendations.get(recommendationKey(m.kind, m.language)) ?? null"
+            />
+          </ul>
+          <p v-if="g.kind === 'summary'" class="border-t border-border px-4 py-2.5 text-xs text-muted-foreground">
+            <template v-if="system.ollama?.state === 'running'">
+              由 Ollama {{ system.ollama.version }} 管理（僅連線本機 127.0.0.1）。
+              <template v-if="otherOllama.length">其他已安裝：{{ otherOllama.map((o) => o.name).join("、") }}</template>
+            </template>
+            <span v-else-if="system.ollama?.state === 'notRunning'" class="text-destructive">{{ system.ollama.message }}</span>
+          </p>
         </Card>
       </section>
     </div>

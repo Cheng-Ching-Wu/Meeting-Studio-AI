@@ -69,3 +69,86 @@ pub fn status() -> OllamaStatus {
         .unwrap_or_default();
     OllamaStatus::Running { version, models }
 }
+
+#[derive(Deserialize)]
+struct PullLine {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
+    total: Option<u64>,
+    #[serde(default)]
+    completed: Option<u64>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Pull a model through Ollama's API (Ollama itself downloads from its
+/// registry and resumes partial layers). Reports (completed, total) bytes
+/// summed over layers. Cancelling drops the connection, which stops the pull.
+pub fn pull(
+    name: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), crate::error::AppError> {
+    use std::collections::HashMap;
+    use std::io::BufRead;
+    use std::sync::atomic::Ordering;
+
+    use crate::error::AppError;
+
+    // No global timeout: a pull can take many minutes. Connecting is local.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(3)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let resp = agent
+        .post(format!("{BASE_URL}/api/pull"))
+        .send_json(serde_json::json!({ "model": name, "stream": true }))
+        .map_err(|_| AppError::coded("OLLAMA_UNAVAILABLE", "無法連線到 Ollama，請確認已啟動"))?;
+    if !resp.status().is_success() {
+        return Err(AppError::coded("OLLAMA_ERROR", format!("Ollama 回應錯誤（HTTP {}）", resp.status().as_u16())));
+    }
+    let mut layers: HashMap<String, (u64, u64)> = HashMap::new();
+    let reader = std::io::BufReader::new(resp.into_body().into_reader());
+    for line in reader.lines() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AppError::coded("CANCELLED", "已取消"));
+        }
+        let line = line.map_err(|_| AppError::coded("NETWORK", "與 Ollama 的連線中斷"))?;
+        let Ok(msg) = serde_json::from_str::<PullLine>(&line) else { continue };
+        if let Some(err) = msg.error {
+            tracing::warn!("ollama pull failed: {err}");
+            return Err(AppError::coded("OLLAMA_ERROR", format!("Ollama 下載失敗：{err}")));
+        }
+        if let (Some(d), Some(total)) = (msg.digest, msg.total) {
+            layers.insert(d, (msg.completed.unwrap_or(0), total));
+            let (done, all) = layers.values().fold((0, 0), |(a, b), (c, t)| (a + c, b + t));
+            on_progress(done, all);
+        }
+        if msg.status == "success" {
+            return Ok(());
+        }
+    }
+    Err(AppError::coded("NETWORK", "Ollama 下載未完成"))
+}
+
+pub fn delete(name: &str) -> Result<(), crate::error::AppError> {
+    use crate::error::AppError;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let resp = agent
+        .delete(format!("{BASE_URL}/api/delete"))
+        .force_send_body()
+        .send_json(serde_json::json!({ "model": name }))
+        .map_err(|_| AppError::coded("OLLAMA_UNAVAILABLE", "無法連線到 Ollama，請確認已啟動"))?;
+    match resp.status().as_u16() {
+        200 | 404 => Ok(()),
+        s => Err(AppError::coded("OLLAMA_ERROR", format!("Ollama 刪除失敗（HTTP {s}）"))),
+    }
+}

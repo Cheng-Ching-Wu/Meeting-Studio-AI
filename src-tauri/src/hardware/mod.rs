@@ -155,6 +155,19 @@ pub fn usage() -> ResourceUsage {
     ResourceUsage::default()
 }
 
+/// Free bytes on the volume holding `path` (for download space checks).
+pub fn free_space(path: &std::path::Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        windows_impl::free_space(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

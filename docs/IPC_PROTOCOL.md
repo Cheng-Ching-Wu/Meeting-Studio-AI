@@ -43,8 +43,24 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 | `ping` | 存活檢查 | — |
 | `info` | 引擎與 Python 版本、套件版本（只讀套件資訊，不載入 PyTorch） | 15 秒 |
 | `probe` | 推論相容性測試（見下方） | 240 秒 |
+| `load_test` | 載入已下載的模型，對 6 秒合成音訊實際執行一次，回傳載入／執行時間與顯示記憶體用量 | 300 秒 |
 | `cancel` | 取消指定請求 | — |
 | `shutdown` | 結束引擎 | — |
+
+### 模型與裝置鎖
+
+`probe`、`load_test` 以及之後的辨識、講者分離作業都要先取得同一把鎖，所以同一時間只會有一個工作在載入模型。
+
+- 等待鎖的請求會送出 `{"stage":"queued"}` 進度事件。
+- 等待中仍可以取消。
+- 這樣顯示記憶體不會被兩個模型同時佔用，記憶體用量的量測結果也才可信。
+
+### load_test
+
+參數：`kind`（`asr`／`diarization`／`alignment`）、`path`、`device`（`cuda`／`cpu`）、`computeType`、`language`。
+
+- `path` 必須位於 App 設定的模型資料夾（`MEETING_ENGINE_MODELS_DIR`）內，否則回 `INVALID_PARAMS`。
+- 顯示記憶體用量是整張卡可用量的下降值，只是短音訊下的下限。長會議的需求以 Phase 0 對真實工作量的實測為準，見 `src-tauri/src/models/catalog.rs`。
 
 ### probe
 
@@ -68,6 +84,10 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 | `ENGINE_EXITED` | App | 處理中引擎結束 |
 | `BAD_JSON`、`BAD_REQUEST`、`INVALID_PARAMS`、`UNKNOWN_METHOD`、`DUPLICATE_ID`、`MESSAGE_TOO_LARGE` | 引擎 | 請求本身有誤 |
 | `CANCELLED` | 引擎 | 已取消 |
+| `CUDA_UNAVAILABLE` | 引擎 | 要求在 GPU 上測試，但沒有可用的 CUDA 裝置 |
+| `OUT_OF_MEMORY` | 引擎 | 顯示記憶體或記憶體不足 |
+| `MODEL_LOAD_FAILED` | 引擎 | 模型無法載入或執行（檔案可能不完整） |
+| `CONFIG` | 引擎 | 引擎缺少必要的環境設定 |
 | `INTERNAL` | 引擎 | 未預期的例外；詳細資訊只寫入記錄檔 |
 
 `message` 一律為給使用者看的繁體中文。

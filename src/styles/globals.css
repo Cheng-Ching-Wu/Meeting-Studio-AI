@@ -158,6 +158,17 @@
   #app {
     height: 100%;
   }
+  /* A desktop window, not a web page: only the content area scrolls. The
+     shell is pinned to the window so the document itself has nothing to
+     scroll, even when focus moves or something sits past the bottom edge. */
+  html,
+  body {
+    overflow: hidden;
+  }
+  #app {
+    position: fixed;
+    inset: 0;
+  }
   body {
     @apply bg-background text-foreground font-sans antialiased;
     font-feature-settings: "cv11", "ss01";

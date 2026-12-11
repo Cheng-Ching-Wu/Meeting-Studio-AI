@@ -3,6 +3,9 @@ import AppSidebar from "@/components/patterns/AppSidebar.vue";
 import StatusBar from "@/components/patterns/StatusBar.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
+import { useSettingsStore } from "@/stores/settings";
+
+const settings = useSettingsStore();
 </script>
 
 <template>
@@ -16,6 +19,6 @@ import { Toaster } from "@/components/ui/sonner";
       </div>
       <StatusBar />
     </div>
-    <Toaster position="bottom-right" rich-colors />
+    <Toaster position="bottom-right" :theme="settings.resolvedTheme" rich-colors close-button />
   </TooltipProvider>
 </template>

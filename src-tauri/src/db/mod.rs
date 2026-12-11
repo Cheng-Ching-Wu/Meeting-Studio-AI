@@ -11,7 +11,10 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::{AppError, AppResult};
 
 /// Ordered migrations. Never edit a shipped entry: add a new one.
-const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("../../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_init", include_str!("../../migrations/0001_init.sql")),
+    ("0002_model_errors", include_str!("../../migrations/0002_model_errors.sql")),
+];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 

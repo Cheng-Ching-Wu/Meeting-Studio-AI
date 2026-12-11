@@ -1,14 +1,16 @@
 mod commands;
+mod credentials;
 mod db;
 mod engine;
 mod error;
 mod hardware;
 mod logging;
+mod models;
 mod ollama;
 mod paths;
 mod state;
 
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use tauri::{Emitter, Manager, RunEvent};
 
@@ -19,6 +21,7 @@ use crate::state::AppState;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
             let paths = AppPaths::new(data_dir);
@@ -30,10 +33,10 @@ pub fn run() {
             }
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
 
-            let db = db::Db::open(&paths.database).map_err(|e| {
+            let db = Arc::new(db::Db::open(&paths.database).map_err(|e| {
                 tracing::error!(code = e.code(), "database open failed: {e:?}");
                 Box::<dyn std::error::Error>::from(e.to_string())
-            })?;
+            })?);
 
             let launch = Launch::resolve(
                 app.path().resource_dir().ok().as_deref(),
@@ -56,7 +59,17 @@ pub fn run() {
                 }
             });
 
-            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine });
+            let handle = app.handle().clone();
+            let models = models::ModelManager::new(
+                paths.models_dir.clone(),
+                db.clone(),
+                Box::new(move |e: &models::ModelEvent| {
+                    let _ = handle.emit("models://event", e);
+                }),
+            )
+            .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+
+            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -70,6 +83,16 @@ pub fn run() {
             commands::engine_status,
             commands::engine_restart,
             commands::engine_probe,
+            commands::models_list,
+            commands::model_download,
+            commands::model_cancel,
+            commands::model_delete,
+            commands::model_verify,
+            commands::model_set_default,
+            commands::model_load_test,
+            commands::hf_token_status,
+            commands::hf_token_set,
+            commands::hf_token_delete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

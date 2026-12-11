@@ -5,10 +5,12 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
 
+use crate::credentials;
 use crate::db::{self, settings};
 use crate::engine::{EngineInfo, EngineState, ProbeReport};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
+use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::state::AppState;
 
@@ -128,4 +130,102 @@ pub async fn engine_probe(state: State<'_, AppState>) -> AppResult<ProbeReport> 
     tauri::async_runtime::spawn_blocking(move || engine.probe())
         .await
         .map_err(|e| AppError::Internal(format!("相容性測試中斷：{e}")))?
+}
+
+async fn blocking<T: Send + 'static>(what: &str, f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| AppError::Internal(format!("{what}中斷：{e}")))?
+}
+
+#[tauri::command]
+pub async fn models_list(state: State<'_, AppState>) -> AppResult<Vec<ModelView>> {
+    let models = state.models.clone();
+    blocking("模型清單讀取", move || {
+        let ollama = ollama::status();
+        models.list(Some(&ollama))
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn model_download(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.models.download(&id)
+}
+
+#[tauri::command]
+pub fn model_cancel(state: State<'_, AppState>, id: String) -> bool {
+    state.models.cancel(&id)
+}
+
+#[tauri::command]
+pub async fn model_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let models = state.models.clone();
+    blocking("模型刪除", move || models.delete(&id)).await
+}
+
+#[tauri::command]
+pub async fn model_verify(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let models = state.models.clone();
+    blocking("模型校驗", move || models.verify(&id)).await
+}
+
+#[tauri::command]
+pub fn model_set_default(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.models.set_default(&id)
+}
+
+/// Load the model in the engine and run it on a few seconds of synthetic
+/// audio. The result is stored with the model.
+#[tauri::command]
+pub async fn model_load_test(state: State<'_, AppState>, id: String, device: String) -> AppResult<Value> {
+    let models = state.models.clone();
+    let engine = state.engine.clone();
+    blocking("載入測試", move || {
+        let params = models.load_test_params(&id, &device)?;
+        let result = engine.request("load_test", params, crate::engine::LOAD_TEST_TIMEOUT, &mut |_, _| {})?;
+        models.save_load_test(&id, &result)?;
+        Ok(result)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfTokenStatus {
+    pub configured: bool,
+}
+
+/// Whether a token is stored. The token itself never leaves the backend.
+#[tauri::command]
+pub fn hf_token_status() -> AppResult<HfTokenStatus> {
+    Ok(HfTokenStatus { configured: credentials::hf_token()?.is_some() })
+}
+
+/// Check the token with Hugging Face, then store it. Returns the account name.
+#[tauri::command]
+pub async fn hf_token_set(state: State<'_, AppState>, token: String) -> AppResult<String> {
+    let token = token.trim().to_string();
+    if !credentials::looks_like_hf_token(&token) {
+        return Err(AppError::coded("HF_TOKEN_FORMAT", "Token 格式不正確，應以 hf_ 開頭"));
+    }
+    let models = state.models.clone();
+    blocking("Token 驗證", move || {
+        let name = models.hf().whoami(&token).map_err(|e| match e {
+            crate::models::hf::HfError::Unauthorized | crate::models::hf::HfError::TokenRequired => {
+                AppError::coded("HF_TOKEN_INVALID", "Hugging Face 拒絕此 Token，請確認是否複製完整或已被撤銷")
+            }
+            crate::models::hf::HfError::Network(_) => AppError::coded("NETWORK", "無法連線到 Hugging Face，請檢查網路"),
+            other => AppError::coded(other.code(), other.to_string()),
+        })?;
+        credentials::set_hf_token(&token)?;
+        tracing::info!("hugging face token stored");
+        Ok(name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn hf_token_delete() -> AppResult<()> {
+    credentials::delete_hf_token()?;
+    tracing::info!("hugging face token removed");
+    Ok(())
 }

@@ -25,8 +25,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
-# Local-only HTTP to Ollama (127.0.0.1). No TLS needed, so keep it minimal.
-ureq = { version = "3", default-features = false, features = ["json"] }
+# HTTP: local Ollama (127.0.0.1) and model downloads from huggingface.co.
+# TLS via Windows SChannel and the system certificate store (works behind
+# corporate proxies that install their own root; no C toolchain needed).
+ureq = { version = "3", default-features = false, features = ["json", "native-tls-no-default"] }
+sha2 = "0.11.3"
+sha1 = "0.11.0"
+hex = "0.4.3"
+keyring = { version = "3", features = ["windows-native"] }
+tauri-plugin-opener = "2"
 
 [target.'cfg(windows)'.dependencies]
 wmi = "0.18"

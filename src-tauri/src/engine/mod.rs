@@ -31,6 +31,8 @@ const INFO_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// First torch import on a cold disk took ~80 s in Phase 0; leave headroom.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(240);
+/// Loading Large-v3 from a cold disk plus a first CUDA context.
+pub const LOAD_TEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// Engine log lines are capped: a runaway library message must not flood the log.
 const MAX_LOG_LINE: usize = 400;
 
@@ -64,7 +66,7 @@ pub struct EngineManager {
 }
 
 fn engine_err(code: &str, message: impl Into<String>) -> AppError {
-    AppError::Engine { code: code.to_string(), message: message.into() }
+    AppError::coded(code, message)
 }
 
 impl EngineManager {

@@ -48,10 +48,10 @@ def main() -> int:
         stream=sys.stderr,
         format="%(levelname)s %(name)s: %(message)s",
     )
-    from . import PROTOCOL_VERSION, __version__, system
+    from . import PROTOCOL_VERSION, __version__, models, system
     from .protocol import Server
 
-    server = Server(out, {"ping": system.ping, "info": system.info, "probe": system.probe})
+    server = Server(out, {"ping": system.ping, "info": system.info, "probe": system.probe, "load_test": models.load_test})
     server.send({"event": "ready", "data": {"engineVersion": __version__, "protocolVersion": PROTOCOL_VERSION, "pid": os.getpid()}})
     logging.getLogger("engine").info("ready pid=%d", os.getpid())
     server.serve(stdin)

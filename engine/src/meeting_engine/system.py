@@ -81,7 +81,12 @@ def _matmul_check(torch: Any, device: str) -> dict[str, Any]:
     return {"ok": bool(err < tolerance), "maxAbsError": err, "elapsedMs": round(elapsed_ms, 3), "dtype": str(dtype).removeprefix("torch.")}
 
 
-def probe(ctx: Context, _params: dict[str, Any]) -> dict[str, Any]:
+def probe(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
+    with ctx.exclusive():
+        return _probe(ctx, params)
+
+
+def _probe(ctx: Context, _params: dict[str, Any]) -> dict[str, Any]:
     timings: dict[str, float] = {}
     started = time.perf_counter()
     ctx.emit("progress", {"stage": "import_torch"})

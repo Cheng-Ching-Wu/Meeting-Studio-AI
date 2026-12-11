@@ -165,4 +165,54 @@ export interface EngineStatus {
   probe: ProbeReport | null;
 }
 
+export type ModelKind = "asr" | "diarization" | "alignment" | "vad" | "summary";
+export type ModelProvider = "huggingface" | "ollama" | "bundled";
+export type ModelStatus = "notDownloaded" | "downloading" | "paused" | "ready" | "error" | "bundled" | "unavailable";
+
+export interface ModelRequirements {
+  vramBytes: number;
+  ramBytes: number;
+  /** False when the figures are estimates, not measurements. */
+  measured: boolean;
+}
+
+export interface LoadTestResult {
+  ok: boolean;
+  kind: string;
+  device: "cuda" | "cpu";
+  deviceName: string | null;
+  computeType: string | null;
+  loadMs: number;
+  runMs: number;
+  audioSeconds: number;
+  vramUsedBytes: number | null;
+  testedAt: string;
+}
+
+export interface ModelView {
+  id: string;
+  kind: ModelKind;
+  name: string;
+  description: string;
+  provider: ModelProvider;
+  source: string;
+  license: string;
+  gated: boolean;
+  language: string | null;
+  requirements: ModelRequirements;
+  pageUrl: string | null;
+  status: ModelStatus;
+  sizeBytes: number | null;
+  downloadedBytes: number | null;
+  revision: string | null;
+  path: string | null;
+  isDefault: boolean;
+  loadTest: LoadTestResult | null;
+  lastError: { code: string; message: string } | null;
+}
+
+export type ModelEvent =
+  | { type: "progress"; id: string; downloadedBytes: number; totalBytes: number; bytesPerSec: number }
+  | { type: "changed"; id: string };
+
 export type ThemePreference = "dark" | "light" | "system";

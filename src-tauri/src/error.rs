@@ -25,10 +25,10 @@ pub enum AppError {
     #[error("{0}")]
     Internal(String),
 
-    /// Raised by or about the AI engine; `code` comes from the engine
-    /// protocol (docs/IPC_PROTOCOL.md) and `message` is already user-facing.
+    /// A failure with its own stable code (AI engine, model downloads,
+    /// credentials). `message` is already user-facing.
     #[error("{message}")]
-    Engine { code: String, message: String },
+    Coded { code: String, message: String },
 }
 
 impl AppError {
@@ -40,7 +40,7 @@ impl AppError {
             AppError::NotFound(_) => "NOT_FOUND",
             AppError::SchemaTooNew { .. } => "DB_SCHEMA_TOO_NEW",
             AppError::Internal(_) => "INTERNAL",
-            AppError::Engine { code, .. } => code,
+            AppError::Coded { code, .. } => code,
         }
     }
 }
@@ -55,6 +55,12 @@ impl Serialize for AppError {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         tracing::warn!(code = self.code(), detail = ?self, "command failed");
         WireError { code: self.code(), message: self.to_string() }.serialize(s)
+    }
+}
+
+impl AppError {
+    pub fn coded(code: &str, message: impl Into<String>) -> Self {
+        AppError::Coded { code: code.to_string(), message: message.into() }
     }
 }
 

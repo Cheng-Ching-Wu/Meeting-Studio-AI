@@ -217,3 +217,10 @@ fn query_disks(errors: &mut Vec<String>) -> Vec<DiskInfo> {
     }
     out
 }
+
+pub fn free_space(path: &std::path::Path) -> Option<u64> {
+    let mut free = 0u64;
+    // SAFETY: the out-pointer is a valid u64; the path is a valid HSTRING.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(path.as_os_str()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}

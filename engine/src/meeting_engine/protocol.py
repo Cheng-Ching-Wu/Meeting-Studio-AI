@@ -19,13 +19,15 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, Callable, TextIO
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, TextIO
 
 from .errors import Cancelled, EngineError, invalid_params
 
 log = logging.getLogger("engine.protocol")
 
 MAX_LINE_BYTES = 1 << 20
+_HEAVY = threading.Lock()
 Handler = Callable[["Context", dict[str, Any]], Any]
 
 
@@ -45,6 +47,22 @@ class Context:
 
     def emit(self, event: str, data: dict[str, Any]) -> None:
         self._server.send({"event": event, "id": self.request_id, "data": data})
+
+    @contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """Hold the model/device lock: only one task loads models at a time,
+        so device memory is never shared between two of them (and memory
+        measurements mean something). Waiting stays cancellable."""
+        announced = False
+        while not _HEAVY.acquire(timeout=0.2):
+            self.check_cancelled()
+            if not announced:
+                self.emit("progress", {"stage": "queued"})
+                announced = True
+        try:
+            yield
+        finally:
+            _HEAVY.release()
 
 
 class Server:

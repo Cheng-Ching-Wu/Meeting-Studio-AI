@@ -80,3 +80,36 @@ def test_binary_compatible():
     assert binary_compatible(12, 0, arch)
     assert not binary_compatible(6, 1, arch)
     assert not binary_compatible(10, 0, ["sm_90", "sm_120"])
+
+
+def test_exclusive_serializes_and_cancels_waiters():
+    inside = threading.Event()
+    release = threading.Event()
+    order = []
+
+    def heavy(ctx, p):
+        with ctx.exclusive():
+            order.append(p["n"])
+            inside.set()
+            release.wait(2)
+        return p["n"]
+
+    class Feed(io.StringIO):
+        def __iter__(self):
+            yield '{"id":"h1","method":"heavy","params":{"n":1}}\n'
+            inside.wait(2)
+            yield '{"id":"h2","method":"heavy","params":{"n":2}}\n'
+            time.sleep(0.5)  # h2 is now waiting for the lock
+            yield '{"id":"k","method":"cancel","params":{"target":"h2"}}\n'
+            time.sleep(0.5)
+            release.set()
+            time.sleep(0.2)
+            yield '{"id":"q","method":"shutdown"}\n'
+
+    out = io.StringIO()
+    Server(out, {"heavy": heavy}).serve(Feed())
+    msgs = [json.loads(l) for l in out.getvalue().splitlines()]
+    assert {"event": "progress", "id": "h2", "data": {"stage": "queued"}} in msgs
+    assert by_id(msgs, "h2")[0]["error"]["code"] == "CANCELLED"
+    assert by_id(msgs, "h1")[0]["result"] == 1
+    assert order == [1]

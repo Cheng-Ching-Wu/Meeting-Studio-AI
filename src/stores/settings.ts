@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { usePreferredDark } from "@vueuse/core";
 import { inTauri, ipc } from "@/lib/ipc";
 import type { ThemePreference } from "@/types/backend";
@@ -11,8 +11,12 @@ export const useSettingsStore = defineStore("settings", () => {
   const loaded = ref(false);
   const prefersDark = usePreferredDark();
 
+  const resolvedTheme = computed<"dark" | "light">(() =>
+    theme.value === "dark" || (theme.value === "system" && prefersDark.value) ? "dark" : "light",
+  );
+
   function applyTheme() {
-    const dark = theme.value === "dark" || (theme.value === "system" && prefersDark.value);
+    const dark = resolvedTheme.value === "dark";
     document.documentElement.classList.toggle("dark", dark);
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
   }
@@ -34,5 +38,5 @@ export const useSettingsStore = defineStore("settings", () => {
 
   watch([theme, prefersDark], applyTheme);
 
-  return { theme, loaded, load, setTheme };
+  return { theme, resolvedTheme, loaded, load, setTheme };
 });

@@ -1,0 +1,34 @@
+[project]
+name = "phase0-inference"
+version = "0.0.0"
+description = "Phase 0 spike: verify ASR / alignment / diarization / OpenCC on this machine"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    # whisperx 3.8.x pins torch~=2.8.0, which drives the whole torch stack.
+    "whisperx==3.8.6",
+    "torch==2.8.*",
+    "torchaudio==2.8.*",
+    "torchvision==0.23.*",
+    "faster-whisper>=1.2.1",
+    "ctranslate2>=4.6,<5",
+    "pyannote.audio>=4.0",
+    "silero-vad>=6.0",
+    "opencc>=1.1.9",
+    "psutil",
+    "nvidia-ml-py",
+    "hf-xet>=1.8.2",
+]
+
+[tool.uv]
+package = false
+
+# cu128 wheels cover Ada (sm_89) and Blackwell (sm_120).
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchaudio = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }

@@ -1,0 +1,24 @@
+# tooling / caches
+.tools/
+node_modules/
+target/
+.venv/
+__pycache__/
+*.pyc
+# local test audio & outputs
+spikes/phase0/samples/
+spikes/phase0/out/
+.env
+spikes/phase0/models/
+# frontend
+dist/
+dist-ssr/
+*.local
+*.log
+# tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+# editor
+.vscode/*
+!.vscode/extensions.json
+.idea/

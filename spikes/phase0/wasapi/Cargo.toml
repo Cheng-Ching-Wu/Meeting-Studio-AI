@@ -1,0 +1,10 @@
+[package]
+name = "wasapi-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Phase 0 spike: capture mic + system loopback via cpal/WASAPI; reports levels only, saves no audio"
+
+[dependencies]
+cpal = "0.18"
+anyhow = "1"

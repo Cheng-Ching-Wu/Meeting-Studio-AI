@@ -107,6 +107,8 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 
 - 指令：`meetings_list`、`meeting_get`、`transcript_get`（目前版本）、`segment_edit`、`meeting_peaks`（`meetings/view.rs`）。
 - 編輯直接寫入目前版本的 `edited_text`；`raw_text` / `normalized_text` 不會改動，所以隨時能還原成辨識結果。舊版本不能編輯。編輯後若已有摘要，摘要狀態改為 `stale`。
+- 講者（`meetings/speakers.rs`）：講者屬於會議，由使用它的各個版本共用，所以改名、改顏色會出現在所有用到這位講者的版本。可以改單一段落的講者（能復原），也能新增講者。合併講者會改寫段落，所以合併前先建立版本。
+- 建立版本（`snapshot`）：把目前版本連同修改一起複製成新版本並設為目前版本；舊版本就此凍結，`note` 寫在被凍結的版本上（例如「合併講者前」）。段落 id 會換新，所以前端會重新讀取並清空復原紀錄。
 - 復原／重做只存在前端（`lib/transcript.ts` 的 `History`），每一步都立即存檔；存檔失敗時畫面和復原堆疊都會回到原狀。
 - 波形：Rust 從 16 kHz 的辨識用 WAV 算出每秒 50 個峰值（0–255），存成 `work/peaks.json`。前端不會解碼整個檔案。
 - 播放：原始檔經 Tauri asset protocol 串流，可讀範圍只開放 `meetings/` 資料夾（啟動時以 `asset_protocol_scope` 設定，設定檔中的 scope 是空的）。原始格式無法播放時，改用辨識用 WAV。

@@ -13,7 +13,8 @@ use crate::ffmpeg::{self, FfmpegStatus};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
-use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentEdit, TranscriptView};
+use crate::meetings::speakers::{self, SegmentSpeaker, SpeakerMerge, SpeakerUpdate};
+use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentEdit, SpeakerView, TranscriptView};
 use crate::meetings::{self, AudioInspection, ImportRequest};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
@@ -391,4 +392,36 @@ pub async fn segment_edit(state: State<'_, AppState>, edit: SegmentEdit) -> AppR
 pub async fn meeting_peaks(state: State<'_, AppState>, meeting_id: String) -> AppResult<Option<Peaks>> {
     let (db, paths) = (state.db.clone(), state.paths.clone());
     blocking("波形讀取", move || db.with(|c| view::peaks(&paths, c, &meeting_id))).await
+}
+
+#[tauri::command]
+pub async fn speaker_update(state: State<'_, AppState>, update: SpeakerUpdate) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("講者儲存", move || db.with(|c| speakers::update(c, &update))).await
+}
+
+#[tauri::command]
+pub async fn speaker_add(state: State<'_, AppState>, meeting_id: String, display_name: Option<String>) -> AppResult<SpeakerView> {
+    let db = state.db.clone();
+    blocking("新增講者", move || db.with(|c| speakers::add(c, &meeting_id, display_name.as_deref()))).await
+}
+
+#[tauri::command]
+pub async fn segment_set_speaker(state: State<'_, AppState>, change: SegmentSpeaker) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("講者指派", move || db.with(|c| speakers::set_segment_speaker(c, &change))).await
+}
+
+/// Returns the new current version (the one before the merge is kept).
+#[tauri::command]
+pub async fn speakers_merge(state: State<'_, AppState>, merge: SpeakerMerge) -> AppResult<String> {
+    let db = state.db.clone();
+    blocking("合併講者", move || db.with(|c| speakers::merge(c, &merge))).await
+}
+
+/// Keep the current state as a version; editing continues in a new one.
+#[tauri::command]
+pub async fn transcript_create_version(state: State<'_, AppState>, meeting_id: String, note: Option<String>) -> AppResult<String> {
+    let db = state.db.clone();
+    blocking("建立版本", move || db.with(|c| speakers::create_version(c, &meeting_id, note.as_deref()))).await
 }

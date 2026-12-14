@@ -19,6 +19,10 @@ import type {
   MeetingSummary,
   Peaks,
   SegmentEdit,
+  SegmentSpeaker,
+  Speaker,
+  SpeakerMerge,
+  SpeakerUpdate,
   Transcript,
   ModelView,
   OllamaStatus,
@@ -94,4 +98,11 @@ export const ipc = {
   segmentEdit: (edit: SegmentEdit) => call<void>("segment_edit", { edit }),
   /** Waveform outline; null until the audio has been decoded. */
   meetingPeaks: (meetingId: string) => call<Peaks | null>("meeting_peaks", { meetingId }),
+  speakerUpdate: (update: SpeakerUpdate) => call<void>("speaker_update", { update }),
+  speakerAdd: (meetingId: string, displayName: string | null) => call<Speaker>("speaker_add", { meetingId, displayName }),
+  segmentSetSpeaker: (change: SegmentSpeaker) => call<void>("segment_set_speaker", { change }),
+  /** Returns the new current version; the one before the merge is kept. */
+  speakersMerge: (merge: SpeakerMerge) => call<string>("speakers_merge", { merge }),
+  /** Keeps the current state as a version; editing continues in a new one. */
+  transcriptCreateVersion: (meetingId: string, note: string | null) => call<string>("transcript_create_version", { meetingId, note }),
 };

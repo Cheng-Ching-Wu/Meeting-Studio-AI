@@ -5,6 +5,14 @@ import { computed, nextTick, ref } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { PencilLine, Play, Undo2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -24,9 +32,12 @@ const emit = defineEmits<{
   playSegment: [segment: Segment];
   commit: [segment: Segment, text: string];
   revert: [segment: Segment];
+  setSpeaker: [segment: Segment, speakerId: string | null];
   /** The user scrolled the list themselves: stop following playback for a while. */
   userScroll: [];
 }>();
+
+const speakerList = computed(() => [...props.speakers.values()]);
 
 const scroller = ref<HTMLElement | null>(null);
 const virtualizer = useVirtualizer(
@@ -120,14 +131,38 @@ defineExpose({ reveal, editing: computed(() => editingId.value !== null) });
               >
                 {{ formatClock(s.startMs) }}
               </button>
-              <span class="flex items-center gap-1.5 text-xs font-medium">
-                <span
-                  class="size-2 shrink-0 rounded-full"
-                  :style="{ backgroundColor: speakerColor(s.speakerId ? speakers.get(s.speakerId)?.colorIndex : null) }"
-                  aria-hidden="true"
-                />
-                <span class="truncate">{{ s.speakerId ? speakerName(speakers.get(s.speakerId)) : "—" }}</span>
-              </span>
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <button
+                    type="button"
+                    class="-ml-1 flex max-w-full items-center gap-1.5 rounded px-1 text-xs font-medium hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                    :aria-label="`講者：${s.speakerId ? speakerName(speakers.get(s.speakerId)) : '未指定'}，按一下更換`"
+                  >
+                    <span
+                      class="size-2 shrink-0 rounded-full"
+                      :style="{ backgroundColor: speakerColor(s.speakerId ? speakers.get(s.speakerId)?.colorIndex : null) }"
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{{ s.speakerId ? speakerName(speakers.get(s.speakerId)) : "未指定講者" }}</span>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" class="w-48">
+                  <DropdownMenuLabel class="text-xs">這一段的講者</DropdownMenuLabel>
+                  <DropdownMenuItem
+                    v-for="sp in speakerList"
+                    :key="sp.id"
+                    :disabled="sp.id === s.speakerId"
+                    @select="emit('setSpeaker', s, sp.id)"
+                  >
+                    <span class="size-2 rounded-full" :style="{ backgroundColor: speakerColor(sp.colorIndex) }" aria-hidden="true" />
+                    {{ speakerName(sp) }}
+                  </DropdownMenuItem>
+                  <template v-if="s.speakerId">
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem @select="emit('setSpeaker', s, null)">不指定講者</DropdownMenuItem>
+                  </template>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             <div class="min-w-0 flex-1">

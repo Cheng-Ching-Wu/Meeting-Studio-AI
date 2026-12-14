@@ -80,15 +80,15 @@ describe("transcript", () => {
 
   it("undoes and redoes, and a new change clears redo", () => {
     const h = new History(2);
-    h.push({ segmentId: "a", before: null, after: "x" });
-    h.push({ segmentId: "a", before: "x", after: "x" }); // no-op
-    h.push({ segmentId: "b", before: null, after: "y" });
-    h.push({ segmentId: "c", before: null, after: "z" }); // drops the oldest
+    h.push({ kind: "text", segmentId: "a", before: null, after: "x" });
+    h.push({ kind: "text", segmentId: "a", before: "x", after: "x" }); // no-op
+    h.push({ kind: "text", segmentId: "b", before: null, after: "y" });
+    h.push({ kind: "text", segmentId: "c", before: null, after: "z" }); // drops the oldest
     expect(h.undo()?.segmentId).toBe("c");
     expect(h.canRedo).toBe(true);
     expect(h.redo()?.segmentId).toBe("c");
     expect(h.undo()?.segmentId).toBe("c");
-    h.push({ segmentId: "d", before: null, after: "w" });
+    h.push({ kind: "text", segmentId: "d", before: null, after: "w" });
     expect(h.canRedo).toBe(false);
     expect(h.undo()?.segmentId).toBe("d");
     expect(h.undo()?.segmentId).toBe("b");
@@ -97,7 +97,7 @@ describe("transcript", () => {
 
   it("puts a change back when its save failed", () => {
     const h = new History();
-    h.push({ segmentId: "a", before: null, after: "x" });
+    h.push({ kind: "text", segmentId: "a", before: null, after: "x" });
     const c = h.undo()!;
     h.restore(c, true);
     expect(h.canUndo).toBe(true);

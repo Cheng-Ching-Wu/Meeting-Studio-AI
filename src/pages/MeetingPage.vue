@@ -5,15 +5,18 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import { useRoute, useRouter } from "vue-router";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { AlertTriangle, ArrowLeft, Loader2, Redo2, RotateCcw, Undo2, XCircle } from "@lucide/vue";
+import { AlertTriangle, ArrowLeft, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, XCircle } from "@lucide/vue";
 import AudioPlayer, { type PlayerSpan } from "@/components/meeting/AudioPlayer.vue";
+import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatClock, formatDurationLong } from "@/lib/format";
+import { formatDurationLong } from "@/lib/format";
 import { ipc, IpcError } from "@/lib/ipc";
 import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { MEETING_STATUS_LABEL } from "@/lib/meetings";
@@ -25,7 +28,7 @@ import {
   speakerColor,
   speakerName,
   speakerSpans,
-  type TextChange,
+  type Change,
 } from "@/lib/transcript";
 import { useJobsStore } from "@/stores/jobs";
 import type { MeetingDetail, Peaks, Segment, Speaker, Transcript } from "@/types/backend";
@@ -126,47 +129,47 @@ function syncHistoryFlags() {
   canRedo.value = history.canRedo;
 }
 
-function apply(segmentId: string, edited: string | null) {
-  const i = segments.value.findIndex((s) => s.id === segmentId);
+function apply(c: Change, value: string | null) {
+  const i = segments.value.findIndex((s) => s.id === c.segmentId);
   const current = segments.value[i];
   if (!current) return;
-  segments.value[i] = { ...current, editedText: edited, isEdited: edited !== null };
+  segments.value[i] =
+    c.kind === "text" ? { ...current, editedText: value, isEdited: value !== null } : { ...current, speakerId: value };
 }
 
-async function save(segmentId: string, edited: string | null, previous: string | null): Promise<boolean> {
-  apply(segmentId, edited);
+/** Show `value` at once, write it, and put `previous` back if the write fails. */
+async function save(c: Change, value: string | null, previous: string | null): Promise<boolean> {
+  apply(c, value);
   try {
-    await ipc.segmentEdit({ segmentId, text: edited });
+    if (c.kind === "text") await ipc.segmentEdit({ segmentId: c.segmentId, text: value });
+    else await ipc.segmentSetSpeaker({ segmentId: c.segmentId, speakerId: value });
     return true;
   } catch (e) {
-    apply(segmentId, previous);
+    apply(c, previous);
     toast.error("段落沒有儲存", { description: e instanceof IpcError ? e.message : undefined });
     return false;
   }
 }
 
-async function commit(s: Segment, typed: string) {
-  const change: TextChange = { segmentId: s.id, before: s.editedText, after: editValue(s, typed) };
+async function record(change: Change) {
   if (change.before === change.after) return;
-  if (await save(s.id, change.after, change.before)) {
+  if (await save(change, change.after, change.before)) {
     history.push(change);
     syncHistoryFlags();
   }
 }
 
-async function revert(s: Segment) {
-  const change: TextChange = { segmentId: s.id, before: s.editedText, after: null };
-  if (await save(s.id, null, change.before)) {
-    history.push(change);
-    syncHistoryFlags();
-  }
-}
+const commit = (s: Segment, typed: string) =>
+  record({ kind: "text", segmentId: s.id, before: s.editedText, after: editValue(s, typed) });
+const revert = (s: Segment) => record({ kind: "text", segmentId: s.id, before: s.editedText, after: null });
+const setSpeaker = (s: Segment, speakerId: string | null) =>
+  record({ kind: "speaker", segmentId: s.id, before: s.speakerId, after: speakerId });
 
 async function undo() {
   const c = history.undo();
   if (!c) return;
   syncHistoryFlags();
-  if (!(await save(c.segmentId, c.before, c.after))) history.restore(c, true);
+  if (!(await save(c, c.before, c.after))) history.restore(c, true);
   syncHistoryFlags();
   revealSegment(c.segmentId);
 }
@@ -175,9 +178,92 @@ async function redo() {
   const c = history.redo();
   if (!c) return;
   syncHistoryFlags();
-  if (!(await save(c.segmentId, c.after, c.before))) history.restore(c, false);
+  if (!(await save(c, c.after, c.before))) history.restore(c, false);
   syncHistoryFlags();
   revealSegment(c.segmentId);
+}
+
+// -- speakers and versions -------------------------------------------------------
+/** Re-read after changes that make a new version (segment ids change). */
+async function reloadTranscript() {
+  const [m, t] = await Promise.all([ipc.meetingGet(id.value), ipc.transcriptGet(id.value)]);
+  meeting.value = m;
+  transcript.value = t;
+  segments.value = t?.segments ?? [];
+  history.clear();
+  syncHistoryFlags();
+}
+
+function patchSpeaker(speakerId: string, patch: Partial<Speaker>) {
+  const t = transcript.value;
+  if (!t) return;
+  transcript.value = { ...t, speakers: t.speakers.map((s) => (s.id === speakerId ? { ...s, ...patch } : s)) };
+}
+
+async function updateSpeaker(s: Speaker, displayName: string | null, colorIndex: number) {
+  try {
+    await ipc.speakerUpdate({ speakerId: s.id, displayName, colorIndex });
+    patchSpeaker(s.id, { displayName, colorIndex });
+  } catch (e) {
+    toast.error("講者沒有儲存", { description: e instanceof IpcError ? e.message : undefined });
+  }
+}
+
+async function addSpeaker() {
+  const t = transcript.value;
+  if (!t) return;
+  try {
+    const s = await ipc.speakerAdd(id.value, null);
+    transcript.value = { ...t, speakers: [...t.speakers, s] };
+    toast.success(`已新增${speakerName(s)}`, { description: "點段落左側的講者名稱，就能把段落指定給這位講者。" });
+  } catch (e) {
+    toast.error("無法新增講者", { description: e instanceof IpcError ? e.message : undefined });
+  }
+}
+
+const pendingMerge = ref<{ from: Speaker; into: Speaker } | null>(null);
+const mergeCount = computed(() => segments.value.filter((s) => s.speakerId === pendingMerge.value?.from.id).length);
+const working = ref(false);
+
+async function confirmMerge() {
+  const m = pendingMerge.value;
+  if (!m || working.value) return;
+  working.value = true;
+  const before = meeting.value?.version?.versionNo;
+  try {
+    await ipc.speakersMerge({ meetingId: id.value, from: [m.from.id], into: m.into.id });
+    await reloadTranscript();
+    toast.success(`已把${speakerName(m.from)}併入${speakerName(m.into)}`, {
+      description: before ? `合併前的內容保留在第 ${before} 版。` : undefined,
+    });
+    pendingMerge.value = null;
+  } catch (e) {
+    toast.error("合併失敗", { description: e instanceof IpcError ? e.message : undefined });
+  } finally {
+    working.value = false;
+  }
+}
+
+const versionDialog = ref(false);
+const versionNote = ref("");
+
+async function createVersion() {
+  if (working.value) return;
+  working.value = true;
+  const saved = meeting.value?.version?.versionNo;
+  try {
+    await ipc.transcriptCreateVersion(id.value, versionNote.value.trim() || null);
+    await reloadTranscript();
+    toast.success(saved ? `已保存第 ${saved} 版` : "已保存版本", {
+      description: "接下來的修改會記在新的版本，保存的版本不會再變動。",
+    });
+    versionDialog.value = false;
+    versionNote.value = "";
+  } catch (e) {
+    toast.error("無法建立版本", { description: e instanceof IpcError ? e.message : undefined });
+  } finally {
+    working.value = false;
+  }
 }
 
 function revealSegment(segmentId: string) {
@@ -268,6 +354,9 @@ const runInfo = computed(() => {
         <Skeleton v-else-if="loading" class="h-7 w-64" />
       </div>
       <div v-if="transcript" class="flex shrink-0 items-center gap-1">
+        <Button variant="outline" size="sm" class="mr-2" @click="versionDialog = true">
+          <HistoryIcon class="size-4" aria-hidden="true" />建立版本
+        </Button>
         <Button variant="ghost" size="icon" :disabled="!canUndo" aria-label="復原（Ctrl+Z）" @click="undo">
           <Undo2 class="size-4" aria-hidden="true" />
         </Button>
@@ -326,13 +415,15 @@ const runInfo = computed(() => {
           @time="nowMs = $event"
           @playing="playing = $event"
         />
-        <ul v-if="transcript.speakers.length" class="flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="講者">
-          <li v-for="s in transcript.speakers" :key="s.id" class="flex items-center gap-1.5">
-            <span class="size-2 rounded-full" :style="{ backgroundColor: speakerColor(s.colorIndex) }" aria-hidden="true" />
-            <span class="font-medium">{{ speakerName(s) }}</span>
-            <span class="text-muted-foreground">{{ formatClock(talkTime.get(s.id) ?? 0) }}</span>
-          </li>
-        </ul>
+        <SpeakerPanel
+          :speakers="transcript.speakers"
+          :talk-time="talkTime"
+          class="-ml-2"
+          @rename="(s, name) => updateSpeaker(s, name, s.colorIndex)"
+          @color="(s, i) => updateSpeaker(s, s.displayName, i)"
+          @merge="(from, into) => (pendingMerge = { from, into })"
+          @add="addSpeaker"
+        />
         <ul v-if="warnings.length" class="flex flex-col gap-1" aria-label="辨識提醒">
           <li v-for="w in warnings" :key="w.code" class="flex items-start gap-2 text-xs text-warning">
             <AlertTriangle class="mt-px size-3.5 shrink-0" aria-hidden="true" />{{ w.message }}
@@ -349,6 +440,7 @@ const runInfo = computed(() => {
         @play-segment="(s) => player?.playRange(s.startMs, s.endMs)"
         @commit="commit"
         @revert="revert"
+        @set-speaker="setSpeaker"
         @user-scroll="userScrolledAt = Date.now()"
       />
       <EmptyState v-else title="這段錄音沒有辨識出任何語音" description="可能整段都是靜音或音量太小。可以播放確認，或檢查錄音的聲道設定後重新匯入。" />
@@ -361,5 +453,44 @@ const runInfo = computed(() => {
       <Skeleton class="h-20 w-full" />
       <Skeleton v-for="i in 6" :key="i" class="h-12 w-full" />
     </div>
+
+    <Dialog :open="!!pendingMerge" @update:open="(o) => !o && (pendingMerge = null)">
+      <DialogContent v-if="pendingMerge" class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>把{{ speakerName(pendingMerge.from) }}併入{{ speakerName(pendingMerge.into) }}？</DialogTitle>
+          <DialogDescription>
+            {{ speakerName(pendingMerge.from) }}的 {{ mergeCount }} 個段落會改成{{ speakerName(pendingMerge.into) }}。
+            合併前的內容會保存成一個版本，之後仍可查看。
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="ghost" @click="pendingMerge = null">取消</Button>
+          <Button :disabled="working" @click="confirmMerge">
+            <Loader2 v-if="working" class="size-4 animate-spin" aria-hidden="true" />合併
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="versionDialog">
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>建立版本</DialogTitle>
+          <DialogDescription>
+            把目前的逐字稿保存下來，保存後不會再變動；接下來的修改會記在新的版本。
+          </DialogDescription>
+        </DialogHeader>
+        <div class="flex flex-col gap-1.5">
+          <label for="version-note" class="text-xs font-medium">說明（可不填）</label>
+          <Input id="version-note" v-model="versionNote" maxlength="200" placeholder="例如：校對完前半場" @keydown.enter.prevent="createVersion" />
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" @click="versionDialog = false">取消</Button>
+          <Button :disabled="working" @click="createVersion">
+            <Loader2 v-if="working" class="size-4 animate-spin" aria-hidden="true" />保存
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

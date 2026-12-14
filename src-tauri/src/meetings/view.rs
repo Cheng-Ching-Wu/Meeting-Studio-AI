@@ -231,13 +231,18 @@ pub fn transcript(c: &Connection, meeting_id: &str) -> AppResult<Option<Transcri
         return Ok(None);
     };
 
+    // Speakers this version uses, plus ones added by hand and not used yet
+    // (speakers only older versions use stay with those versions).
     let mut s = c.prepare(
         "SELECT id, label, display_name, color_index FROM speakers
-         WHERE id IN (SELECT speaker_id FROM transcript_segments WHERE version_id = ?1)
+         WHERE meeting_id = ?2 AND (
+           id IN (SELECT speaker_id FROM transcript_segments WHERE version_id = ?1)
+           OR id NOT IN (SELECT s.speaker_id FROM transcript_segments s JOIN transcript_versions v ON v.id = s.version_id
+                         WHERE v.meeting_id = ?2 AND s.speaker_id IS NOT NULL))
          ORDER BY length(label), label",
     )?;
     let speakers = s
-        .query_map([&version_id], |r| {
+        .query_map(params![version_id, meeting_id], |r| {
             Ok(SpeakerView { id: r.get(0)?, label: r.get(1)?, display_name: r.get(2)?, color_index: r.get(3)? })
         })?
         .collect::<Result<Vec<_>, _>>()?;

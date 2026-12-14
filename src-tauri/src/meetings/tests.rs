@@ -451,3 +451,72 @@ fn peaks_follow_the_loudest_sample_and_are_cached() {
     let again = db.with(|c| view::peaks(&paths, c, "m1")).unwrap().unwrap();
     assert_eq!(again.data, p.data);
 }
+
+#[test]
+fn speakers_are_renamed_reassigned_added_and_merged() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    let v1 = db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({}))).unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    let (a, b) = (t.speakers[0].id.clone(), t.speakers[1].id.clone());
+
+    db.with(|c| {
+        speakers::update(c, &speakers::SpeakerUpdate { speaker_id: a.clone(), display_name: Some(" 王經理 ".into()), color_index: Some(5) })
+    })
+    .unwrap();
+    let bad = speakers::SpeakerUpdate { speaker_id: a.clone(), display_name: None, color_index: Some(8) };
+    assert_eq!(db.with(|c| speakers::update(c, &bad)).unwrap_err().code(), "INVALID_INPUT");
+
+    // A hand-added speaker shows before it has any segment.
+    let c_new = db.with(|c| speakers::add(c, "m1", Some("來賓"))).unwrap();
+    assert_eq!(c_new.label, "C");
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!(t.speakers.len(), 3);
+    assert_eq!((t.speakers[0].display_name.as_deref(), t.speakers[0].color_index), (Some("王經理"), 5));
+
+    let seg2 = t.segments[1].id.clone();
+    db.with(|c| speakers::set_segment_speaker(c, &speakers::SegmentSpeaker { segment_id: seg2.clone(), speaker_id: Some(c_new.id.clone()) }))
+        .unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!(t.segments[1].speaker_id.as_deref(), Some(c_new.id.as_str()));
+    // B now has no segment in this version and none in any other: it still shows (it is unused, not gone).
+    assert!(t.speakers.iter().any(|s| s.id == b));
+
+    // Edit, then merge C into A: v1 is kept as it was, v2 carries the edit.
+    let seg1 = t.segments[0].id.clone();
+    db.with(|c| view::edit_segment(c, &view::SegmentEdit { segment_id: seg1, text: Some("早安".into()) })).unwrap();
+    let merge = speakers::SpeakerMerge { meeting_id: "m1".into(), from: vec![c_new.id.clone()], into: a.clone() };
+    let v2 = db.with(|c| speakers::merge(c, &merge)).unwrap();
+    assert_ne!(v1, v2);
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!(t.version_id, v2);
+    assert_eq!(t.segments[0].edited_text.as_deref(), Some("早安"));
+    assert_eq!(t.segments[1].speaker_id.as_deref(), Some(a.as_str()));
+    assert!(!t.speakers.iter().any(|s| s.id == c_new.id)); // only v1 uses C now
+    db.with(|c| {
+        let (in_v1, note): (Option<String>, Option<String>) = c.query_row(
+            "SELECT (SELECT speaker_id FROM transcript_segments WHERE version_id = ?1 AND seq = 2),
+                    (SELECT note FROM transcript_versions WHERE id = ?1)",
+            [&v1],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(in_v1.as_deref(), Some(c_new.id.as_str()));
+        assert_eq!(note.as_deref(), Some("合併講者前"));
+        Ok(())
+    })
+    .unwrap();
+
+    // Old versions are history; a speaker from another meeting is refused.
+    let old_seg: String = db
+        .with(|c| Ok(c.query_row("SELECT id FROM transcript_segments WHERE version_id = ?1 AND seq = 1", [&v1], |r| r.get(0))?))
+        .unwrap();
+    let e = db.with(|c| speakers::set_segment_speaker(c, &speakers::SegmentSpeaker { segment_id: old_seg, speaker_id: None })).unwrap_err();
+    assert_eq!(e.code(), "INVALID_INPUT");
+    add_meeting(&db, "m2");
+    let other = db.with(|c| speakers::add(c, "m2", None)).unwrap();
+    let e = db.with(|c| speakers::merge(c, &speakers::SpeakerMerge { meeting_id: "m1".into(), from: vec![other.id], into: a })).unwrap_err();
+    assert_eq!(e.code(), "INVALID_INPUT");
+
+    let v3 = db.with(|c| speakers::create_version(c, "m1", Some("定稿"))).unwrap();
+    assert_eq!(db.with(|c| view::transcript(c, "m1")).unwrap().unwrap().version_id, v3);
+}

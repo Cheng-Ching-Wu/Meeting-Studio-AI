@@ -84,21 +84,26 @@ export function speakerSpans(segments: readonly Segment[], joinMs = 1500): Speak
   return out;
 }
 
-/** One text change: `before` / `after` are `editedText` values (null = recognised text). */
-export interface TextChange {
+/**
+ * One undoable change to a segment. For "text", `before` / `after` are
+ * `editedText` values (null = recognised text); for "speaker", speaker ids
+ * (null = no speaker).
+ */
+export interface Change {
+  kind: "text" | "speaker";
   segmentId: string;
   before: string | null;
   after: string | null;
 }
 
-/** Undo / redo of text edits (command pattern, front-end only). */
+/** Undo / redo of segment changes (command pattern, front-end only). */
 export class History {
-  private done: TextChange[] = [];
-  private undone: TextChange[] = [];
+  private done: Change[] = [];
+  private undone: Change[] = [];
 
   constructor(private readonly limit = 200) {}
 
-  push(c: TextChange) {
+  push(c: Change) {
     if (c.before === c.after) return;
     this.done.push(c);
     if (this.done.length > this.limit) this.done.shift();
@@ -106,20 +111,20 @@ export class History {
   }
 
   /** The change to revert, moved to the redo side. */
-  undo(): TextChange | null {
+  undo(): Change | null {
     const c = this.done.pop() ?? null;
     if (c) this.undone.push(c);
     return c;
   }
 
-  redo(): TextChange | null {
+  redo(): Change | null {
     const c = this.undone.pop() ?? null;
     if (c) this.done.push(c);
     return c;
   }
 
   /** Put a change back where it was after its save failed. */
-  restore(c: TextChange, wasUndo: boolean) {
+  restore(c: Change, wasUndo: boolean) {
     if (wasUndo) {
       this.undone.pop();
       this.done.push(c);

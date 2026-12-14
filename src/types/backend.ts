@@ -401,6 +401,25 @@ export interface SegmentEdit {
   text: string | null;
 }
 
+export interface SpeakerUpdate {
+  speakerId: string;
+  /** Empty or null shows 「講者 A」 again. */
+  displayName: string | null;
+  /** 0–7 */
+  colorIndex?: number | null;
+}
+
+export interface SegmentSpeaker {
+  segmentId: string;
+  speakerId: string | null;
+}
+
+export interface SpeakerMerge {
+  meetingId: string;
+  from: string[];
+  into: string;
+}
+
 export interface Peaks {
   perSecond: number;
   durationMs: number;

@@ -101,12 +101,10 @@ export function speakerSpans(segments: readonly Segment[], joinMs = 1500): Speak
  * `editedText` values (null = recognised text); for "speaker", speaker ids
  * (null = no speaker).
  */
-export interface Change {
-  kind: "text" | "speaker";
-  segmentId: string;
-  before: string | null;
-  after: string | null;
-}
+export type Change =
+  | { kind: "text" | "speaker"; segmentId: string; before: string | null; after: string | null }
+  /** Split, merge, delete, add, re-time: rows out (`before`) and in (`after`). */
+  | { kind: "segments"; segmentId: string; before: Segment[]; after: Segment[] };
 
 /** Undo / redo of segment changes (command pattern, front-end only). */
 export class History {
@@ -116,7 +114,7 @@ export class History {
   constructor(private readonly limit = 200) {}
 
   push(c: Change) {
-    if (c.before === c.after) return;
+    if (c.kind !== "segments" && c.before === c.after) return;
     this.done.push(c);
     if (this.done.length > this.limit) this.done.shift();
     this.undone = [];

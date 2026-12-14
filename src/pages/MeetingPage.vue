@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Transcript workspace (F-08) with its player (F-09). The player lives here,
 // at the workspace level, so it is not rebuilt when tabs are added.
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
@@ -13,6 +13,7 @@ import ApplyDictionaryDialog from "@/components/meeting/ApplyDictionaryDialog.vu
 import RetranscribeDialog from "@/components/meeting/RetranscribeDialog.vue";
 import RediarizeDialog from "@/components/meeting/RediarizeDialog.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
+import SegmentTimeDialog from "@/components/meeting/SegmentTimeDialog.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -35,6 +36,7 @@ import {
   speakerSpans,
   type Change,
 } from "@/lib/transcript";
+import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/lib/segments";
 import { useJobsStore } from "@/stores/jobs";
 import type { MeetingDetail, Peaks, Segment, Speaker, Transcript } from "@/types/backend";
 
@@ -134,7 +136,12 @@ function syncHistoryFlags() {
   canRedo.value = history.canRedo;
 }
 
-function apply(c: Change, value: string | null) {
+function applyLocal(c: Change, forward: boolean) {
+  if (c.kind === "segments") {
+    segments.value = applyReplace(segments.value, forward ? c.before : c.after, forward ? c.after : c.before);
+    return;
+  }
+  const value = forward ? c.after : c.before;
   const i = segments.value.findIndex((s) => s.id === c.segmentId);
   const current = segments.value[i];
   if (!current) return;
@@ -142,26 +149,32 @@ function apply(c: Change, value: string | null) {
     c.kind === "text" ? { ...current, editedText: value, isEdited: value !== null } : { ...current, speakerId: value };
 }
 
-/** Show `value` at once, write it, and put `previous` back if the write fails. */
-async function save(c: Change, value: string | null, previous: string | null): Promise<boolean> {
-  apply(c, value);
+/** Show the change (or its undo) at once, write it, and take it back if the write fails. */
+async function save(c: Change, forward: boolean): Promise<boolean> {
+  applyLocal(c, forward);
   try {
-    if (c.kind === "text") await ipc.segmentEdit({ segmentId: c.segmentId, text: value });
-    else await ipc.segmentSetSpeaker({ segmentId: c.segmentId, speakerId: value });
+    if (c.kind === "segments") {
+      const [out, into] = forward ? [c.before, c.after] : [c.after, c.before];
+      await ipc.segmentsReplace({ meetingId: id.value, versionId: transcript.value!.versionId, remove: out.map((s) => s.id), insert: into });
+    } else {
+      const value = forward ? c.after : c.before;
+      if (c.kind === "text") await ipc.segmentEdit({ segmentId: c.segmentId, text: value });
+      else await ipc.segmentSetSpeaker({ segmentId: c.segmentId, speakerId: value });
+    }
     return true;
   } catch (e) {
-    apply(c, previous);
+    applyLocal(c, !forward);
     toast.error("段落沒有儲存", { description: e instanceof IpcError ? e.message : undefined });
     return false;
   }
 }
 
-async function record(change: Change) {
-  if (change.before === change.after) return;
-  if (await save(change, change.after, change.before)) {
-    history.push(change);
-    syncHistoryFlags();
-  }
+async function record(change: Change): Promise<boolean> {
+  if (change.kind !== "segments" && change.before === change.after) return false;
+  if (!(await save(change, true))) return false;
+  history.push(change);
+  syncHistoryFlags();
+  return true;
 }
 
 const commit = (s: Segment, typed: string) =>
@@ -170,11 +183,60 @@ const revert = (s: Segment) => record({ kind: "text", segmentId: s.id, before: s
 const setSpeaker = (s: Segment, speakerId: string | null) =>
   record({ kind: "speaker", segmentId: s.id, before: s.speakerId, after: speakerId });
 
+// Structural edits (F-08): each is rows out, rows in, and undoable.
+const replaceRows = (segmentId: string, before: Segment[], after: Segment[]) =>
+  record({ kind: "segments", segmentId, before, after });
+
+async function splitSegmentAt(s: Segment, text: string, caret: number) {
+  const parts = splitSegment(s, text, caret, nowMs.value, crypto.randomUUID());
+  if (!parts) {
+    toast.info("游標要放在文字中間，兩邊都要有字才能拆分");
+    return;
+  }
+  if (await replaceRows(s.id, [s], parts)) revealSegment(parts[1].id);
+}
+
+async function mergeWithNext(s: Segment) {
+  const i = segments.value.findIndex((x) => x.id === s.id);
+  const next = segments.value[i + 1];
+  if (!next) return;
+  if (!(await replaceRows(s.id, [s, next], [mergeSegments(s, next)]))) return;
+  // Two speakers in one segment: the first one's speaker wins (undoable).
+  if (next.speakerId !== s.speakerId) {
+    const who = s.speakerId ? speakerName(speakers.value.get(s.speakerId)) : "未指定講者";
+    toast.info(`已合併，整段算${who}的發言`, { action: { label: "復原", onClick: () => void undo() } });
+  }
+}
+
+async function removeSegment(s: Segment) {
+  if (await replaceRows(s.id, [s], [])) {
+    toast.success("已刪除段落", { action: { label: "復原", onClick: () => void undo() } });
+  }
+}
+
+async function addAfter(s: Segment) {
+  const i = segments.value.findIndex((x) => x.id === s.id);
+  const added = newSegmentAfter(s, segments.value[i + 1], crypto.randomUUID());
+  if (await replaceRows(added.id, [], [added])) {
+    await nextTick();
+    revealSegment(added.id);
+    list.value?.edit(added.id);
+  }
+}
+
+const retimeTarget = ref<Segment | null>(null);
+async function retime(startMs: number, endMs: number) {
+  const s = retimeTarget.value;
+  retimeTarget.value = null;
+  if (!s || (s.startMs === startMs && s.endMs === endMs)) return;
+  if (await replaceRows(s.id, [s], [{ ...s, startMs, endMs }])) revealSegment(s.id);
+}
+
 async function undo() {
   const c = history.undo();
   if (!c) return;
   syncHistoryFlags();
-  if (!(await save(c, c.before, c.after))) history.restore(c, true);
+  if (!(await save(c, false))) history.restore(c, true);
   syncHistoryFlags();
   revealSegment(c.segmentId);
 }
@@ -183,7 +245,7 @@ async function redo() {
   const c = history.redo();
   if (!c) return;
   syncHistoryFlags();
-  if (!(await save(c, c.after, c.before))) history.restore(c, false);
+  if (!(await save(c, true))) history.restore(c, false);
   syncHistoryFlags();
   revealSegment(c.segmentId);
 }
@@ -497,6 +559,11 @@ const runInfo = computed(() => {
         @revert="revert"
         @set-speaker="setSpeaker"
         @retranscribe="openRetranscribe"
+        @split="splitSegmentAt"
+        @merge-next="mergeWithNext"
+        @add-after="addAfter"
+        @retime="(s) => (retimeTarget = s)"
+        @remove="removeSegment"
         @user-scroll="userScrolledAt = Date.now()"
       />
       <EmptyState v-else title="這段錄音沒有辨識出任何語音" description="可能整段都是靜音或音量太小。可以播放確認，或檢查錄音的聲道設定後重新匯入。" />
@@ -531,6 +598,14 @@ const runInfo = computed(() => {
     <VersionsDialog v-if="liveTranscript" v-model:open="historyDialog" :meeting-id="id" :current="liveTranscript" @restored="reloadTranscript" />
 
     <ApplyDictionaryDialog v-if="transcript" v-model:open="dictionaryDialog" :meeting-id="id" @applied="reloadTranscript" />
+
+    <SegmentTimeDialog
+      :segment="retimeTarget"
+      :now-ms="nowMs"
+      :duration-ms="meeting?.durationMs ?? null"
+      @save="retime"
+      @close="retimeTarget = null"
+    />
 
     <RediarizeDialog
       v-if="transcript"

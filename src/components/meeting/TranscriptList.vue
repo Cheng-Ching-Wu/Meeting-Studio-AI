@@ -3,7 +3,7 @@
 // 1,000–2,000 segments, so only the rows on screen are rendered.
 import { computed, nextTick, ref } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
-import { PencilLine, Play, RefreshCw, Undo2 } from "@lucide/vue";
+import { Clock, Combine, MoreHorizontal, PencilLine, Play, Plus, RefreshCw, Scissors, Trash2, Undo2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,
@@ -34,6 +34,12 @@ const emit = defineEmits<{
   revert: [segment: Segment];
   setSpeaker: [segment: Segment, speakerId: string | null];
   retranscribe: [segment: Segment];
+  /** Split at `caret` in `text` (what the editor holds). */
+  split: [segment: Segment, text: string, caret: number];
+  mergeNext: [segment: Segment];
+  addAfter: [segment: Segment];
+  retime: [segment: Segment];
+  remove: [segment: Segment];
   /** The user scrolled the list themselves: stop following playback for a while. */
   userScroll: [];
 }>();
@@ -81,7 +87,16 @@ function finishEdit(s: Segment, save: boolean) {
 }
 
 function onEditKey(e: KeyboardEvent, s: Segment) {
-  if (e.key === "Escape") {
+  if (e.key === "Enter" && e.altKey) {
+    e.preventDefault();
+    const el = e.target as HTMLTextAreaElement;
+    const caret = el.selectionStart;
+    // Both sides need text; otherwise keep editing.
+    if (!el.value.slice(0, caret).trim() || !el.value.slice(caret).trim()) return;
+    // Leave the editor without saving: the split carries the typed text.
+    editingId.value = null;
+    emit("split", s, el.value, caret);
+  } else if (e.key === "Escape") {
     e.preventDefault();
     finishEdit(s, false);
   } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -96,7 +111,13 @@ function reveal(index: number) {
   virtualizer.value.scrollToIndex(index, { align: "center" });
 }
 
-defineExpose({ reveal, editing: computed(() => editingId.value !== null) });
+/** Open the editor on a segment (e.g. one just added). */
+function edit(segmentId: string) {
+  const s = props.segments.find((x) => x.id === segmentId);
+  if (s) void startEdit(s);
+}
+
+defineExpose({ reveal, edit, editing: computed(() => editingId.value !== null) });
 </script>
 
 <template>
@@ -176,13 +197,19 @@ defineExpose({ reveal, editing: computed(() => editingId.value !== null) });
                 @keydown="onEditKey($event, s)"
                 @blur="finishEdit(s, true)"
               />
+              <p v-if="editingId === s.id" class="mt-1 text-[11px] text-muted-foreground">
+                Ctrl+Enter 儲存 · Esc 取消 · Alt+Enter 從游標處拆成兩段
+              </p>
               <p
                 v-else
                 class="selectable cursor-text whitespace-pre-wrap text-sm leading-relaxed"
-                :class="s.flags?.possibleMissed && !s.editedText ? 'italic text-muted-foreground' : ''"
+                :class="!displayText(s) ? 'italic text-muted-foreground' : ''"
                 @dblclick="startEdit(s)"
               >
-                {{ displayText(s) || (s.flags?.possibleMissed ? "（這段有聲音，但沒有辨識出文字。可播放確認後手動輸入）" : "") }}
+                {{
+                  displayText(s) ||
+                  (s.flags?.possibleMissed ? "（這段有聲音，但沒有辨識出文字。可播放確認後手動輸入）" : "（空白段落，雙擊輸入文字）")
+                }}
               </p>
               <div class="mt-1 flex flex-wrap items-center gap-1.5">
                 <Badge
@@ -233,6 +260,31 @@ defineExpose({ reveal, editing: computed(() => editingId.value !== null) });
               >
                 <Undo2 class="size-3.5" aria-hidden="true" />
               </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <Button variant="ghost" size="icon" class="size-7" aria-label="更多段落操作">
+                    <MoreHorizontal class="size-3.5" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" class="w-48">
+                  <DropdownMenuItem :disabled="!displayText(s)" @select="startEdit(s)">
+                    <Scissors class="size-4" aria-hidden="true" />拆分段落…
+                  </DropdownMenuItem>
+                  <DropdownMenuItem :disabled="row.index === segments.length - 1" @select="emit('mergeNext', s)">
+                    <Combine class="size-4" aria-hidden="true" />與下一段合併
+                  </DropdownMenuItem>
+                  <DropdownMenuItem @select="emit('addAfter', s)">
+                    <Plus class="size-4" aria-hidden="true" />在下方新增段落
+                  </DropdownMenuItem>
+                  <DropdownMenuItem @select="emit('retime', s)">
+                    <Clock class="size-4" aria-hidden="true" />修改時間…
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" @select="emit('remove', s)">
+                    <Trash2 class="size-4" aria-hidden="true" />刪除段落
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           </article>
       </div>

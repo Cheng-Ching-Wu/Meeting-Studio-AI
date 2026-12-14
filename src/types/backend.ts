@@ -496,6 +496,14 @@ export interface RetranscribeApply {
   segments: NewSegment[];
 }
 
+/** Structural edit of the current version (F-08). */
+export interface SegmentsReplace {
+  meetingId: string;
+  versionId: string;
+  remove: string[];
+  insert: Segment[];
+}
+
 export interface DictionaryApply {
   meetingId: string;
   versionId: string;

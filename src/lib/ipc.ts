@@ -24,6 +24,7 @@ import type {
   MeetingSummary,
   Peaks,
   SegmentEdit,
+  SegmentsReplace,
   SegmentSpeaker,
   Speaker,
   SpeakerHint,
@@ -140,5 +141,7 @@ export const ipc = {
   segmentRetranscribeApply: (apply: RetranscribeApply) => call<string>("segment_retranscribe_apply", { apply }),
   /** Queue speaker diarization again on the recognition already done (F-06). */
   meetingRediarize: (meetingId: string, speakers: SpeakerHint) => call<JobView>("meeting_rediarize", { meetingId, speakers }),
+  /** Split / merge / delete / add / re-time: rows out, rows in, in one go. */
+  segmentsReplace: (change: SegmentsReplace) => call<void>("segments_replace", { change }),
   transcriptCreateVersion: (meetingId: string, note: string | null) => call<string>("transcript_create_version", { meetingId, note }),
 };

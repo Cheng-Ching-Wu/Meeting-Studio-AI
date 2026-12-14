@@ -14,6 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
 use crate::meetings::retranscribe::{self, RetranscribeApply, RetranscribePreview};
+use crate::meetings::segments::{self, SegmentsReplace};
 use crate::meetings::speakers::{self, SegmentSpeaker, SpeakerMerge, SpeakerUpdate};
 use crate::meetings::versions::{self, DictionaryApply, DictionaryPreview, VersionSummary};
 use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentEdit, SpeakerView, TranscriptView};
@@ -633,4 +634,12 @@ pub async fn meeting_rediarize(state: State<'_, AppState>, meeting_id: String, s
         jobs.enqueue(JobKind::Transcribe, Some(&meeting_id), None, &params)
     })
     .await
+}
+
+/// Split, merge, delete, add or re-time segments of the current version
+/// (F-08): remove some rows and insert others, in one transaction.
+#[tauri::command]
+pub async fn segments_replace(state: State<'_, AppState>, change: SegmentsReplace) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("段落修改", move || db.with(|c| segments::replace(c, &change))).await
 }

@@ -665,3 +665,64 @@ fn rediarize_starts_after_alignment_and_saves_its_own_source() {
     add_meeting(&db, "none");
     assert!(db.with(|c| pipeline::rediarize_checkpoint(c, "none")).is_err());
 }
+
+#[test]
+fn segments_are_replaced_and_renumbered_by_time() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    let v1 = db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({}))).unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    let first = &t.segments[0];
+    let row = |id: &str, start_ms, end_ms, text: &str| segments::SegmentRow {
+        id: id.into(),
+        speaker_id: first.speaker_id.clone(),
+        start_ms,
+        end_ms,
+        raw_text: text.into(),
+        normalized_text: Some(text.into()),
+        edited_text: None,
+        avg_logprob: None,
+        no_speech_prob: None,
+        is_overlap: false,
+        flags: None,
+        is_edited: false,
+    };
+    // Split the first segment (0.5–2.25 s) in two, keeping its id first.
+    let split = segments::SegmentsReplace {
+        meeting_id: "m1".into(),
+        version_id: v1.clone(),
+        remove: vec![first.id.clone()],
+        insert: vec![row(&first.id, 500, 1_300, "大家"), row("new-1", 1_300, 2_250, "好")],
+    };
+    db.with(|c| segments::replace(c, &split)).unwrap();
+    let t2 = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    let rows: Vec<_> = t2.segments.iter().map(|s| (s.seq, s.id.as_str(), s.raw_text.as_str())).collect();
+    assert_eq!(rows[..2], [(1, first.id.as_str(), "大家"), (2, "new-1", "好")]);
+    assert_eq!((t2.segments.len(), t2.segments[2].seq), (4, 3));
+
+    // Undo: the same with the sides swapped brings the original row back.
+    let original = row(&first.id, 500, 2_250, "大家好");
+    let undo = segments::SegmentsReplace {
+        remove: vec![first.id.clone(), "new-1".into()],
+        insert: vec![segments::SegmentRow { normalized_text: Some("大家好".into()), ..original }],
+        ..split.clone()
+    };
+    db.with(|c| segments::replace(c, &undo)).unwrap();
+    let t3 = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!((t3.segments.len(), t3.segments[0].id.as_str(), t3.segments[0].end_ms), (3, first.id.as_str(), 2_250));
+    assert_eq!(t3.segments.iter().map(|s| s.seq).collect::<Vec<_>>(), [1, 2, 3]);
+
+    // Removing a row that is gone, a bad time, an unknown speaker, an old version.
+    assert_eq!(db.with(|c| segments::replace(c, &undo)).unwrap_err().code(), "STALE_VERSION");
+    let bad_time = segments::SegmentsReplace { remove: vec![], insert: vec![row("x", 3_000, 2_000, "a")], ..split.clone() };
+    assert_eq!(db.with(|c| segments::replace(c, &bad_time)).unwrap_err().code(), "INVALID_INPUT");
+    let mut stranger = row("y", 0, 10, "a");
+    stranger.speaker_id = Some("nobody".into());
+    let bad_speaker = segments::SegmentsReplace { remove: vec![], insert: vec![stranger], ..split.clone() };
+    assert_eq!(db.with(|c| segments::replace(c, &bad_speaker)).unwrap_err().code(), "NOT_FOUND");
+    let dup = segments::SegmentsReplace { remove: vec![], insert: vec![row(&first.id, 0, 10, "a")], ..split.clone() };
+    assert_eq!(db.with(|c| segments::replace(c, &dup)).unwrap_err().code(), "INVALID_INPUT");
+    db.with(|c| speakers::create_version(c, "m1", None)).unwrap();
+    let add = segments::SegmentsReplace { remove: vec![], insert: vec![row("z", 9_500, 9_800, "後來")], ..split };
+    assert_eq!(db.with(|c| segments::replace(c, &add)).unwrap_err().code(), "STALE_VERSION");
+}

@@ -7,6 +7,7 @@
 
 pub mod pipeline;
 pub mod retranscribe;
+pub mod segments;
 pub mod speakers;
 pub mod store;
 pub mod versions;

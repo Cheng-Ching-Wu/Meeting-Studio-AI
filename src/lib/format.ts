@@ -37,3 +37,21 @@ export function formatDurationLong(ms: number): string {
 export function orUnknown<T>(v: T | null | undefined, f: (x: T) => string = String): string {
   return v == null || v === "" ? UNKNOWN : f(v);
 }
+
+/** 01:02.3 / 1:02:03.4: a time to tenths of a second, for editing. */
+export function formatClockPrecise(ms: number): string {
+  const tenths = Math.max(0, Math.round(ms / 100));
+  return `${formatClock(Math.floor(tenths / 10) * 1000)}.${tenths % 10}`;
+}
+
+/** 「1:02.5」「01:02:03」「75.2」 → milliseconds, or null when it is not a time. */
+export function parseClock(text: string): number | null {
+  const parts = text.trim().split(":");
+  if (parts.length > 3 || parts.some((p) => !/^\d+(\.\d+)?$/.test(p))) return null;
+  // Only the last part may have a fraction; minutes and seconds stay under 60.
+  if (parts.slice(0, -1).some((p) => p.includes("."))) return null;
+  const nums = parts.map(Number);
+  if (nums.slice(1).some((n) => n >= 60)) return null;
+  const seconds = nums.reduce((acc, n) => acc * 60 + n, 0);
+  return Math.round(seconds * 1000);
+}

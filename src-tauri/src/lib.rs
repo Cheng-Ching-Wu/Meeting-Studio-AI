@@ -154,6 +154,7 @@ pub fn run() {
             commands::segment_retranscribe,
             commands::segment_retranscribe_apply,
             commands::meeting_rediarize,
+            commands::segments_replace,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

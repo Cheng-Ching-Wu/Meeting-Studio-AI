@@ -726,3 +726,22 @@ fn segments_are_replaced_and_renumbered_by_time() {
     let add = segments::SegmentsReplace { remove: vec![], insert: vec![row("z", 9_500, 9_800, "後來")], ..split };
     assert_eq!(db.with(|c| segments::replace(c, &add)).unwrap_err().code(), "STALE_VERSION");
 }
+
+#[test]
+fn only_unused_speakers_are_removed() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({}))).unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    let used = t.speakers[0].id.clone();
+    assert_eq!(db.with(|c| speakers::remove(c, &used)).unwrap_err().code(), "INVALID_INPUT");
+    let extra = db.with(|c| speakers::add(c, "m1", None)).unwrap();
+    db.with(|c| speakers::remove(c, &extra.id)).unwrap();
+    assert_eq!(db.with(|c| speakers::remove(c, &extra.id)).unwrap_err().code(), "NOT_FOUND");
+    // Used only by an older version still counts as used.
+    db.with(|c| speakers::create_version(c, "m1", None)).unwrap();
+    let t2 = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    let seg = t2.segments.iter().find(|s| s.speaker_id.as_deref() == Some(used.as_str())).unwrap();
+    db.with(|c| speakers::set_segment_speaker(c, &speakers::SegmentSpeaker { segment_id: seg.id.clone(), speaker_id: None })).unwrap();
+    assert_eq!(db.with(|c| speakers::remove(c, &used)).unwrap_err().code(), "INVALID_INPUT");
+}

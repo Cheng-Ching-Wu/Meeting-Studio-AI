@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Speakers of the current version (F-06): name, colour, talk time, merge.
 import { computed, ref } from "vue";
-import { Merge, Plus } from "@lucide/vue";
+import { Merge, Plus, Trash2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -11,7 +11,7 @@ import type { Speaker } from "@/types/backend";
 
 const props = defineProps<{
   speakers: Speaker[];
-  /** Speaking time per speaker id, in ms. */
+  /** Speaking time per speaker id, in ms; a speaker without segments has no entry. */
   talkTime: Map<string, number>;
 }>();
 
@@ -20,6 +20,7 @@ const emit = defineEmits<{
   color: [speaker: Speaker, colorIndex: number];
   merge: [from: Speaker, into: Speaker];
   add: [];
+  remove: [speaker: Speaker];
 }>();
 
 const total = computed(() => [...props.talkTime.values()].reduce((a, b) => a + b, 0));
@@ -109,6 +110,21 @@ function saveName(s: Speaker) {
                 {{ speakerName(o) }}
               </Button>
             </div>
+          </div>
+          <div class="flex flex-col gap-1 border-t border-border pt-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-7 justify-start gap-1.5 text-xs text-destructive hover:text-destructive"
+              :disabled="talkTime.has(s.id)"
+              @click="
+                openId = null;
+                emit('remove', s);
+              "
+            >
+              <Trash2 class="size-3.5" aria-hidden="true" />移除講者
+            </Button>
+            <p v-if="talkTime.has(s.id)" class="text-xs text-muted-foreground">還有段落的講者不能移除；請先把段落改給其他講者，或併入其他講者。</p>
           </div>
         </PopoverContent>
       </Popover>

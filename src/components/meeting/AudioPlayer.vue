@@ -6,7 +6,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import { convertFileSrc } from "@tauri-apps/api/core";
 import WaveSurfer from "wavesurfer.js";
 import RegionsPlugin from "wavesurfer.js/plugins/regions";
-import { Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX, ZoomIn } from "@lucide/vue";
+import { Pause, Play, Repeat, RotateCcw, RotateCw, Volume2, VolumeX, X, ZoomIn } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatClock } from "@/lib/format";
@@ -49,6 +49,10 @@ const volume = ref(1);
 const muted = ref(false);
 const zoom = ref(0);
 const error = ref<string | null>(null);
+/** Dragged on the waveform: a stretch to play on its own. */
+const selection = ref<{ startMs: number; endMs: number } | null>(null);
+const looping = ref(false);
+const SELECTION_ID = "selection";
 let usedFallback = false;
 
 const settings = useSettingsStore();
@@ -73,9 +77,51 @@ function peaksData(): number[][] {
 function drawSpans() {
   if (!regions) return;
   regions.clearRegions();
-  for (const s of props.spans) {
-    regions.addRegion({ start: s.startMs / 1000, end: s.endMs / 1000, color: tint(s.color), drag: false, resize: false });
+  props.spans.forEach((s, i) => {
+    regions!.addRegion({ id: `span-${i}`, start: s.startMs / 1000, end: s.endMs / 1000, color: tint(s.color), drag: false, resize: false });
+  });
+  drawSelection();
+}
+
+function drawSelection() {
+  if (!regions) return;
+  regions.getRegions().find((r) => r.id === SELECTION_ID)?.remove();
+  const sel = selection.value;
+  if (!sel) return;
+  const primary = cssVar("--primary");
+  const r = regions.addRegion({
+    id: SELECTION_ID,
+    start: sel.startMs / 1000,
+    end: sel.endMs / 1000,
+    color: tint(primary, "59"),
+    drag: true,
+    resize: true,
+  });
+  // Above the speaker tints, with solid edges, so it reads as a selection.
+  const el = r.element;
+  if (el) {
+    el.style.zIndex = "4";
+    el.style.borderLeft = `2px solid ${primary}`;
+    el.style.borderRight = `2px solid ${primary}`;
+    el.style.borderTop = `2px solid ${primary}`;
+    el.style.borderBottom = `2px solid ${primary}`;
+    el.style.borderRadius = "3px";
+    el.style.boxSizing = "border-box";
   }
+}
+
+function clearSelection() {
+  selection.value = null;
+  looping.value = false;
+  drawSelection();
+}
+
+function playSelection() {
+  const sel = selection.value;
+  if (!sel) return;
+  if (!looping.value) return playRange(sel.startMs, sel.endMs);
+  // Looping plays on; leaving the selection jumps back (region-out).
+  seek(sel.startMs, true);
 }
 
 function applyTheme() {
@@ -107,7 +153,8 @@ onMounted(() => {
     barGap: 1,
     barRadius: 1,
     cursorWidth: 1,
-    dragToSeek: true,
+    // Click seeks; dragging selects a stretch (below).
+    dragToSeek: false,
     autoScroll: true,
     autoCenter: true,
     hideScrollbar: false,
@@ -117,6 +164,24 @@ onMounted(() => {
     cursorColor: cssVar("--foreground"),
   });
   regions = w.registerPlugin(RegionsPlugin.create());
+  regions.enableDragSelection({ color: tint(cssVar("--primary"), "59") }, 5);
+  regions.on("region-created", (r) => {
+    if (r.id === SELECTION_ID || r.id.startsWith("span-")) return;
+    // A fresh drag: it replaces the selection, drawn as our own region.
+    const startMs = Math.round(r.start * 1000);
+    const endMs = Math.round(r.end * 1000);
+    r.remove();
+    if (endMs - startMs < 200) return;
+    selection.value = { startMs, endMs };
+    drawSelection();
+  });
+  regions.on("region-updated", (r) => {
+    if (r.id === SELECTION_ID) selection.value = { startMs: Math.round(r.start * 1000), endMs: Math.round(r.end * 1000) };
+  });
+  // Loop: back to the start of the selection when playback passes its end.
+  regions.on("region-out", (r) => {
+    if (r.id === SELECTION_ID && looping.value) w.setTime(r.start);
+  });
   w.on("ready", (d) => {
     if (d > 0) totalMs.value = Math.round(d * 1000);
     drawSpans();
@@ -195,6 +260,22 @@ const clock = computed(() => `${formatClock(currentMs.value)} / ${formatClock(to
   <section aria-label="音訊播放器" class="flex flex-col gap-2">
     <div ref="container" class="min-h-[72px] w-full" />
     <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
+    <div v-if="selection" class="flex items-center gap-2 text-xs text-muted-foreground">
+      <span class="font-mono tabular-nums">選取 {{ formatClock(selection.startMs) }}–{{ formatClock(selection.endMs) }}</span>
+      <Button variant="outline" size="sm" class="h-7" @click="playSelection"><Play class="size-3.5" aria-hidden="true" />播放選區</Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        class="h-7"
+        :aria-pressed="looping"
+        :class="looping ? 'bg-accent text-foreground' : ''"
+        @click="looping = !looping"
+      >
+        <Repeat class="size-3.5" aria-hidden="true" />重複播放
+      </Button>
+      <Button variant="ghost" size="icon" class="size-7" aria-label="取消選取" @click="clearSelection"><X class="size-3.5" aria-hidden="true" /></Button>
+    </div>
+    <p v-else class="text-[11px] text-muted-foreground">點波形跳到該處；在波形上拖曳可選取一段來播放。</p>
     <div class="flex flex-wrap items-center gap-2">
       <Button size="icon" class="size-9" :aria-label="playing ? '暫停（空白鍵）' : '播放（空白鍵）'" @click="toggle">
         <Pause v-if="playing" class="size-4" aria-hidden="true" />

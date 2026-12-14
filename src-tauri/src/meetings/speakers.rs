@@ -246,3 +246,20 @@ pub fn merge(c: &mut Connection, m: &SpeakerMerge) -> AppResult<String> {
     tx.commit()?;
     Ok(version)
 }
+
+/// Remove a speaker no segment uses, in any version (versions share
+/// speakers, and kept versions must not change).
+pub fn remove(c: &Connection, speaker_id: &str) -> AppResult<()> {
+    let used: i64 = c.query_row(
+        "SELECT count(*) FROM transcript_segments WHERE speaker_id = ?1",
+        [speaker_id],
+        |r| r.get(0),
+    )?;
+    if used > 0 {
+        return Err(AppError::InvalidInput("這位講者還有段落，請先把段落改給其他講者，或把講者合併".into()));
+    }
+    if c.execute("DELETE FROM speakers WHERE id = ?1", [speaker_id])? == 0 {
+        return Err(AppError::NotFound("這位講者".into()));
+    }
+    Ok(())
+}

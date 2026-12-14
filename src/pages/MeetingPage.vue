@@ -351,6 +351,18 @@ async function addSpeaker() {
   }
 }
 
+async function removeSpeaker(s: Speaker) {
+  const t = transcript.value;
+  if (!t) return;
+  try {
+    await ipc.speakerRemove(s.id);
+    transcript.value = { ...t, speakers: t.speakers.filter((x) => x.id !== s.id) };
+    toast.success(`已移除${speakerName(s)}`);
+  } catch (e) {
+    toast.error("無法移除講者", { description: e instanceof IpcError ? e.message : undefined });
+  }
+}
+
 const pendingMerge = ref<{ from: Speaker; into: Speaker } | null>(null);
 const mergeCount = computed(() => segments.value.filter((s) => s.speakerId === pendingMerge.value?.from.id).length);
 const working = ref(false);
@@ -608,6 +620,7 @@ const runInfo = computed(() => {
           @color="(s, i) => updateSpeaker(s, s.displayName, i)"
           @merge="(from, into) => (pendingMerge = { from, into })"
           @add="addSpeaker"
+          @remove="removeSpeaker"
         />
         <ul v-if="warnings.length" class="flex flex-col gap-1" aria-label="辨識提醒">
           <li v-for="w in warnings" :key="w.code" class="flex items-start gap-2 text-xs text-warning">

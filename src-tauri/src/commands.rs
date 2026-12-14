@@ -643,3 +643,10 @@ pub async fn segments_replace(state: State<'_, AppState>, change: SegmentsReplac
     let db = state.db.clone();
     blocking("段落修改", move || db.with(|c| segments::replace(c, &change))).await
 }
+
+/// Remove a speaker that no segment uses (F-06).
+#[tauri::command]
+pub async fn speaker_remove(state: State<'_, AppState>, speaker_id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("移除講者", move || db.with(|c| speakers::remove(c, &speaker_id))).await
+}

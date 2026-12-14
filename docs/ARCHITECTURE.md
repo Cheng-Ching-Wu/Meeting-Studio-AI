@@ -107,7 +107,7 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 
 - 指令：`meetings_list`、`meeting_get`、`transcript_get`（目前版本）、`segment_edit`、`meeting_peaks`（`meetings/view.rs`）。
 - 編輯直接寫入目前版本的 `edited_text`；`raw_text` / `normalized_text` 不會改動，所以隨時能還原成辨識結果。舊版本不能編輯。編輯後若已有摘要，摘要狀態改為 `stale`。
-- 講者（`meetings/speakers.rs`）：講者屬於會議，由使用它的各個版本共用，所以改名、改顏色會出現在所有用到這位講者的版本。可以改單一段落的講者（能復原），也能新增講者。合併講者會改寫段落，所以合併前先建立版本。
+- 講者（`meetings/speakers.rs`）：講者屬於會議，由使用它的各個版本共用，所以改名、改顏色會出現在所有用到這位講者的版本。可以改單一段落的講者（能復原），也能新增講者。合併講者會改寫段落，所以合併前先建立版本。移除講者只限沒有任何版本使用的講者（版本共用講者，保存的版本不能被改動）。
 - 建立版本（`snapshot`）：把目前版本連同修改一起複製成新版本並設為目前版本；舊版本就此凍結，`note` 寫在被凍結的版本上（例如「合併講者前」）。段落 id 會換新，所以前端會重新讀取並清空復原紀錄。
 - 版本記錄（`meetings/versions.rs`、`lib/versions.ts`）：列出所有版本，選一個和目前版本比較。由同一份複製出來的版本，段落時間相同，所以用時間配對（誤差 300 ms 內），文字差異用字元層級的 LCS 標示；重新辨識產生的版本切段方式不同，會顯示成刪除＋新增。還原舊版本＝把它複製成新的目前版本，原本的目前版本保留（標註「還原第 N 版前」）。
 - 重跑講者分離（F-06，`meeting_rediarize`）：沿用已完成的辨識，只重跑 `diarize` → `assemble` → `save`，可改指定講者人數。
@@ -127,6 +127,7 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 - 搜尋、取代與篩選（`lib/search.ts`、`TranscriptToolbar.vue`）：都在前端進行，比對畫面上顯示的文字（有修改就用修改後的），不分大小寫、逐字比對。篩選可依講者（含未指定）、時間範圍（與範圍重疊的段落），以及「只顯示有搜尋結果的段落」。搜尋與取代只作用在講者／時間篩選範圍內的段落。單一取代是一般的文字修改；全部取代是一次結構修改（同 id 的段落換成新文字），一次 Ctrl+Z 就能整批復原。Ctrl+F 聚焦搜尋框，Enter／Shift+Enter 跳到下一個／上一個。
 - 復原／重做只存在前端（`lib/transcript.ts` 的 `History`），每一步都立即存檔；存檔失敗時畫面和復原堆疊都會回到原狀。
 - 波形：Rust 從 16 kHz 的辨識用 WAV 算出每秒 50 個峰值（0–255），存成 `work/peaks.json`。前端不會解碼整個檔案。
+- 選區播放：點波形跳到該處，拖曳則選取一段（regions plugin 的 drag selection，取代 `dragToSeek`），可播放選區或重複播放。
 - 播放：原始檔經 Tauri asset protocol 串流，可讀範圍只開放 `meetings/` 資料夾（啟動時以 `asset_protocol_scope` 設定，設定檔中的 scope 是空的）。原始格式無法播放時，改用辨識用 WAV。
 - 逐字稿用 TanStack Virtual 虛擬列表；播放時自動捲到目前段落，使用者自己捲動後暫停 4 秒。
 - 選檔用 `tauri-plugin-dialog`，權限只開 `dialog:allow-open`。拖曳檔案用視窗內建的 drag-drop 事件。兩者都只把路徑交給 `audio_inspect` / `meeting_import`，前端不讀檔案。

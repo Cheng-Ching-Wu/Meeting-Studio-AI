@@ -117,10 +117,24 @@ export type OllamaStatus =
   | { state: "notRunning"; message: string };
 
 export interface OverviewStats {
+  /** Archived meetings are left out of every meeting figure but archivedCount. */
   meetingCount: number;
   totalDurationMs: number;
-  activeJobs: number;
+  /** Meetings dated this calendar month. */
+  monthMeetingCount: number;
+  monthDurationMs: number;
   summarizedCount: number;
+  /** Summaries made before the transcript last changed. */
+  staleSummaries: number;
+  activeJobs: number;
+  failedJobs: number;
+  archivedCount: number;
+  storage: {
+    meetingsBytes: number;
+    modelsBytes: number;
+    databaseBytes: number;
+    freeBytes: number | null;
+  };
 }
 
 export interface EngineInfo {
@@ -763,4 +777,28 @@ export interface ExportRequest {
   options: ExportOptions;
   /** From the save dialog. */
   path: string;
+}
+
+export interface BackupInfo {
+  createdAt: string;
+  appVersion: string;
+  schemaVersion: number;
+  meetingCount: number;
+  fileCount: number;
+  totalBytes: number;
+  /** Older database layout; upgraded when the app starts. */
+  needsUpgrade: boolean;
+}
+
+export interface RestoreState {
+  /** A verified backup waits for the restart. */
+  pending: boolean;
+  /** Folders holding the data from before earlier restores. */
+  kept: string[];
+}
+
+export interface RestoreResult {
+  ok: boolean;
+  message: string;
+  kept: string | null;
 }

@@ -10,7 +10,9 @@ use crate::credentials;
 use crate::db::{self, settings};
 use crate::engine::{EngineInfo, EngineState, ProbeReport};
 use crate::ffmpeg::{self, FfmpegStatus};
+use crate::backup::{self, BackupInfo, BackupRequest, RestoreResult};
 use crate::error::{AppError, AppResult};
+use crate::overview::{self, OverviewStats};
 use crate::export::{self, ExportOptions, ExportPreview, ExportRequest};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
@@ -128,36 +130,16 @@ pub async fn ollama_generation_test(state: State<'_, AppState>, id: String) -> A
     .await
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OverviewStats {
-    pub meeting_count: i64,
-    pub total_duration_ms: i64,
-    pub active_jobs: i64,
-    pub summarized_count: i64,
-}
-
-/// Every number comes from the database; an empty database shows zeros.
+/// Counts from the database, sizes from the data folder (F-13).
 #[tauri::command]
-pub fn overview_stats(state: State<'_, AppState>) -> AppResult<OverviewStats> {
-    state.db.with(|c| {
-        Ok(c.query_row(
-            "SELECT
-               (SELECT count(*) FROM meetings WHERE is_archived = 0),
-               (SELECT COALESCE(sum(duration_ms), 0) FROM meetings WHERE is_archived = 0),
-               (SELECT count(*) FROM processing_jobs WHERE status IN ('queued','running')),
-               (SELECT count(*) FROM meetings WHERE is_archived = 0 AND summary_status = 'done')",
-            [],
-            |r| {
-                Ok(OverviewStats {
-                    meeting_count: r.get(0)?,
-                    total_duration_ms: r.get(1)?,
-                    active_jobs: r.get(2)?,
-                    summarized_count: r.get(3)?,
-                })
-            },
-        )?)
+pub async fn overview_stats(state: State<'_, AppState>) -> AppResult<OverviewStats> {
+    let (db, paths) = (state.db.clone(), state.paths.clone());
+    blocking("總覽統計", move || {
+        let month = chrono::Local::now().format("%Y-%m").to_string();
+        let counts = db.with(|c| overview::counts(c, &month))?;
+        Ok(OverviewStats { counts, storage: overview::storage(&paths) })
     })
+    .await
 }
 
 #[derive(Serialize)]
@@ -862,4 +844,81 @@ pub async fn segments_replace(state: State<'_, AppState>, change: SegmentsReplac
 pub async fn speaker_remove(state: State<'_, AppState>, speaker_id: String) -> AppResult<()> {
     let db = state.db.clone();
     blocking("移除講者", move || db.with(|c| speakers::remove(c, &speaker_id))).await
+}
+
+// -- backup and restore (F-12) -------------------------------------------------
+
+#[tauri::command]
+pub fn backup_suggested_name() -> String {
+    backup::suggested_name()
+}
+
+fn no_active_jobs(jobs: &crate::jobs::JobQueue) -> AppResult<()> {
+    if jobs.list()?.iter().any(|j| matches!(j.status.as_str(), "queued" | "running" | "paused")) {
+        return Err(AppError::coded("JOBS_ACTIVE", "還有作業在排隊或執行中，請等它們完成或取消後再試"));
+    }
+    Ok(())
+}
+
+/// Queues a backup to `path` (from the save dialog).
+#[tauri::command]
+pub async fn backup_start(state: State<'_, AppState>, path: String) -> AppResult<JobView> {
+    let jobs = state.jobs.clone();
+    blocking("建立備份", move || {
+        let params = serde_json::to_value(BackupRequest::Create { path }).map_err(|e| AppError::Internal(e.to_string()))?;
+        jobs.enqueue(JobKind::Backup, None, None, &params)
+    })
+    .await
+}
+
+/// Reads and checks a backup's manifest; unpacks nothing.
+#[tauri::command]
+pub async fn backup_inspect(path: String) -> AppResult<BackupInfo> {
+    blocking("檢查備份檔", move || backup::inspect(std::path::Path::new(&path))).await
+}
+
+/// Unpacks and verifies the backup; it replaces the data at the next start.
+#[tauri::command]
+pub async fn restore_start(state: State<'_, AppState>, path: String) -> AppResult<JobView> {
+    let jobs = state.jobs.clone();
+    blocking("準備還原", move || {
+        no_active_jobs(&jobs)?;
+        backup::inspect(std::path::Path::new(&path))?;
+        let params = serde_json::to_value(BackupRequest::Restore { path }).map_err(|e| AppError::Internal(e.to_string()))?;
+        jobs.enqueue(JobKind::Backup, None, None, &params)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreState {
+    /// A verified backup waits for the restart.
+    pub pending: bool,
+    /// Folders holding the data from before earlier restores.
+    pub kept: Vec<String>,
+}
+
+#[tauri::command]
+pub fn restore_state(state: State<'_, AppState>) -> RestoreState {
+    RestoreState { pending: backup::restore_pending(&state.paths), kept: backup::kept_copies(&state.paths) }
+}
+
+#[tauri::command]
+pub fn restore_cancel(state: State<'_, AppState>) -> AppResult<()> {
+    backup::cancel_pending(&state.paths)
+}
+
+/// The outcome of a restore applied at this start, reported once.
+#[tauri::command]
+pub fn restore_result_take(state: State<'_, AppState>) -> Option<RestoreResult> {
+    backup::take_restore_result(&state.paths)
+}
+
+/// Restarts the app so a staged restore is applied. Refused while jobs run.
+#[tauri::command]
+pub fn app_restart(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    no_active_jobs(&state.jobs)?;
+    tracing::info!("restarting for restore");
+    app.restart()
 }

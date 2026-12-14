@@ -1,3 +1,4 @@
+mod backup;
 mod commands;
 mod credentials;
 mod db;
@@ -11,6 +12,7 @@ mod logging;
 mod meetings;
 mod models;
 mod ollama;
+mod overview;
 mod paths;
 mod state;
 mod summaries;
@@ -44,6 +46,11 @@ pub fn run() {
             }
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
 
+            // A verified backup staged before the last restart replaces the
+            // data now, while nothing has the database open.
+            if let Some(r) = backup::apply_pending_restore(&paths) {
+                tracing::info!(ok = r.ok, "pending restore handled");
+            }
             let db = Arc::new(db::Db::open(&paths.database).map_err(|e| {
                 tracing::error!(code = e.code(), "database open failed: {e:?}");
                 Box::<dyn std::error::Error>::from(e.to_string())
@@ -99,6 +106,7 @@ pub fn run() {
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
             jobs.register(jobs::JobKind::Export, Arc::new(export::ExportJob(db.clone())));
+            jobs.register(jobs::JobKind::Backup, Arc::new(backup::BackupJob { paths: paths.clone(), db: db.clone() }));
             let summary_previews = Arc::new(summaries::PreviewCache::default());
             jobs.register(jobs::JobKind::Summarize, Arc::new(summaries::SummaryJob(db.clone(), summary_previews.clone())));
             let pipeline = Arc::new(meetings::pipeline::Pipeline {
@@ -157,6 +165,14 @@ pub fn run() {
             commands::export_preview,
             commands::export_start,
             commands::export_reveal,
+            commands::backup_suggested_name,
+            commands::backup_start,
+            commands::backup_inspect,
+            commands::restore_start,
+            commands::restore_state,
+            commands::restore_cancel,
+            commands::restore_result_take,
+            commands::app_restart,
             commands::meeting_get,
             commands::transcript_get,
             commands::summary_generate,

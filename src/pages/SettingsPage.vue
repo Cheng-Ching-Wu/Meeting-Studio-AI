@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { FolderOpen, ListChecks, Monitor, Moon, Sun } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/patterns/PageHeader.vue";
+import BackupCard from "@/components/settings/BackupCard.vue";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useSettingsStore } from "@/stores/settings";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
@@ -79,6 +80,8 @@ onMounted(async () => {
           <p v-else class="text-muted-foreground">需在桌面應用程式中執行才能顯示。</p>
         </CardContent>
       </Card>
+
+      <BackupCard />
 
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">

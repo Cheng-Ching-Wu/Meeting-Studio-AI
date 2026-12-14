@@ -447,6 +447,29 @@ export interface VocabularyPreview {
   promptUsed: number;
 }
 
+export interface DictionaryChange {
+  seq: number;
+  segmentId: string;
+  startMs: number;
+  before: string | null;
+  after: string;
+  /** Edited by the user: their text stays what is shown. */
+  edited: boolean;
+}
+
+export interface DictionaryPreview {
+  /** Apply only while this is still the current version. */
+  versionId: string;
+  segments: number;
+  changes: DictionaryChange[];
+}
+
+export interface DictionaryApply {
+  meetingId: string;
+  versionId: string;
+  changes: { seq: number; normalizedText: string }[];
+}
+
 export interface VersionSummary {
   id: string;
   versionNo: number;

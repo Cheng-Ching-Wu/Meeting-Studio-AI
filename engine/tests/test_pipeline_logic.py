@@ -244,3 +244,11 @@ def test_japanese_is_not_converted():
     asr = {"language": "ja", "segments": [{"start": 0, "end": 2, "text": "会议", "words": []}]}
     out = assemble_segments(asr, None, Dictionary(), lambda s, e: -90.0)
     assert out["segments"][0]["normalizedText"] == "会议"
+
+
+def test_normalize_texts_keeps_japanese_unconverted():
+    from meeting_engine.assemble import normalize_texts
+
+    r = normalize_texts(None, {"texts": ["这是测试", "これは学习です"], "dictionary": {"replace": [{"term": "測試", "replacement": "試驗"}]}})
+    assert r["texts"][0] == "這是試驗"
+    assert r["texts"][1] == "これは学习です"

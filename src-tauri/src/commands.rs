@@ -14,7 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
 use crate::meetings::speakers::{self, SegmentSpeaker, SpeakerMerge, SpeakerUpdate};
-use crate::meetings::versions::{self, VersionSummary};
+use crate::meetings::versions::{self, DictionaryApply, DictionaryPreview, VersionSummary};
 use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentEdit, SpeakerView, TranscriptView};
 use crate::meetings::{self, AudioInspection, ImportRequest};
 use crate::models::ModelView;
@@ -510,27 +510,7 @@ pub async fn vocabulary_preview(state: State<'_, AppState>, text: String) -> App
         if text.trim().is_empty() {
             return Ok(out);
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let mut started = false;
-        loop {
-            match engine.state() {
-                EngineState::Ready { .. } => break,
-                EngineState::NotInstalled { message } => return Err(AppError::coded("ENGINE_NOT_INSTALLED", message)),
-                EngineState::Stopped | EngineState::Failed { .. } if !started => {
-                    started = true;
-                    engine.start()?;
-                }
-                EngineState::Stopped | EngineState::Failed { .. } => {
-                    return Err(AppError::coded("ENGINE_NOT_RUNNING", "AI 引擎無法啟動，請到「模型管理」查看"));
-                }
-                EngineState::Starting if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(200))
-                }
-                EngineState::Starting => {
-                    return Err(AppError::coded("ENGINE_NOT_RUNNING", "AI 引擎啟動逾時，請到「模型管理」重新啟動"));
-                }
-            }
-        }
+        wait_for_engine(&engine)?;
         let r = engine.request(
             "normalize",
             serde_json::json!({ "texts": [text], "dictionary": dict.rules }),
@@ -541,4 +521,66 @@ pub async fn vocabulary_preview(state: State<'_, AppState>, text: String) -> App
         Ok(out)
     })
     .await
+}
+
+/// Start the engine if needed and wait (briefly) until it can take requests.
+fn wait_for_engine(engine: &std::sync::Arc<crate::engine::EngineManager>) -> AppResult<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut started = false;
+    loop {
+        match engine.state() {
+            EngineState::Ready { .. } => return Ok(()),
+            EngineState::NotInstalled { message } => return Err(AppError::coded("ENGINE_NOT_INSTALLED", message)),
+            EngineState::Stopped | EngineState::Failed { .. } if !started => {
+                started = true;
+                engine.start()?;
+            }
+            EngineState::Stopped | EngineState::Failed { .. } => {
+                return Err(AppError::coded("ENGINE_NOT_RUNNING", "AI 引擎無法啟動，請到「模型管理」查看"));
+            }
+            EngineState::Starting if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(200))
+            }
+            EngineState::Starting => {
+                return Err(AppError::coded("ENGINE_NOT_RUNNING", "AI 引擎啟動逾時，請到「模型管理」重新啟動"));
+            }
+        }
+    }
+}
+
+/// What the current dictionary would change in a meeting's transcript.
+#[tauri::command]
+pub async fn dictionary_preview(state: State<'_, AppState>, meeting_id: String) -> AppResult<DictionaryPreview> {
+    let (db, engine) = (state.db.clone(), state.engine.clone());
+    blocking("字典預覽", move || {
+        let (raw, dict) = db.with(|c| Ok((versions::raw_texts(c, &meeting_id)?, Dictionary::load(c)?)))?;
+        if raw.segments.is_empty() {
+            return Ok(versions::dictionary_changes(raw, &[]));
+        }
+        wait_for_engine(&engine)?;
+        let texts: Vec<&str> = raw.segments.iter().map(|s| s.3.as_str()).collect();
+        let r = engine.request(
+            "normalize",
+            serde_json::json!({ "texts": texts, "dictionary": dict.rules, "convert": raw.convert }),
+            std::time::Duration::from_secs(120),
+            &mut |_, _| {},
+        )?;
+        let out: Vec<String> = r
+            .get("texts")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|t| t.as_str().unwrap_or_default().to_string()).collect())
+            .unwrap_or_default();
+        if out.len() != raw.segments.len() {
+            return Err(AppError::Internal("AI 引擎回傳的段落數不符".into()));
+        }
+        Ok(versions::dictionary_changes(raw, &out))
+    })
+    .await
+}
+
+/// Returns the new current version; the one before is kept.
+#[tauri::command]
+pub async fn dictionary_apply(state: State<'_, AppState>, apply: DictionaryApply) -> AppResult<String> {
+    let db = state.db.clone();
+    blocking("套用字典", move || db.with(|c| versions::dictionary_apply(c, &apply))).await
 }

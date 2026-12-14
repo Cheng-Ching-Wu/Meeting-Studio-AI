@@ -149,6 +149,8 @@ pub fn run() {
             commands::vocabulary_import,
             commands::vocabulary_export,
             commands::vocabulary_preview,
+            commands::dictionary_preview,
+            commands::dictionary_apply,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

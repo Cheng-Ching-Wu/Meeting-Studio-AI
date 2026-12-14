@@ -12,7 +12,7 @@ export const KIND_LABEL: Record<VocabularyKind, string> = {
 
 export const KIND_HINT: Record<VocabularyKind, string> = {
   prompt: "辨識時提醒模型可能出現的詞，例如人名、產品名、專案代號。詞會依加入順序送出，總長約 400 字為上限。",
-  replace: "辨識後把常錯的寫法換成正確的，例如「拍森」→「Python」。替換文字留空，就是刪除這個詞。",
+  replace: "辨識後把常錯的寫法換成正確的，例如「拍森」→「Python」。比對的是轉成繁體後的文字；替換文字留空，就是刪除這個詞。",
   protect: "原樣保留，不做簡繁轉換，例如「QQ音乐」這類固定寫法。",
 };
 

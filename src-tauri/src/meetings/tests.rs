@@ -552,3 +552,34 @@ fn versions_are_listed_read_and_restored() {
     assert_eq!(db.with(|c| versions::restore(c, "m2", &v1)).unwrap_err().code(), "NOT_FOUND");
     assert_eq!(db.with(|c| view::transcript_version(c, "m2", v1.clone())).unwrap_err().code(), "NOT_FOUND");
 }
+
+#[test]
+fn dictionary_changes_go_into_a_new_version() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    let v1 = db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({"language": {"detected": "zh"}}))).unwrap();
+    let raw = db.with(|c| versions::raw_texts(c, "m1")).unwrap();
+    // The empty placeholder is left out; zh is converted.
+    assert_eq!((raw.segments.len(), raw.convert), (2, true));
+    let p = versions::dictionary_changes(raw, &["大家好".into(), "開工吧".into()]);
+    assert_eq!(p.changes.len(), 1);
+    assert_eq!((p.changes[0].seq, p.changes[0].before.as_deref(), p.changes[0].after.as_str()), (2, Some("開始吧"), "開工吧"));
+
+    let apply = versions::DictionaryApply {
+        meeting_id: "m1".into(),
+        version_id: v1.clone(),
+        changes: vec![versions::AppliedText { seq: 2, normalized_text: "開工吧".into() }],
+    };
+    let v2 = db.with(|c| versions::dictionary_apply(c, &apply)).unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!((t.version_id.as_str(), t.segments[1].normalized_text.as_deref()), (v2.as_str(), Some("開工吧")));
+    let list = db.with(|c| versions::list(c, "m1")).unwrap();
+    assert_eq!((list[0].source.as_str(), list[1].note.as_deref()), ("dictionary", Some("套用字典前")));
+
+    // The preview was for v1; v2 is current now.
+    assert_eq!(db.with(|c| versions::dictionary_apply(c, &apply)).unwrap_err().code(), "STALE_PREVIEW");
+
+    add_meeting(&db, "ja");
+    db.with(|c| save_transcript(c, "ja", &sample(), None, &json!({"language": {"requested": "auto", "detected": "ja"}}))).unwrap();
+    assert!(!db.with(|c| versions::raw_texts(c, "ja")).unwrap().convert);
+}

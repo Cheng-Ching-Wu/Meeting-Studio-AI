@@ -370,7 +370,9 @@ def assemble(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
 
 def normalize_texts(_ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     """`normalize`: the same normalisation for arbitrary texts, e.g. to
-    preview dictionary changes."""
+    preview dictionary changes or re-apply it to a transcript. With
+    `convert`, Japanese and Korean texts are still left unconverted, as in
+    `assemble`."""
     texts = params.get("texts")
     if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts) or len(texts) > 20_000:
         raise invalid_params("texts")
@@ -378,4 +380,6 @@ def normalize_texts(_ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(convert, bool):
         raise invalid_params("convert")
     dictionary = Dictionary.from_params(params.get("dictionary"))
-    return {"texts": [normalize(t, dictionary, convert) for t in texts]}
+    return {
+        "texts": [normalize(t, dictionary, convert and script_language(t) not in ("ja", "ko")) for t in texts]
+    }

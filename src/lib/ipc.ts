@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
   AudioInspection,
+  DictionaryApply,
+  DictionaryPreview,
   AppFolder,
   AppInfo,
   EngineInfo,
@@ -123,5 +125,9 @@ export const ipc = {
   vocabularyExport: (path: string) => call<number>("vocabulary_export", { path }),
   /** The enabled dictionary applied to `text`, as a transcription would. */
   vocabularyPreview: (text: string) => call<VocabularyPreview>("vocabulary_preview", { text }),
+  /** What the current dictionary would change in a meeting's transcript. */
+  dictionaryPreview: (meetingId: string) => call<DictionaryPreview>("dictionary_preview", { meetingId }),
+  /** Writes the kept changes into a new version; returns its id. */
+  dictionaryApply: (apply: DictionaryApply) => call<string>("dictionary_apply", { apply }),
   transcriptCreateVersion: (meetingId: string, note: string | null) => call<string>("transcript_create_version", { meetingId, note }),
 };

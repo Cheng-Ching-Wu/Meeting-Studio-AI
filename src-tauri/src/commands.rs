@@ -113,6 +113,16 @@ pub async fn ollama_status() -> AppResult<OllamaStatus> {
         .map_err(|e| AppError::Internal(format!("Ollama 狀態查詢中斷：{e}")))
 }
 
+#[tauri::command]
+pub async fn ollama_generation_test(state: State<'_, AppState>, id: String) -> AppResult<JobView> {
+    let queue = state.jobs.clone();
+    blocking("Ollama 摘要生成測試", move || {
+        ollama::summary_model(&id)?;
+        queue.enqueue(JobKind::Summarize, None, Some(&id), &Value::Null)
+    })
+    .await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverviewStats {

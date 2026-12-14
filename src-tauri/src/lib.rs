@@ -88,6 +88,7 @@ pub fn run() {
             )
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
+            jobs.register(jobs::JobKind::Summarize, Arc::new(ollama::GenerationTestJob));
             let pipeline = Arc::new(meetings::pipeline::Pipeline {
                 db: db.clone(),
                 paths: paths.clone(),
@@ -110,6 +111,7 @@ pub fn run() {
             commands::settings_get_all,
             commands::settings_set,
             commands::ollama_status,
+            commands::ollama_generation_test,
             commands::overview_stats,
             commands::engine_status,
             commands::engine_restart,

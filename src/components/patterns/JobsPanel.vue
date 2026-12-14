@@ -4,7 +4,7 @@ import { useIntervalFn } from "@vueuse/core";
 import { AlertCircle, CheckCircle2, Loader2, RotateCcw, X, XCircle } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { elapsedMs, formatElapsed, isActive, KIND_LABEL, stageLabel, STATUS_LABEL } from "@/lib/jobs";
+import { elapsedMs, formatElapsed, isActive, jobLabel, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { useJobsStore } from "@/stores/jobs";
 import type { JobView } from "@/types/backend";
 
@@ -39,7 +39,7 @@ function elapsed(j: JobView) {
             <XCircle v-else-if="j.status === 'failed'" class="size-4 shrink-0 text-destructive" aria-hidden="true" />
             <AlertCircle v-else-if="j.status === 'interrupted'" class="size-4 shrink-0 text-warning" aria-hidden="true" />
             <span v-else class="size-4 shrink-0" aria-hidden="true" />
-            <span class="min-w-0 flex-1 truncate font-medium">{{ KIND_LABEL[j.kind] }}{{ store.titleSuffix(j) }}</span>
+            <span class="min-w-0 flex-1 truncate font-medium">{{ jobLabel(j) }}{{ store.titleSuffix(j) }}</span>
             <span class="shrink-0 text-xs text-muted-foreground">{{ STATUS_LABEL[j.status] }}</span>
           </div>
 
@@ -48,7 +48,7 @@ function elapsed(j: JobView) {
               v-if="j.status === 'running' && j.progress !== null"
               :model-value="j.progress * 100"
               class="h-1.5"
-              :aria-label="`${KIND_LABEL[j.kind]}進度`"
+              :aria-label="`${jobLabel(j)}進度`"
             />
             <!-- Unmeasurable work: say so instead of drawing a fake percentage. -->
             <div v-else-if="j.status === 'running'" class="h-1.5 overflow-hidden rounded-full bg-primary/15" role="progressbar" aria-label="進度無法估計">
@@ -78,7 +78,7 @@ function elapsed(j: JobView) {
               size="icon"
               variant="ghost"
               class="size-7"
-              :aria-label="`從清單移除：${KIND_LABEL[j.kind]}${store.titleSuffix(j)}`"
+              :aria-label="`從清單移除：${jobLabel(j)}${store.titleSuffix(j)}`"
               @click="store.dismiss(j)"
             >
               <X class="size-3.5" />

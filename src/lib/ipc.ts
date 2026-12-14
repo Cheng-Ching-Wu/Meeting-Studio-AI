@@ -80,6 +80,7 @@ export const ipc = {
   settingsGetAll: () => call<Record<string, unknown>>("settings_get_all"),
   settingsSet: (key: string, value: unknown) => call<void>("settings_set", { key, value }),
   ollamaStatus: () => call<OllamaStatus>("ollama_status"),
+  ollamaGenerationTest: (id: string) => call<JobView>("ollama_generation_test", { id }),
   overviewStats: () => call<OverviewStats>("overview_stats"),
   engineStatus: () => call<EngineStatus>("engine_status"),
   engineRestart: () => call<EngineInfo>("engine_restart"),

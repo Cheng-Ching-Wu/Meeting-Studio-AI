@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "vue-sonner";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
-import { isActive, KIND_LABEL, needsAttention } from "@/lib/jobs";
+import { isActive, jobLabel, needsAttention } from "@/lib/jobs";
 import { useModelsStore } from "@/stores/models";
 import type { JobEvent, JobView } from "@/types/backend";
 
@@ -28,7 +28,7 @@ export const useJobsStore = defineStore("jobs", () => {
     else jobs.value.unshift(job);
     // Tell the user when something finishes while they look elsewhere.
     if (previous && previous.status !== job.status) {
-      const what = `${KIND_LABEL[job.kind]}${titleSuffix(job)}`;
+      const what = `${jobLabel(job)}${titleSuffix(job)}`;
       if (job.status === "succeeded") toast.success(`${what}完成`);
       else if (job.status === "failed") toast.error(`${what}失敗`, { description: job.errorMessage ?? undefined });
     }

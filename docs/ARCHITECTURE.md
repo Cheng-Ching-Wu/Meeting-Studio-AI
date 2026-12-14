@@ -41,7 +41,7 @@ Meeting Studio AI 是 Windows 桌面應用程式，所有處理都在本機完�
 | `jobs/` | 背景作業佇列（見下節） |
 | `models/` | 模型目錄（`catalog.rs`）、Hugging Face 下載與校驗（`hf.rs`）、狀態與預設模型（`mod.rs`） |
 | `hardware/` | CPU、記憶體、顯示卡（DXGI + NVML）、磁碟、即時使用量 |
-| `ollama.rs` | Ollama 狀態、模型下載與刪除 |
+| `ollama.rs` | Ollama 狀態、模型下載與刪除、摘要生成測試 |
 | `ffmpeg.rs` | 尋找並驗證 FFmpeg（環境變數 → 隨附 → 開發用 `.tools` → PATH）；ffprobe 讀檔、轉成辨識用音訊 |
 | `meetings/` | 音訊匯入（`mod.rs`）、轉錄作業（`pipeline.rs`）、逐字稿寫入（`store.rs`） |
 | `credentials.rs` | Hugging Face Token，存在 Windows 認證管理員 |
@@ -79,6 +79,12 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 - 取消：執行中的作業設取消旗標，由 handler 在安全點結束；排隊中的直接取消。
 - 重試保留 checkpoint，從中斷處繼續。handler panic 時作業標為失敗（`INTERNAL`），佇列繼續運作。
 - 啟動時，上次仍在執行的作業改為 `interrupted`，由使用者按「繼續」。
+
+## Ollama 摘要生成測試
+
+- 模型管理可對已安裝的摘要模型送出生成測試。測試使用內建的虛構會議紀錄，經由摘要作業的 GPU 通道執行。SQLite 只保存作業狀態與錯誤，不保存範例內容或模型回覆。
+- Rust 透過 `127.0.0.1:11434` 檢查模型後呼叫 `/api/chat`，停用代理與重新導向。生成完成後立即卸載模型。回應中斷或不完整時自動重試一次，作業狀態與耗時可在背景作業查看。
+- 取消會在收到下一則串流訊息或到達連線逾時時生效。模型載入期間可能需要等待。
 
 ## 轉錄管線
 

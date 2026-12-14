@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { AlertCircle, CheckCircle2, Download, FlaskConical, Pause, Play, ShieldCheck, Star, Trash2 } from "@lucide/vue";
 import ExternalLink from "@/components/patterns/ExternalLink.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/lib/format";
+import { ipc, IpcError } from "@/lib/ipc";
+import { isActive, STATUS_LABEL } from "@/lib/jobs";
 import type { Recommendation } from "@/lib/recommend";
 import { useModelsStore } from "@/stores/models";
+import { useJobsStore } from "@/stores/jobs";
 import { useSystemStore } from "@/stores/system";
 import type { ModelView } from "@/types/backend";
 
@@ -15,13 +18,24 @@ const props = defineProps<{ model: ModelView; recommendation: Recommendation | n
 
 const store = useModelsStore();
 const system = useSystemStore();
+const jobs = useJobsStore();
 const confirmingDelete = ref(false);
+const startingGenerationTest = ref(false);
+const cancellingGenerationTest = ref(false);
+const generationTestError = ref<string | null>(null);
 
 const m = computed(() => props.model);
 const busy = computed(() => store.busy[m.value.id] ?? null);
 const live = computed(() => store.progress[m.value.id] ?? null);
 const recommended = computed(() => props.recommendation?.id === m.value.id);
 const canTestGpu = computed(() => system.verdict.kind === "gpu");
+const generationTest = computed(() => jobs.jobs.find((job) =>
+  job.kind === "summarize" && !job.meetingId && job.modelId === m.value.id,
+));
+const generationTestActive = computed(() => Boolean(generationTest.value && isActive(generationTest.value)));
+watch(generationTestActive, (active) => {
+  if (!active) cancellingGenerationTest.value = false;
+});
 
 const progress = computed(() => {
   const total = live.value?.totalBytes ?? m.value.sizeBytes ?? 0;
@@ -37,6 +51,34 @@ const eta = computed(() => {
 });
 
 const sizeLabel = computed(() => (m.value.sizeBytes ? formatBytes(m.value.sizeBytes) : null));
+
+async function testGeneration() {
+  startingGenerationTest.value = true;
+  generationTestError.value = null;
+  try {
+    await ipc.ollamaGenerationTest(m.value.id);
+    await jobs.refresh();
+  } catch (error) {
+    generationTestError.value = error instanceof IpcError ? error.message : "無法啟動摘要生成測試";
+  } finally {
+    startingGenerationTest.value = false;
+  }
+}
+
+async function cancelGenerationTest() {
+  const job = generationTest.value;
+  if (!job || !isActive(job)) return;
+
+  cancellingGenerationTest.value = true;
+  generationTestError.value = null;
+  try {
+    await ipc.jobCancel(job.id);
+    await jobs.refresh();
+  } catch (error) {
+    cancellingGenerationTest.value = false;
+    generationTestError.value = error instanceof IpcError ? error.message : "無法取消摘要生成測試";
+  }
+}
 
 function remove() {
   if (!confirmingDelete.value) {
@@ -72,7 +114,26 @@ function remove() {
           <Play class="size-4" />繼續下載
         </Button>
 
+        <Button
+          v-if="generationTestActive"
+          size="sm"
+          variant="outline"
+          :disabled="cancellingGenerationTest"
+          @click="cancelGenerationTest"
+        >
+          {{ cancellingGenerationTest ? "取消中…" : "取消摘要生成測試" }}
+        </Button>
+
         <template v-if="m.status === 'ready'">
+          <Button
+            v-if="m.kind === 'summary' && m.provider === 'ollama'"
+            size="sm"
+            variant="outline"
+            :disabled="!!busy || startingGenerationTest || generationTestActive"
+            @click="testGeneration"
+          >
+            <FlaskConical class="size-4" />摘要生成測試
+          </Button>
           <template v-if="m.provider === 'huggingface'">
             <Button v-if="canTestGpu" size="sm" variant="outline" :disabled="!!busy" @click="store.loadTest(m, 'cuda')">
               <FlaskConical class="size-4" />GPU 載入測試
@@ -132,6 +193,13 @@ function remove() {
     </div>
     <p v-else-if="m.status === 'unavailable'" class="text-xs text-warning">Ollama 未啟動，無法確認是否已安裝。</p>
     <p v-if="busy" class="text-xs text-muted-foreground" role="status">{{ busy }}中…</p>
+    <p v-if="generationTestError" class="text-xs text-destructive" role="alert">{{ generationTestError }}</p>
+    <p v-else-if="generationTest" class="text-xs text-muted-foreground" role="status">
+      摘要生成測試：{{ STATUS_LABEL[generationTest.status] }}
+      <span v-if="generationTest.status === 'failed' && generationTest.errorMessage" class="text-destructive">
+        · {{ generationTest.errorMessage }}
+      </span>
+    </p>
 
     <div v-if="m.status === 'error' && m.lastError" class="flex items-start gap-2 text-sm text-destructive" role="alert">
       <AlertCircle class="mt-0.5 size-4 shrink-0" />

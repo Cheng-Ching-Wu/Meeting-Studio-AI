@@ -30,6 +30,9 @@ const STAGE_LABEL: Record<string, string> = {
   verify: "校驗檔案",
   finalize: "完成安裝",
   pull: "透過 Ollama 下載",
+  ollama_check: "檢查 Ollama 模型",
+  ollama_test: "生成範例摘要",
+  ollama_retry: "重試生成範例摘要",
   // transcription
   prepare: "轉換音訊格式",
   engine_start: "啟動 AI 引擎",
@@ -47,6 +50,10 @@ const STAGE_LABEL: Record<string, string> = {
   assemble: "整理逐字稿",
   save: "儲存逐字稿",
 };
+
+export function jobLabel(job: JobView): string {
+  return job.kind === "summarize" && !job.meetingId ? "摘要生成測試" : KIND_LABEL[job.kind];
+}
 
 export function stageLabel(stage: string | null): string | null {
   return stage ? (STAGE_LABEL[stage] ?? stage) : null;

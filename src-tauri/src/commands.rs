@@ -22,6 +22,7 @@ use crate::meetings::{self, AudioInspection, ImportRequest, SpeakerHint};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::state::AppState;
+use crate::summaries::{self, SummaryRequest, SummaryView};
 use crate::vocabulary::{self, Dictionary, EntryInput, ImportReport};
 
 #[derive(Serialize)]
@@ -393,6 +394,21 @@ pub async fn meeting_get(state: State<'_, AppState>, id: String) -> AppResult<Me
 pub async fn transcript_get(state: State<'_, AppState>, meeting_id: String) -> AppResult<Option<TranscriptView>> {
     let db = state.db.clone();
     blocking("逐字稿讀取", move || db.with(|c| view::transcript(c, &meeting_id))).await
+}
+
+#[tauri::command]
+pub async fn summary_generate(state: State<'_, AppState>, request: SummaryRequest) -> AppResult<JobView> {
+    let jobs = state.jobs.clone();
+    blocking("產生摘要", move || {
+        ollama::summary_model(&request.model_id)?;
+        jobs.enqueue(JobKind::Summarize, Some(&request.meeting_id), Some(&request.model_id), &serde_json::json!(request))
+    }).await
+}
+
+#[tauri::command]
+pub async fn summary_get(state: State<'_, AppState>, meeting_id: String) -> AppResult<Option<SummaryView>> {
+    let db = state.db.clone();
+    blocking("會議摘要讀取", move || db.with(|c| summaries::current(c, &meeting_id))).await
 }
 
 #[tauri::command]

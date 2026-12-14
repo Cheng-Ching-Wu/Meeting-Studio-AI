@@ -12,6 +12,7 @@ mod models;
 mod ollama;
 mod paths;
 mod state;
+mod summaries;
 mod vocabulary;
 
 use std::sync::{Arc, RwLock};
@@ -88,7 +89,7 @@ pub fn run() {
             )
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
-            jobs.register(jobs::JobKind::Summarize, Arc::new(ollama::GenerationTestJob));
+            jobs.register(jobs::JobKind::Summarize, Arc::new(summaries::SummaryJob(db.clone())));
             let pipeline = Arc::new(meetings::pipeline::Pipeline {
                 db: db.clone(),
                 paths: paths.clone(),
@@ -135,6 +136,8 @@ pub fn run() {
             commands::meetings_list,
             commands::meeting_get,
             commands::transcript_get,
+            commands::summary_generate,
+            commands::summary_get,
             commands::segment_edit,
             commands::meeting_peaks,
             commands::speaker_update,

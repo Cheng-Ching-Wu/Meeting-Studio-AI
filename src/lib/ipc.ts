@@ -30,6 +30,8 @@ import type {
   SpeakerHint,
   SpeakerMerge,
   SpeakerUpdate,
+  SummaryRequest,
+  SummaryView,
   VersionSummary,
   VocabularyEntry,
   VocabularyImportReport,
@@ -108,6 +110,8 @@ export const ipc = {
   meetingGet: (id: string) => call<MeetingDetail>("meeting_get", { id }),
   /** The current transcript version; null while there is none. */
   transcriptGet: (meetingId: string) => call<Transcript | null>("transcript_get", { meetingId }),
+  summaryGenerate: (request: SummaryRequest) => call<JobView>("summary_generate", { request }),
+  summaryGet: (meetingId: string) => call<SummaryView | null>("summary_get", { meetingId }),
   segmentEdit: (edit: SegmentEdit) => call<void>("segment_edit", { edit }),
   /** Waveform outline; null until the audio has been decoded. */
   meetingPeaks: (meetingId: string) => call<Peaks | null>("meeting_peaks", { meetingId }),

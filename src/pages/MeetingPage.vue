@@ -15,6 +15,7 @@ import RediarizeDialog from "@/components/meeting/RediarizeDialog.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
 import TranscriptToolbar from "@/components/meeting/TranscriptToolbar.vue";
 import SegmentTimeDialog from "@/components/meeting/SegmentTimeDialog.vue";
+import SummaryPanel from "@/components/meeting/SummaryPanel.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -41,12 +42,15 @@ import {
 import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/lib/segments";
 import { filterSegments, findMatches, matchesBySegment, NO_FILTER, replaceText, type Filter } from "@/lib/search";
 import { useJobsStore } from "@/stores/jobs";
-import type { MeetingDetail, Peaks, Segment, Speaker, Transcript } from "@/types/backend";
+import type { MeetingDetail, Peaks, Segment, Speaker, SummaryCitation, Transcript } from "@/types/backend";
 
 const route = useRoute();
 const router = useRouter();
 const jobs = useJobsStore();
 const id = computed(() => String(route.params.id));
+const workspaceView = ref<"transcript" | "summary">("transcript");
+const activeCitation = shallowRef<SummaryCitation | null>(null);
+watch(workspaceView, () => { activeCitation.value = null; });
 
 const meeting = ref<MeetingDetail | null>(null);
 const transcript = shallowRef<Transcript | null>(null);
@@ -77,6 +81,7 @@ async function load() {
 
 onMounted(load);
 watch(id, () => {
+  workspaceView.value = "transcript";
   loading.value = true;
   meeting.value = null;
   transcript.value = null;
@@ -438,7 +443,7 @@ function typing(target: EventTarget | null): boolean {
 }
 
 useEventListener(window, "keydown", (e: KeyboardEvent) => {
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f" && transcript.value && !document.querySelector("[role=dialog]")) {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f" && toolbar.value && !document.querySelector("[role=dialog]")) {
     e.preventDefault();
     toolbar.value?.focus();
     return;
@@ -517,7 +522,7 @@ const runInfo = computed(() => {
         </template>
         <Skeleton v-else-if="loading" class="h-7 w-64" />
       </div>
-      <div v-if="transcript" class="flex shrink-0 items-center gap-1">
+      <div v-if="transcript && workspaceView === 'transcript'" class="flex shrink-0 items-center gap-1">
         <Button variant="ghost" size="sm" :disabled="!!(job && isActive(job))" @click="rediarizeDialog = true">
           <Users class="size-4" aria-hidden="true" />重跑講者
         </Button>
@@ -609,10 +614,12 @@ const runInfo = computed(() => {
           :peaks="peaks"
           :duration-ms="meeting.durationMs"
           :spans="spans"
+          :reference-range="activeCitation"
           @time="nowMs = $event"
           @playing="playing = $event"
         />
         <SpeakerPanel
+          v-if="workspaceView === 'transcript'"
           :speakers="transcript.speakers"
           :talk-time="talkTime"
           class="-ml-2"
@@ -622,12 +629,26 @@ const runInfo = computed(() => {
           @add="addSpeaker"
           @remove="removeSpeaker"
         />
-        <ul v-if="warnings.length" class="flex flex-col gap-1" aria-label="辨識提醒">
+        <ul v-if="workspaceView === 'transcript' && warnings.length" class="flex flex-col gap-1" aria-label="辨識提醒">
           <li v-for="w in warnings" :key="w.code" class="flex items-start gap-2 text-xs text-warning">
             <AlertTriangle class="mt-px size-3.5 shrink-0" aria-hidden="true" />{{ w.message }}
           </li>
         </ul>
       </div>
+      <div class="flex gap-2 border-b border-border px-8 py-2" role="group" aria-label="會議工作區">
+        <Button size="sm" :variant="workspaceView === 'transcript' ? 'secondary' : 'ghost'" :aria-pressed="workspaceView === 'transcript'" @click="workspaceView = 'transcript'">逐字稿</Button>
+        <Button size="sm" :variant="workspaceView === 'summary' ? 'secondary' : 'ghost'" :aria-pressed="workspaceView === 'summary'" @click="workspaceView = 'summary'">摘要</Button>
+      </div>
+      <SummaryPanel
+        v-if="workspaceView === 'summary'"
+        :meeting-id="id"
+        :version-id="transcript.versionId"
+        :title="meeting.title"
+        :date="meeting.meetingDate"
+        :has-audio="!!meeting.audio"
+        @seek="(source) => (activeCitation = { ...source })"
+      />
+      <template v-else>
       <TranscriptToolbar
         v-if="segments.length"
         ref="toolbar"
@@ -674,6 +695,7 @@ const runInfo = computed(() => {
       <p class="border-t border-border px-8 py-1.5 text-[11px] text-muted-foreground">
         雙擊段落即可編輯，修改會自動儲存。空白鍵播放／暫停，←／→ 前後 5 秒，Shift+←／→ 上一段／下一段，+／- 調整速度。
       </p>
+      </template>
     </template>
 
     <div v-else-if="loading" class="flex flex-col gap-3 px-8 py-6">

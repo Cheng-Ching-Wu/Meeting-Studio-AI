@@ -98,6 +98,12 @@ pub fn summary_model(id: &str) -> AppResult<&'static CatalogEntry> {
 struct ModelInfo {
     remote_host: Option<String>,
     remote_model: Option<String>,
+    details: Option<LocalModelDetails>,
+}
+
+#[derive(Deserialize)]
+struct LocalModelDetails {
+    format: Option<String>,
 }
 
 fn check_local_model(name: &str) -> AppResult<()> {
@@ -107,7 +113,9 @@ fn check_local_model(name: &str) -> AppResult<()> {
         .map_err(|_| AppError::coded("OLLAMA_UNAVAILABLE", "無法連線到 Ollama，請確認已啟動"))?;
     check_response(response.status().as_u16())?;
     let model: ModelInfo = response.body_mut().read_json().map_err(|_| invalid_response())?;
-    if [model.remote_host, model.remote_model].into_iter().flatten().any(|field| !field.is_empty()) {
+    if [model.remote_host, model.remote_model].into_iter().flatten().any(|field| !field.is_empty())
+        || model.details.and_then(|details| details.format).as_deref() != Some("gguf")
+    {
         return Err(AppError::coded("OLLAMA_REMOTE_MODEL", "請選擇已安裝的本機 Ollama 模型"));
     }
     Ok(())
@@ -121,7 +129,7 @@ fn check_response(status: u16) -> AppResult<()> {
     }
 }
 
-fn invalid_response() -> AppError {
+pub(crate) fn invalid_response() -> AppError {
     AppError::coded("OLLAMA_RESPONSE", "Ollama 未傳回完整的生成結果")
 }
 
@@ -174,16 +182,26 @@ fn read_chat(reader: impl Read, cancel: &AtomicBool) -> AppResult<String> {
     if cancel.load(Ordering::Relaxed) { Err(jobs::cancelled()) } else { Err(invalid_response()) }
 }
 
-fn chat(name: &str, system: &str, input: &str, format: serde_json::Value, cancel: &AtomicBool) -> AppResult<String> {
-    let client = local_agent(Some(Duration::from_secs(90)));
+struct ChatOptions {
+    context: usize,
+    output: usize,
+    keep_alive: u32,
+    timeout: Duration,
+}
+
+fn chat(name: &str, system: &str, input: &str, format: serde_json::Value, options: ChatOptions, cancel: &AtomicBool) -> AppResult<String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(jobs::cancelled());
+    }
+    let client = local_agent(Some(options.timeout));
     let result = client.post(format!("{BASE_URL}/api/chat")).send_json(json!({
         "model": name,
         "messages": [{ "role": "system", "content": system }, { "role": "user", "content": input }],
         "format": format,
         "stream": true,
         "think": false,
-        "keep_alive": 0,
-        "options": { "num_predict": 256, "temperature": 0 }
+        "keep_alive": options.keep_alive,
+        "options": { "num_ctx": options.context, "num_predict": options.output, "temperature": 0 }
     }));
     if cancel.load(Ordering::Relaxed) {
         return Err(jobs::cancelled());
@@ -194,6 +212,32 @@ fn chat(name: &str, system: &str, input: &str, format: serde_json::Value, cancel
     })?;
     check_response(response.status().as_u16())?;
     read_chat(response.into_body().into_reader(), cancel)
+}
+
+pub(crate) struct SummarySession<'a>(&'a str);
+
+impl<'a> SummarySession<'a> {
+    pub fn open(name: &'a str) -> AppResult<Self> {
+        check_local_model(name)?;
+        Ok(Self(name))
+    }
+
+    pub fn generate(&self, system: &str, input: &str, schema: serde_json::Value, context: usize, output: usize, cancel: &AtomicBool) -> AppResult<String> {
+        chat(self.0, system, input, schema, ChatOptions {
+            context, output, keep_alive: 30, timeout: Duration::from_secs(180),
+        }, cancel)
+    }
+}
+
+impl Drop for SummarySession<'_> {
+    fn drop(&mut self) {
+        let result = local_agent(Some(Duration::from_secs(5)))
+            .post(format!("{BASE_URL}/api/generate"))
+            .send_json(json!({ "model": self.0, "keep_alive": 0, "stream": false }));
+        if !result.is_ok_and(|response| response.status().is_success()) {
+            tracing::warn!(code = "OLLAMA_UNLOAD", "summary model unload did not complete");
+        }
+    }
 }
 
 fn generate_test(name: &str, cancel: &AtomicBool) -> AppResult<()> {
@@ -213,6 +257,7 @@ fn generate_test(name: &str, cancel: &AtomicBool) -> AppResult<()> {
             "required": ["summary"],
             "additionalProperties": false
         }),
+        ChatOptions { context: 4096, output: 256, keep_alive: 0, timeout: Duration::from_secs(90) },
         cancel,
     )?;
     let parsed: TestSummary = serde_json::from_str(&output).map_err(|_| invalid_response())?;

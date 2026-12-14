@@ -9,7 +9,7 @@ import RegionsPlugin from "wavesurfer.js/plugins/regions";
 import { Pause, Play, Repeat, RotateCcw, RotateCw, Volume2, VolumeX, X, ZoomIn } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { formatClock } from "@/lib/format";
+import { formatClock, formatClockPrecise } from "@/lib/format";
 import { useSettingsStore } from "@/stores/settings";
 import type { Peaks } from "@/types/backend";
 
@@ -28,6 +28,7 @@ const props = defineProps<{
   peaks: Peaks | null;
   durationMs: number | null;
   spans: PlayerSpan[];
+  referenceRange?: { startMs: number; endMs: number } | null;
 }>();
 
 const emit = defineEmits<{ time: [ms: number]; playing: [playing: boolean] }>();
@@ -53,6 +54,7 @@ const error = ref<string | null>(null);
 const selection = ref<{ startMs: number; endMs: number } | null>(null);
 const looping = ref(false);
 const SELECTION_ID = "selection";
+const REFERENCE_ID = "summary-reference";
 let usedFallback = false;
 
 const settings = useSettingsStore();
@@ -81,6 +83,49 @@ function drawSpans() {
     regions!.addRegion({ id: `span-${i}`, start: s.startMs / 1000, end: s.endMs / 1000, color: tint(s.color), drag: false, resize: false });
   });
   drawSelection();
+  drawReference();
+}
+
+function drawReference() {
+  if (!regions || !ws.value?.getDuration()) return;
+  regions.getRegions().find((region) => region.id === REFERENCE_ID)?.remove();
+  const range = props.referenceRange;
+  if (!range) return;
+
+  const color = cssVar("--warning");
+  const region = regions.addRegion({
+    id: REFERENCE_ID,
+    start: range.startMs / 1000,
+    end: range.endMs / 1000,
+    color: tint(color, "64"),
+    drag: false,
+    resize: false,
+  });
+  const element = region.element;
+  if (element) {
+    Object.assign(element.style, {
+      zIndex: "5",
+      minWidth: "4px",
+      boxShadow: `inset 0 0 0 2px ${color}, inset 4px 0 0 ${color}`,
+      pointerEvents: "none",
+    });
+    element.setAttribute("aria-hidden", "true");
+  }
+}
+
+function seekReference() {
+  const w = ws.value;
+  const range = props.referenceRange;
+  if (!w || !range) return;
+  seek(range.startMs);
+  const duration = w.getDuration();
+  if (duration && container.value) {
+    const position = (range.startMs / 1000 / duration) * w.getWrapper().scrollWidth;
+    const width = container.value.clientWidth;
+    if (position < w.getScroll() || position > w.getScroll() + width - 4) {
+      w.setScroll(Math.max(0, position - width / 2));
+    }
+  }
 }
 
 function drawSelection() {
@@ -166,7 +211,7 @@ onMounted(() => {
   regions = w.registerPlugin(RegionsPlugin.create());
   regions.enableDragSelection({ color: tint(cssVar("--primary"), "59") }, 5);
   regions.on("region-created", (r) => {
-    if (r.id === SELECTION_ID || r.id.startsWith("span-")) return;
+    if (r.id === SELECTION_ID || r.id === REFERENCE_ID || r.id.startsWith("span-")) return;
     // A fresh drag: it replaces the selection, drawn as our own region.
     const startMs = Math.round(r.start * 1000);
     const endMs = Math.round(r.end * 1000);
@@ -185,6 +230,7 @@ onMounted(() => {
   w.on("ready", (d) => {
     if (d > 0) totalMs.value = Math.round(d * 1000);
     drawSpans();
+    seekReference();
   });
   w.on("timeupdate", (t) => {
     currentMs.value = Math.round(t * 1000);
@@ -217,6 +263,10 @@ onBeforeUnmount(() => {
 });
 
 watch(() => props.spans, drawSpans);
+watch(() => props.referenceRange, () => {
+  drawReference();
+  seekReference();
+});
 watch(() => settings.resolvedTheme, () => requestAnimationFrame(applyTheme));
 watch(rate, (r) => ws.value?.setPlaybackRate(Number(r), true));
 watch([volume, muted], ([v, m]) => {
@@ -260,6 +310,10 @@ const clock = computed(() => `${formatClock(currentMs.value)} / ${formatClock(to
   <section aria-label="音訊播放器" class="flex flex-col gap-2">
     <div ref="container" class="min-h-[72px] w-full" />
     <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
+    <p v-if="referenceRange" class="flex items-center gap-2 text-xs font-medium text-warning" role="status">
+      <span class="h-2.5 w-1 rounded-sm bg-warning" aria-hidden="true" />
+      引用音訊 <span class="font-mono tabular-nums">{{ formatClockPrecise(referenceRange.startMs) }}–{{ formatClockPrecise(referenceRange.endMs) }}</span>
+    </p>
     <div v-if="selection" class="flex items-center gap-2 text-xs text-muted-foreground">
       <span class="font-mono tabular-nums">選取 {{ formatClock(selection.startMs) }}–{{ formatClock(selection.endMs) }}</span>
       <Button variant="outline" size="sm" class="h-7" @click="playSelection"><Play class="size-3.5" aria-hidden="true" />播放選區</Button>
@@ -275,7 +329,7 @@ const clock = computed(() => `${formatClock(currentMs.value)} / ${formatClock(to
       </Button>
       <Button variant="ghost" size="icon" class="size-7" aria-label="取消選取" @click="clearSelection"><X class="size-3.5" aria-hidden="true" /></Button>
     </div>
-    <p v-else class="text-[11px] text-muted-foreground">點波形跳到該處；在波形上拖曳可選取一段來播放。</p>
+    <p v-else-if="!referenceRange" class="text-[11px] text-muted-foreground">點波形跳到該處；在波形上拖曳可選取一段來播放。</p>
     <div class="flex flex-wrap items-center gap-2">
       <Button size="icon" class="size-9" :aria-label="playing ? '暫停（空白鍵）' : '播放（空白鍵）'" @click="toggle">
         <Pause v-if="playing" class="size-4" aria-hidden="true" />

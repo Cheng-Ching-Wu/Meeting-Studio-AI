@@ -317,6 +317,33 @@ export interface MeetingSummary {
   tags: string[];
 }
 
+export interface SummaryRequest {
+  meetingId: string;
+  versionId: string;
+  modelId: string;
+}
+
+export interface SummaryCitation {
+  segmentId: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface SummaryView {
+  id: string;
+  versionNo: number;
+  transcriptVersionNo: number | null;
+  modelName: string;
+  createdAt: string;
+  stale: boolean;
+  stats: { chunks: number; retries: number; discardedReferences: number; discardedItems: number };
+  sections: {
+    key: string;
+    title: string;
+    items: { text: string; citations?: SummaryCitation[] }[];
+  }[];
+}
+
 export interface MeetingAudio {
   /** Absolute path; played through the asset protocol (meetings folder only). */
   path: string;

@@ -152,7 +152,8 @@ pub fn save_transcript(
     }
 
     tx.execute(
-        "UPDATE meetings SET transcript_status = 'done', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+        "UPDATE meetings SET transcript_status = 'done', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+           summary_status = CASE WHEN summary_status = 'done' THEN 'stale' ELSE summary_status END WHERE id = ?1",
         [meeting_id],
     )?;
     tx.commit()?;

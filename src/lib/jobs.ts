@@ -33,6 +33,9 @@ const STAGE_LABEL: Record<string, string> = {
   ollama_check: "檢查 Ollama 模型",
   ollama_test: "生成範例摘要",
   ollama_retry: "重試生成範例摘要",
+  summary_generate: "分析逐字稿",
+  summary_retry: "重試分析逐字稿",
+  summary_save: "儲存摘要與來源引用",
   // transcription
   prepare: "轉換音訊格式",
   engine_start: "啟動 AI 引擎",

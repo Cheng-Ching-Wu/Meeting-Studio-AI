@@ -20,10 +20,13 @@ from pathlib import Path
 from typing import Any
 
 from . import audio as A
+from .align import script_language
+from .assemble import hallucination
 from .device import VramPeak, release, resolve
 from .errors import EngineError, classify, invalid_params
 from .paths import meeting_file, model_path, read_json, write_json
 from .protocol import Context, require
+from .textnorm import Dictionary, normalize
 
 LANGUAGES = ("auto", "zh", "en", "ja", "ko", "zh-en")
 CHECKPOINT_EVERY_S = 15.0
@@ -238,3 +241,125 @@ def _segment(seg: Any, offset: float, chunk_end: float) -> dict[str, Any]:
         "noSpeechProb": round(seg.no_speech_prob, 4),
         "compressionRatio": round(seg.compression_ratio, 3),
     }
+
+
+# -- re-recognising one stretch (F-05) -----------------------------------------
+
+RANGE_MAX_SECONDS = 600.0
+# A little audio either side, so a word cut at the edge is still heard.
+RANGE_PAD_SECONDS = 0.3
+
+
+def transcribe_range(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
+    """`transcribe_range`: recognise one stretch of the meeting again, e.g. a
+    region flagged as possibly missed, or a segment in the wrong language.
+
+    Unlike `transcribe` there is no speech detection (the main pass may be
+    what missed it) and no files: the segments come back in the response,
+    already normalised, for the user to review before anything is saved."""
+    audio_path = meeting_file(require(params, "audio", str), "audio", must_exist=True)
+    model_dir = model_path(require(params, "model", str), "model")
+    language = require(params, "language", str)
+    if language not in LANGUAGES:
+        raise invalid_params("language")
+    start, end = _seconds(params, "start"), _seconds(params, "end")
+    if not (0 <= start < end) or end - start > RANGE_MAX_SECONDS:
+        raise invalid_params("start/end")
+    compute_type = params.get("computeType") or "default"
+    prompt = params.get("prompt") or None
+    if prompt is not None and (not isinstance(prompt, str) or len(prompt) > MAX_PROMPT_CHARS):
+        raise invalid_params("prompt")
+    convert = params.get("convert", True)
+    if not isinstance(convert, bool):
+        raise invalid_params("convert")
+    dictionary = Dictionary.from_params(params.get("dictionary"))
+
+    wav = A.Wav(audio_path)
+    lo = max(0.0, start - RANGE_PAD_SECONDS)
+    hi = min(wav.seconds, end + RANGE_PAD_SECONDS)
+    if hi <= lo:
+        raise invalid_params("start/end")
+
+    with ctx.exclusive():
+        device, index, torch = resolve(params)
+        model = None
+        try:
+            ctx.emit("progress", {"stage": "load_model"})
+            model = _load_model(model_dir, device, index, compute_type)
+            ctx.check_cancelled()
+            ctx.emit("progress", {"stage": "transcribe"})
+            piece = wav.read(lo, hi)
+            if language == "auto":
+                lang, multilingual = None, False
+            elif language == "zh-en":
+                lang, multilingual = None, True
+            else:
+                lang, multilingual = language, False
+            try:
+                segments, info = model.transcribe(
+                    piece,
+                    language=lang,
+                    multilingual=multilingual,
+                    task="transcribe",
+                    beam_size=5,
+                    vad_filter=False,
+                    word_timestamps=True,
+                    condition_on_previous_text=False,
+                    initial_prompt=prompt,
+                )
+                raw = []
+                for seg in segments:
+                    ctx.check_cancelled()
+                    raw.append(_segment(seg, lo, hi))
+            except EngineError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                raise classify(e, device, "run") from e
+        finally:
+            del model
+            release(torch, device)
+
+    out = range_segments(raw, start, end, dictionary, convert)
+    return {"language": getattr(info, "language", None), "segments": out}
+
+
+def _seconds(params: dict[str, Any], key: str) -> float:
+    value = params.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise invalid_params(key)
+    return float(value)
+
+
+def range_segments(
+    raw: list[dict[str, Any]],
+    start: float,
+    end: float,
+    dictionary: Dictionary,
+    convert: bool,
+) -> list[dict[str, Any]]:
+    """Whisper's segments for a range, kept inside the range asked for and
+    normalised as `assemble` would. Likely hallucinations are flagged, not
+    dropped: the user decides."""
+    out = []
+    for s in raw:
+        text = (s.get("text") or "").strip()
+        if not text:
+            continue
+        a = min(max(float(s["start"]), start), end)
+        b = min(max(float(s["end"]), a), end)
+        flags: dict[str, Any] = {}
+        reason = hallucination(text, s.get("compressionRatio"))
+        if reason:
+            flags["hallucination"] = reason
+        out.append(
+            {
+                "start": round(a, 3),
+                "end": round(b, 3),
+                "rawText": text,
+                "normalizedText": normalize(text, dictionary, convert and script_language(text) not in ("ja", "ko")),
+                "avgLogprob": s.get("avgLogprob"),
+                "noSpeechProb": s.get("noSpeechProb"),
+                "flags": flags,
+            }
+        )
+    return out

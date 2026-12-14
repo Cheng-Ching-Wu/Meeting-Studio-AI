@@ -95,10 +95,10 @@ pub fn run() {
                 models: models.clone(),
                 resource_dir: app.path().resource_dir().ok(),
             });
-            jobs.register(jobs::JobKind::Transcribe, Arc::new(meetings::pipeline::TranscribeJob(pipeline)));
+            jobs.register(jobs::JobKind::Transcribe, Arc::new(meetings::pipeline::TranscribeJob(pipeline.clone())));
             jobs.start();
 
-            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models, jobs });
+            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models, jobs, pipeline });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -151,6 +151,8 @@ pub fn run() {
             commands::vocabulary_preview,
             commands::dictionary_preview,
             commands::dictionary_apply,
+            commands::segment_retranscribe,
+            commands::segment_retranscribe_apply,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

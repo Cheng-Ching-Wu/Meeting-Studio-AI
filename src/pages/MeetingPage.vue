@@ -10,6 +10,7 @@ import AudioPlayer, { type PlayerSpan } from "@/components/meeting/AudioPlayer.v
 import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
 import VersionsDialog from "@/components/meeting/VersionsDialog.vue";
 import ApplyDictionaryDialog from "@/components/meeting/ApplyDictionaryDialog.vue";
+import RetranscribeDialog from "@/components/meeting/RetranscribeDialog.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +26,7 @@ import { MEETING_STATUS_LABEL } from "@/lib/meetings";
 import {
   editValue,
   History,
+  meetingLanguage,
   neighbourSegment,
   segmentAt,
   speakerColor,
@@ -249,6 +251,13 @@ async function confirmMerge() {
 const versionDialog = ref(false);
 const historyDialog = ref(false);
 const dictionaryDialog = ref(false);
+const retranscribeDialog = ref(false);
+const retranscribeTarget = ref<Segment | null>(null);
+
+function openRetranscribe(s: Segment) {
+  retranscribeTarget.value = s;
+  retranscribeDialog.value = true;
+}
 /** The current version as edited on screen, for comparing. */
 const liveTranscript = computed(() => (transcript.value ? { ...transcript.value, segments: segments.value } : null));
 const versionNote = ref("");
@@ -453,6 +462,7 @@ const runInfo = computed(() => {
         @commit="commit"
         @revert="revert"
         @set-speaker="setSpeaker"
+        @retranscribe="openRetranscribe"
         @user-scroll="userScrolledAt = Date.now()"
       />
       <EmptyState v-else title="這段錄音沒有辨識出任何語音" description="可能整段都是靜音或音量太小。可以播放確認，或檢查錄音的聲道設定後重新匯入。" />
@@ -487,6 +497,15 @@ const runInfo = computed(() => {
     <VersionsDialog v-if="liveTranscript" v-model:open="historyDialog" :meeting-id="id" :current="liveTranscript" @restored="reloadTranscript" />
 
     <ApplyDictionaryDialog v-if="transcript" v-model:open="dictionaryDialog" :meeting-id="id" @applied="reloadTranscript" />
+
+    <RetranscribeDialog
+      v-model:open="retranscribeDialog"
+      :meeting-id="id"
+      :segment="retranscribeTarget"
+      :default-language="meetingLanguage(settings?.language)"
+      @play="(start, end) => player?.playRange(start, end)"
+      @applied="reloadTranscript"
+    />
 
     <Dialog v-model:open="versionDialog">
       <DialogContent class="sm:max-w-md">

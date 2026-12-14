@@ -13,6 +13,7 @@ use crate::ffmpeg::{self, FfmpegStatus};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
+use crate::meetings::retranscribe::{self, RetranscribeApply, RetranscribePreview};
 use crate::meetings::speakers::{self, SegmentSpeaker, SpeakerMerge, SpeakerUpdate};
 use crate::meetings::versions::{self, DictionaryApply, DictionaryPreview, VersionSummary};
 use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentEdit, SpeakerView, TranscriptView};
@@ -583,4 +584,40 @@ pub async fn dictionary_preview(state: State<'_, AppState>, meeting_id: String) 
 pub async fn dictionary_apply(state: State<'_, AppState>, apply: DictionaryApply) -> AppResult<String> {
     let db = state.db.clone();
     blocking("套用字典", move || db.with(|c| versions::dictionary_apply(c, &apply))).await
+}
+
+/// Recognise one segment's stretch again in `language` (F-05). Nothing is
+/// saved: the result is for the user to review.
+#[tauri::command]
+pub async fn segment_retranscribe(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    segment_id: String,
+    language: String,
+) -> AppResult<RetranscribePreview> {
+    let (db, engine, pipeline) = (state.db.clone(), state.engine.clone(), state.pipeline.clone());
+    blocking("單段重新辨識", move || {
+        // A running transcription holds the model lock; waiting behind it
+        // could take as long as the whole meeting.
+        let busy: i64 = db.with(|c| {
+            Ok(c.query_row(
+                "SELECT count(*) FROM processing_jobs WHERE kind = ?1 AND status = 'running'",
+                [JobKind::Transcribe.as_db()],
+                |r| r.get(0),
+            )?)
+        })?;
+        if busy > 0 {
+            return Err(AppError::coded("BUSY", "目前有辨識作業正在執行，請等它完成後再重新辨識"));
+        }
+        wait_for_engine(&engine)?;
+        retranscribe::run(&pipeline, &meeting_id, &segment_id, &language)
+    })
+    .await
+}
+
+/// Returns the new current version; the one before is kept.
+#[tauri::command]
+pub async fn segment_retranscribe_apply(state: State<'_, AppState>, apply: RetranscribeApply) -> AppResult<String> {
+    let db = state.db.clone();
+    blocking("套用重新辨識", move || db.with(|c| retranscribe::apply(c, &apply))).await
 }

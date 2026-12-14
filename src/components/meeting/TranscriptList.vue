@@ -3,7 +3,7 @@
 // 1,000–2,000 segments, so only the rows on screen are rendered.
 import { computed, nextTick, ref } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
-import { PencilLine, Play, Undo2 } from "@lucide/vue";
+import { PencilLine, Play, RefreshCw, Undo2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,
@@ -33,6 +33,7 @@ const emit = defineEmits<{
   commit: [segment: Segment, text: string];
   revert: [segment: Segment];
   setSpeaker: [segment: Segment, speakerId: string | null];
+  retranscribe: [segment: Segment];
   /** The user scrolled the list themselves: stop following playback for a while. */
   userScroll: [];
 }>();
@@ -191,6 +192,15 @@ defineExpose({ reveal, editing: computed(() => editingId.value !== null) });
                 >
                   {{ segmentHint(s)!.label }}
                 </Badge>
+                <Button
+                  v-if="s.flags?.possibleMissed && !s.editedText"
+                  variant="link"
+                  size="sm"
+                  class="h-auto px-1 py-0 text-xs"
+                  @click="emit('retranscribe', s)"
+                >
+                  重新辨識
+                </Button>
                 <Badge v-if="s.isOverlap" variant="outline" class="text-muted-foreground">多人同時說話</Badge>
                 <Tooltip v-if="s.isEdited">
                   <TooltipTrigger as-child>
@@ -209,6 +219,9 @@ defineExpose({ reveal, editing: computed(() => editingId.value !== null) });
               </Button>
               <Button variant="ghost" size="icon" class="size-7" aria-label="編輯這一段" @click="startEdit(s)">
                 <PencilLine class="size-3.5" aria-hidden="true" />
+              </Button>
+              <Button variant="ghost" size="icon" class="size-7" aria-label="重新辨識這一段" @click="emit('retranscribe', s)">
+                <RefreshCw class="size-3.5" aria-hidden="true" />
               </Button>
               <Button
                 v-if="s.isEdited"

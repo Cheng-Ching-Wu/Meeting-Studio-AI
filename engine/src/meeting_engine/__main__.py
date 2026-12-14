@@ -59,6 +59,7 @@ def main() -> int:
             "probe": system.probe,
             "load_test": models.load_test,
             "transcribe": transcribe.transcribe,
+            "transcribe_range": transcribe.transcribe_range,
             "align": align.align,
             "diarize": diarize.diarize,
             "assemble": assemble.assemble,

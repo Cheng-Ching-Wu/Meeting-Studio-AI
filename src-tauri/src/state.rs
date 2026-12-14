@@ -3,6 +3,7 @@ use std::sync::{Arc, RwLock};
 use crate::db::Db;
 use crate::engine::EngineManager;
 use crate::jobs::JobQueue;
+use crate::meetings::pipeline::Pipeline;
 use crate::models::ModelManager;
 use crate::hardware::HardwareReport;
 use crate::paths::AppPaths;
@@ -15,4 +16,6 @@ pub struct AppState {
     pub engine: Arc<EngineManager>,
     pub models: Arc<ModelManager>,
     pub jobs: Arc<JobQueue>,
+    /// Also used outside the job queue, to re-recognise one segment.
+    pub pipeline: Arc<Pipeline>,
 }

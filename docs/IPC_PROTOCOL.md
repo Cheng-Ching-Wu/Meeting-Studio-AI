@@ -45,10 +45,11 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 | `probe` | 推論相容性測試（見下方） | 240 秒 |
 | `load_test` | 載入已下載的模型，對 6 秒合成音訊實際執行一次，回傳載入／執行時間與顯示記憶體用量 | 300 秒 |
 | `transcribe` | 語音偵測 + 語音辨識，寫出 `asr.json`（見下方「轉錄管線」） | 30 分鐘 + 音訊長度 × 3 |
+| `transcribe_range` | 只重新辨識一段時間（單段重新辨識），結果直接回傳、不寫檔 | 10 分鐘 |
 | `align` | 字詞時間對齊，寫出 `aligned.json` | 同上 |
 | `diarize` | 講者分離，寫出 `diarization.json` | 同上 |
 | `assemble` | 講者指派、平滑、幻覺標示、繁中正規化、漏辨識偵測，寫出 `transcript.json`；只用 CPU，不取得模型鎖 | 10 分鐘 |
-| `normalize` | 對任意文字做同樣的繁中正規化與字典處理（之後給字典預覽用） | — |
+| `normalize` | 對任意文字做同樣的繁中正規化與字典處理（字典預覽、套用字典用） | — |
 | `cancel` | 取消指定請求 | — |
 | `shutdown` | 結束引擎 | — |
 
@@ -74,6 +75,7 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 | method | 主要參數 | 說明 |
 |---|---|---|
 | `transcribe` | `audio`、`out`、`checkpoint`、`model`、`computeType`、`language`（`auto`／`zh`／`en`／`ja`／`ko`／`zh-en`）、`prompt` | Silero VAD（主要一道，另一道更敏感的供漏辨識偵測）→ 語音區段合併成不超過 30 秒的片段 → 逐段 faster-whisper。`zh-en` 每段各自偵測語言；`auto` 用前 90 秒語音決定一次。每 15 秒寫一次 checkpoint，同樣的輸入重跑時從最後完成的片段繼續 |
+| `transcribe_range` | `audio`、`model`、`computeType`、`language`、`prompt`、`start`／`end`（秒，最長 600 秒）、`dictionary`、`convert` | 不做 VAD（主流程漏掉的可能正是 VAD），前後各多取 0.3 秒，整段交給 faster-whisper；結果的時間限制在 `start`–`end` 之內，正規化方式同 `assemble`，疑似幻覺只標示不刪除。回傳 `language` 與 `segments`（含文字，只給 App 顯示，不寫入記錄檔） |
 | `align` | `audio`、`asr`、`out`、`models`（`{"zh": 路徑, "en": 路徑}`） | wav2vec2 + CTC 強制對齊（`torchaudio.functional.forced_align`）。依文字的書寫系統選模型；沒有對應模型或對齊失敗的段落保留 Whisper 的字詞時間 |
 | `diarize` | `audio`、`out`、`model`、`numSpeakers` 或 `minSpeakers`／`maxSpeakers` | pyannote Community-1，整場一次處理。只輸出講者時段與重疊時段，不輸出聲紋 |
 | `assemble` | `audio`、`asr`（或 `aligned`）、`diarization`（可省略）、`out`、`dictionary` | 見 ARCHITECTURE.md「轉錄管線」 |

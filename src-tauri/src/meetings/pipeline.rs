@@ -148,8 +148,8 @@ impl Checkpoint {
     }
 }
 
-struct Files {
-    input: PathBuf,
+pub(super) struct Files {
+    pub(super) input: PathBuf,
     asr: PathBuf,
     asr_checkpoint: PathBuf,
     aligned: PathBuf,
@@ -158,7 +158,7 @@ struct Files {
 }
 
 impl Files {
-    fn new(work: &Path) -> Self {
+    pub(super) fn new(work: &Path) -> Self {
         Files {
             input: work.join("asr_input.wav"),
             asr: work.join("asr.json"),
@@ -228,7 +228,7 @@ impl Pipeline {
         let timeout = Duration::from_secs(1800 + duration_ms / 1000 * 3);
 
         self.ensure_engine(ctx)?;
-        let device = self.choose_device(ctx, opts)?;
+        let device = self.choose_device(opts.device.as_deref(), &|| ctx.progress("probe", Some(span("transcribe").0)))?;
         let (asr_id, asr_dir) = self.pick_asr(opts, &device)?;
         let dev = json!({ "device": device.kind, "deviceIndex": device.index });
 
@@ -508,8 +508,10 @@ impl Pipeline {
         }
     }
 
-    fn choose_device(&self, ctx: &JobContext, opts: &TranscribeOptions) -> AppResult<Device> {
-        let strategy = match opts.device.as_deref() {
+    /// `device` overrides the compute strategy setting; `on_probe` runs
+    /// before a compatibility probe that has not been done yet.
+    pub(super) fn choose_device(&self, device: Option<&str>, on_probe: &dyn Fn()) -> AppResult<Device> {
+        let strategy = match device {
             Some("cuda") => "gpu".to_string(),
             Some(_) => "cpu".to_string(),
             None => self
@@ -525,7 +527,7 @@ impl Pipeline {
             Some(p) => p,
             None => {
                 // No probe yet: measure instead of guessing (seconds).
-                ctx.progress("probe", Some(span("transcribe").0));
+                on_probe();
                 self.engine.probe()?
             }
         };
@@ -534,7 +536,7 @@ impl Pipeline {
         Ok(device)
     }
 
-    fn pick_asr(&self, opts: &TranscribeOptions, device: &Device) -> AppResult<(&'static str, PathBuf)> {
+    pub(super) fn pick_asr(&self, opts: &TranscribeOptions, device: &Device) -> AppResult<(&'static str, PathBuf)> {
         if let Some(id) = &opts.asr_model {
             let entry = crate::models::catalog::find(id).ok_or_else(|| AppError::NotFound("此語音辨識模型".into()))?;
             let dir = self

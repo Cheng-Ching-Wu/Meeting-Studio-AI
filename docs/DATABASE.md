@@ -68,7 +68,7 @@ meetings/<id>/
 | 資料表 | 用途 |
 |---|---|
 | `transcript_versions` | 每次辨識、手動編輯、重新處理都是新版本；`parent_version_id` 記錄來源，`settings_json` 記錄當時的模型與參數 |
-| `transcript_segments` | 一個版本的分段。`flags_json` 例：`{"possibleMissed":true}`（空白段落，可能漏辨識）、`{"hallucination":"boilerplate"}`（疑似幻覺，保留文字）、`{"aligned":"zh"}`。三種文字分開存：`raw_text`（模型原始輸出）、`normalized_text`（簡轉繁與字典）、`edited_text`（使用者編輯，存在時優先）。`avg_logprob` / `no_speech_prob` 是模型的原始分數，只作提示，不代表準確率 |
+| `transcript_segments` | 一個版本的分段。`flags_json` 例：`{"possibleMissed":true}`（空白段落，可能漏辨識）、`{"hallucination":"boilerplate"}`（疑似幻覺，保留文字）、`{"aligned":"zh"}`、`{"retranscribed":true}`（單段重新辨識的結果）。三種文字分開存：`raw_text`（模型原始輸出）、`normalized_text`（簡轉繁與字典）、`edited_text`（使用者編輯，存在時優先）。`avg_logprob` / `no_speech_prob` 是模型的原始分數，只作提示，不代表準確率 |
 
 ### 摘要
 

@@ -583,3 +583,60 @@ fn dictionary_changes_go_into_a_new_version() {
     db.with(|c| save_transcript(c, "ja", &sample(), None, &json!({"language": {"requested": "auto", "detected": "ja"}}))).unwrap();
     assert!(!db.with(|c| versions::raw_texts(c, "ja")).unwrap().convert);
 }
+
+#[test]
+fn a_retranscribed_segment_is_replaced_in_a_new_version() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    let v1 = db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({}))).unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    let seg = |start_ms, end_ms, text: &str| retranscribe::NewSegment {
+        start_ms,
+        end_ms,
+        raw_text: text.into(),
+        normalized_text: text.into(),
+        avg_logprob: Some(-0.4),
+        no_speech_prob: None,
+        flags: serde_json::Map::new(),
+    };
+    // The first segment (0.5–2.25 s) becomes two; the next ones move down.
+    let apply = retranscribe::RetranscribeApply {
+        meeting_id: "m1".into(),
+        version_id: v1.clone(),
+        segment_id: t.segments[0].id.clone(),
+        segments: vec![seg(0, 1_200, "大家"), seg(1_200, 9_000, "好")],
+    };
+    let v2 = db.with(|c| retranscribe::apply(c, &apply)).unwrap();
+    let t2 = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!(t2.version_id, v2);
+    let rows: Vec<_> = t2.segments.iter().map(|s| (s.seq, s.start_ms, s.end_ms, s.raw_text.as_str())).collect();
+    // Times are kept inside the segment that was replaced.
+    assert_eq!(rows[..3], [(1, 500, 1_200, "大家"), (2, 1_200, 2_250, "好"), (3, 2_250, 4_000, "开始吧")]);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(t2.segments[0].speaker_id, t.segments[0].speaker_id);
+    assert_eq!(t2.segments[0].flags["retranscribed"], json!(true));
+    let list = db.with(|c| versions::list(c, "m1")).unwrap();
+    assert_eq!((list[0].source.as_str(), list[1].note.as_deref()), ("reprocess", Some("重新辨識前")));
+    // v1 is untouched.
+    let old = db.with(|c| view::transcript_version(c, "m1", v1.clone())).unwrap().unwrap();
+    assert_eq!(old.segments.len(), 3);
+
+    // The preview was for v1.
+    assert_eq!(db.with(|c| retranscribe::apply(c, &apply)).unwrap_err().code(), "STALE_PREVIEW");
+
+    // The placeholder at the end, filled with one segment.
+    let placeholder = t2.segments[3].id.clone();
+    let fill = retranscribe::RetranscribeApply {
+        meeting_id: "m1".into(),
+        version_id: v2,
+        segment_id: placeholder,
+        segments: vec![seg(5_000, 8_000, "補上的話")],
+    };
+    db.with(|c| retranscribe::apply(c, &fill)).unwrap();
+    let t3 = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!((t3.segments.len(), t3.segments[3].seq, t3.segments[3].raw_text.as_str()), (4, 4, "補上的話"));
+    assert_eq!(t3.segments[3].flags.get("possibleMissed"), None);
+
+    let empty = retranscribe::RetranscribeApply { segments: vec![], ..fill };
+    assert_eq!(db.with(|c| retranscribe::apply(c, &empty)).unwrap_err().code(), "INVALID_INPUT");
+}

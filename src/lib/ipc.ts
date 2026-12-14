@@ -7,6 +7,9 @@ import type {
   AudioInspection,
   DictionaryApply,
   DictionaryPreview,
+  MeetingLanguage,
+  RetranscribeApply,
+  RetranscribePreview,
   AppFolder,
   AppInfo,
   EngineInfo,
@@ -129,5 +132,10 @@ export const ipc = {
   dictionaryPreview: (meetingId: string) => call<DictionaryPreview>("dictionary_preview", { meetingId }),
   /** Writes the kept changes into a new version; returns its id. */
   dictionaryApply: (apply: DictionaryApply) => call<string>("dictionary_apply", { apply }),
+  /** Recognise one segment's stretch again; nothing is saved (F-05). */
+  segmentRetranscribe: (meetingId: string, segmentId: string, language: MeetingLanguage) =>
+    call<RetranscribePreview>("segment_retranscribe", { meetingId, segmentId, language }),
+  /** Replaces the segment in a new version; returns its id. */
+  segmentRetranscribeApply: (apply: RetranscribeApply) => call<string>("segment_retranscribe_apply", { apply }),
   transcriptCreateVersion: (meetingId: string, note: string | null) => call<string>("transcript_create_version", { meetingId, note }),
 };

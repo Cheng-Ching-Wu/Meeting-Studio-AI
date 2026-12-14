@@ -1,10 +1,22 @@
 // Transcript workspace logic that does not touch the DOM (F-08).
 
-import type { Segment, Speaker } from "@/types/backend";
+import type { MeetingLanguage, Segment, Speaker } from "@/types/backend";
 
 /** What the reader sees: the user's edit, else the normalised text, else the raw output. */
 export function displayText(s: Segment): string {
   return s.editedText ?? s.normalizedText ?? s.rawText;
+}
+
+const LANGUAGES: readonly string[] = ["auto", "zh", "en", "ja", "ko", "zh-en"];
+
+/**
+ * The language to re-recognise a segment in by default: the meeting's.
+ * Mixed Chinese/English stays mixed; otherwise what auto mode detected.
+ */
+export function meetingLanguage(language: { requested?: string; detected?: string | null } | undefined): MeetingLanguage {
+  const { requested, detected } = language ?? {};
+  const pick = requested === "zh-en" ? requested : (detected ?? requested);
+  return pick && LANGUAGES.includes(pick) ? (pick as MeetingLanguage) : "zh";
 }
 
 /** The text the edit started from, for "back to recognised". */

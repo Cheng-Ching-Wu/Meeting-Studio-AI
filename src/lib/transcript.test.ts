@@ -3,6 +3,7 @@ import {
   displayText,
   editValue,
   History,
+  meetingLanguage,
   neighbourSegment,
   segmentAt,
   segmentHint,
@@ -109,5 +110,13 @@ describe("transcript", () => {
     expect(segmentHint(seg(0, 1, "a", { flags: { hallucination: "repetition" } }))?.label).toBe("疑似誤判");
     expect(segmentHint(seg(0, 1, "a", { avgLogprob: -1.4 }))?.tone).toBe("muted");
     expect(segmentHint(seg(0, 1))).toBeNull();
+  });
+
+  it("re-recognises in the meeting's language by default", () => {
+    expect(meetingLanguage({ requested: "auto", detected: "en" })).toBe("en");
+    expect(meetingLanguage({ requested: "zh-en", detected: null })).toBe("zh-en");
+    expect(meetingLanguage({ requested: "ja" })).toBe("ja");
+    expect(meetingLanguage({ requested: "auto", detected: "fr" })).toBe("zh");
+    expect(meetingLanguage(undefined)).toBe("zh");
   });
 });

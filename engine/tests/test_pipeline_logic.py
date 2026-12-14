@@ -252,3 +252,31 @@ def test_normalize_texts_keeps_japanese_unconverted():
     r = normalize_texts(None, {"texts": ["这是测试", "これは学习です"], "dictionary": {"replace": [{"term": "測試", "replacement": "試驗"}]}})
     assert r["texts"][0] == "這是試驗"
     assert r["texts"][1] == "これは学习です"
+
+
+def test_range_segments_clamp_normalise_and_flag():
+    from meeting_engine.transcribe import range_segments
+
+    raw = [
+        {"start": 9.8, "end": 12.0, "text": " 这是测试 ", "avgLogprob": -0.2, "noSpeechProb": 0.1},
+        {"start": 12.0, "end": 12.5, "text": "  "},
+        {"start": 13.0, "end": 15.6, "text": "字幕由 Amara.org 社区提供", "compressionRatio": 1.2},
+    ]
+    dictionary = Dictionary.from_params({"replace": [{"term": "測試", "replacement": "試驗"}]})
+    out = range_segments(raw, 10.0, 15.0, dictionary, True)
+    assert [(s["start"], s["end"]) for s in out] == [(10.0, 12.0), (13.0, 15.0)]
+    assert out[0]["rawText"] == "这是测试"
+    assert out[0]["normalizedText"] == "這是試驗"
+    assert out[0]["flags"] == {}
+    assert out[1]["flags"] == {"hallucination": "boilerplate"}
+
+
+def test_transcribe_range_rejects_bad_ranges(tmp_path, monkeypatch):
+    from meeting_engine import transcribe as T
+
+    monkeypatch.setattr(T, "meeting_file", lambda p, *_a, **_k: p)
+    monkeypatch.setattr(T, "model_path", lambda p, *_a, **_k: p)
+    base = {"audio": "a.wav", "model": "m", "language": "zh"}
+    for bad in ({"start": 5, "end": 5}, {"start": -1, "end": 2}, {"start": 0, "end": 601}, {"start": True, "end": 3}):
+        with pytest.raises(EngineError):
+            T.transcribe_range(None, {**base, **bad})

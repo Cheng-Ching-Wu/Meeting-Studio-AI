@@ -370,6 +370,8 @@ export interface SegmentFlags {
   /** Why the text looks like a known recognition artefact. */
   hallucination?: string;
   aligned?: string;
+  /** Recognised again on its own (F-05). */
+  retranscribed?: boolean;
   [key: string]: unknown;
 }
 
@@ -462,6 +464,36 @@ export interface DictionaryPreview {
   versionId: string;
   segments: number;
   changes: DictionaryChange[];
+}
+
+/** One segment from recognising a stretch again (F-05). */
+export interface NewSegment {
+  startMs: number;
+  endMs: number;
+  rawText: string;
+  normalizedText: string;
+  avgLogprob: number | null;
+  noSpeechProb: number | null;
+  flags: SegmentFlags;
+}
+
+export interface RetranscribePreview {
+  /** Apply only while this is still the current version. */
+  versionId: string;
+  segmentId: string;
+  startMs: number;
+  endMs: number;
+  /** What Whisper heard when it detected the language itself. */
+  language: string | null;
+  modelId: string;
+  segments: NewSegment[];
+}
+
+export interface RetranscribeApply {
+  meetingId: string;
+  versionId: string;
+  segmentId: string;
+  segments: NewSegment[];
 }
 
 export interface DictionaryApply {

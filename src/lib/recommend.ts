@@ -83,7 +83,10 @@ export function recommend(models: ModelView[], res: Resources): Map<string, Reco
     out.set("summary", {
       id: q4.id,
       device: gpu ? "cuda" : "cpu",
-      reason: gpu ? `可用顯示記憶體 ${gb(free ?? 0)}，8B 無法完整載入（會慢約 4 倍）` : "在 CPU 上執行，約 8.6 字詞/秒",
+      // A one-hour synthetic test: 4B filed 2 of 12 confirmed decisions elsewhere; 8B found all.
+      reason: gpu
+        ? `可用顯示記憶體 ${gb(free ?? 0)}，8B 無法完整載入（會慢約 4 倍）。4B 較可能漏列決議，請核對摘要`
+        : "在 CPU 上執行，約 8.6 字詞/秒。4B 較可能漏列決議，請核對摘要",
     });
   }
   return out;

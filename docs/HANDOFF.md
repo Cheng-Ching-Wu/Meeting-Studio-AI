@@ -34,14 +34,29 @@ Meeting-Studio-AI：本機執行的會議錄音轉逐字稿桌面 App。
 | dff03dd | 段落拆分、合併、新增、刪除、改時間（可復原） |
 | 9c97ea4 | 搜尋取代、講者／時間篩選 |
 
-- **尚未 commit**，使用者測試中：
-  - 播放器選區播放：拖曳選取、播放選區、重複播放。使用者回報選區不明顯，已加深底色並加上外框，還在等使用者確認。
-  - 移除講者：只能移除沒有任何版本使用的講者。
-  - 檔案：`AudioPlayer.vue`、`SpeakerPanel.vue`、`MeetingPage.vue`、`ipc.ts`、`speakers.rs`、`commands.rs`、`lib.rs`、`meetings/tests.rs`、`ARCHITECTURE.md`。
-- Phase 2 計畫中的功能做到這裡就完成了。剩下的是驗收，需要使用者提供：
+| 9004a9d | 播放器選區播放、移除沒有段落的講者 |
+
+- Phase 2 計畫中的功能已完成。驗收還需要使用者提供：
   - 一段 ≥ 2 小時的真實會議錄音
   - 一段真實的中英混合錄音
-- 下一階段是 Phase 3：Ollama 摘要，見 DEVELOPMENT_PLAN F-10、F-12。
+  - `spikes/phase0/samples/` 裡的 `tts_meeting.wav`、`long_2h*` 是 TTS 合成的，只適合用來測流程和壓力，不能用來判斷辨識品質。
+- Phase 3（Ollama 摘要）在分支 `phase-3-summary` 上，已 commit 的部分：
+
+| commit | 內容 |
+|---|---|
+| 028aa61 | Ollama 摘要生成測試（模型管理） |
+| 5904f11 | 結構化會議摘要與音訊引用 |
+| b6f5f57 | 摘要版本、編輯、複製 |
+| d07ec2c | 匯入／辨識後自動排入摘要 |
+| 734d658 | 摘要範本管理與本機預覽 |
+| eb483e0 | 摘要中的講者選取連到逐字稿講者 |
+
+- Phase 3 里程碑測試（1 小時合成逐字稿，`summaries/long_test.rs`）：
+  - 以 qwen3:8b 為驗收基準，12 個決議全部引用到決議段落，耗時約 413 秒（8B 在 6 GB 顯示卡上放不下，有部分跑在 CPU）。
+  - qwen3:4b 約 70 秒，但會把 2 個決議歸到結論或後續討論。改提示措辭沒有幫助，反而更差，所以提示維持原版。
+  - 兩個模型都會把兩個決議合成一項，也會讓同一個決議在結論、重點裡重複出現。這部分還沒處理，可以考慮合併各批結果後再整理一次。
+  - 執行方式：`cargo test --lib e2e_one_hour_synthetic_summary -- --ignored --nocapture`；加上 `MEETING_STUDIO_SUMMARY_MODEL=summary-qwen3-4b` 可改用 4B 對照。
+- 下一階段：Phase 4（錄音、歷史、匯出），見 DEVELOPMENT_PLAN。
 
 ## 使用者的工作習慣（必須遵守）
 
@@ -57,11 +72,11 @@ Meeting-Studio-AI：本機執行的會議錄音轉逐字稿桌面 App。
 
 - 啟動：`pnpm tauri dev`
 - 前端：`pnpm test`（vitest，目前 55 個）、`pnpm typecheck`（vue-tsc）；沒有 lint script。
-- Rust：在 `src-tauri/` 執行 `cargo test --lib`，目前 56 個通過、4 個 ignored。
-  - 有兩個與本次改動無關的既有 warning：`open_in_memory`、`JobContext.kind`。
+- Rust：在 `src-tauri/` 執行 `cargo test --lib`，目前 68 個通過、9 個 ignored。
+  - 有一個既有 warning：`JobContext.kind`。
   - 端到端：`MEETING_STUDIO_E2E_AUDIO=<檔案> cargo test --lib e2e_transcribe -- --ignored --nocapture`
 - 引擎：在 `engine/` 執行 `.venv/Scripts/python -m pytest -q`，目前 30 個。
-- App 資料夾：`%LOCALAPPDATA%\com.meetingstudio.app`，內含 DB、`models/`、`meetings/<id>/work/`。已下載的模型有 asr-large-v3、align-zh、align-en、diarization-community-1。FFmpeg 開發用的複本在 `.tools/ffmpeg`。
+- App 資料夾：`%LOCALAPPDATA%\com.meetingstudio.app`，內含 DB、`models/`、`meetings/<id>/work/`。已下載的模型有 asr-large-v3、align-zh、align-en、diarization-community-1；Ollama 有 qwen3:4b、qwen3:8b。FFmpeg 開發用的複本在 `.tools/ffmpeg`。
 - 測試用會議：AISHELL-4 範例，約 33.5 分鐘，7 位講者。
 
 ## 重要設計（摘要，細節見 ARCHITECTURE.md）

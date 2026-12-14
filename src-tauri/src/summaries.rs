@@ -1,5 +1,8 @@
 //! Generate summaries from an immutable in-memory transcript snapshot.
 
+#[cfg(test)]
+mod long_test;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -308,7 +311,8 @@ impl Combined {
     }
 }
 
-fn generate(rows: &[SourceRow], model: &str, template: &TemplateInput, detail: DetailLevel, ctx: &JobContext) -> AppResult<Combined> {
+/// The instructions and the transcript batches that fit beside them.
+fn plan(rows: &[SourceRow], template: &TemplateInput, detail: DetailLevel) -> AppResult<(String, Vec<Chunk>)> {
     let mut prompt = format!("{SYSTEM}\n{}\n各區塊的生成指令如下。\n", detail.instruction());
     for section in &template.sections {
         use std::fmt::Write as _;
@@ -319,7 +323,11 @@ fn generate(rows: &[SourceRow], model: &str, template: &TemplateInput, detail: D
     if input_bytes < 512 {
         return Err(AppError::InvalidInput("摘要範本的生成指令超過可用篇幅".into()));
     }
-    let chunks = chunk_rows(rows, input_bytes);
+    Ok((prompt, chunk_rows(rows, input_bytes)))
+}
+
+fn generate(rows: &[SourceRow], model: &str, template: &TemplateInput, detail: DetailLevel, ctx: &JobContext) -> AppResult<Combined> {
+    let (prompt, chunks) = plan(rows, template, detail)?;
     if chunks.is_empty() {
         return Err(AppError::coded("SUMMARY_EMPTY_TRANSCRIPT", "逐字稿沒有可供摘要的文字"));
     }

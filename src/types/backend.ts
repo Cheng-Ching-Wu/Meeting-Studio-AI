@@ -231,6 +231,7 @@ export type JobKind = "import" | "transcribe" | "diarize" | "summarize" | "model
 export type JobStatus = "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
 export interface JobView {
+  isPreview?: boolean;
   id: string;
   kind: JobKind;
   status: JobStatus;
@@ -323,6 +324,36 @@ export type SummaryDetailLevel = "brief" | "standard" | "detailed";
 export interface SummaryOptions {
   modelId: string;
   detailLevel: SummaryDetailLevel;
+  templateId?: string;
+}
+
+export interface SummaryTemplateSection {
+  key: string;
+  title: string;
+  instruction: string;
+}
+
+export interface SummaryTemplateInput {
+  name: string;
+  description: string;
+  detailLevel: SummaryDetailLevel;
+  sections: SummaryTemplateSection[];
+}
+
+export interface SummaryTemplate extends SummaryTemplateInput {
+  id: string;
+  isBuiltin: boolean;
+  isDefault: boolean;
+}
+
+export interface SummaryPreviewRequest {
+  input: SummaryTemplateInput;
+  modelId: string;
+  meetingId?: string;
+}
+
+export interface SummaryPreview {
+  sections: SummarySection[];
 }
 
 export interface SummaryRequest extends SummaryOptions {
@@ -341,6 +372,7 @@ export interface SummaryVersion {
   versionNo: number;
   transcriptVersionNo: number | null;
   modelName: string;
+  templateName: string;
   detailLevel: SummaryDetailLevel;
   createdAt: string;
   stale: boolean;

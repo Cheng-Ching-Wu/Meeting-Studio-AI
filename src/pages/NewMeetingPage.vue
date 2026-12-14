@@ -2,7 +2,7 @@
 // Import audio files (F-03): each file becomes its own meeting and is
 // queued for transcription. Files are read by the app (ffprobe), copied
 // into the meeting folder, and never changed.
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -30,7 +30,7 @@ import {
   type SpeakerMode,
 } from "@/lib/meetings";
 import { useModelsStore } from "@/stores/models";
-import type { AudioInspection, MeetingLanguage, SummaryDetailLevel } from "@/types/backend";
+import type { AudioInspection, MeetingLanguage, SummaryDetailLevel, SummaryTemplate } from "@/types/backend";
 
 const router = useRouter();
 const models = useModelsStore();
@@ -106,6 +106,7 @@ let unlisten: UnlistenFn | null = null;
 onMounted(async () => {
   models.start();
   if (!inTauri()) return;
+  void loadTemplates();
   unlisten = await getCurrentWebview().onDragDropEvent((e) => {
     const p = e.payload;
     if (p.type === "enter" || p.type === "over") dragging.value = true;
@@ -130,7 +131,24 @@ const tagsText = ref("");
 const device = ref<"default" | "cuda" | "cpu">("default");
 const automaticSummary = ref(false);
 const summaryModel = ref("");
+const summaryTemplates = ref<SummaryTemplate[]>([]);
+const summaryTemplateId = ref("");
+const templateError = ref<string | null>(null);
 const summaryDetail = ref<SummaryDetailLevel>("standard");
+async function loadTemplates() {
+  templateError.value = null;
+  try {
+    const list = await ipc.templatesList();
+    summaryTemplates.value = list;
+    summaryTemplateId.value = (list.find((template) => template.isDefault) ?? list[0])?.id ?? "";
+  } catch (e) {
+    templateError.value = e instanceof IpcError ? e.message : "無法讀取摘要範本";
+  }
+}
+watch(summaryTemplateId, (id) => {
+  const template = summaryTemplates.value.find((item) => item.id === id);
+  if (template) summaryDetail.value = template.detailLevel;
+});
 const chosenSummary = computed(() =>
   models.summaryModels.some((model) => model.id === summaryModel.value) ? summaryModel.value : models.defaultSummaryId,
 );
@@ -149,6 +167,7 @@ const blocker = computed(() => {
   if (!asrModels.value.length) return "還沒有可用的語音辨識模型";
   if (speakerError.value) return speakerError.value;
   if (automaticSummary.value && !chosenSummary.value) return "自動摘要需要可用的本機 Ollama 模型";
+  if (automaticSummary.value && !summaryTemplateId.value) return templateError.value ?? "正在讀取摘要範本";
   if (!ready.value.length) return files.value.length ? "等待檔案檢查完成" : "請先加入音訊檔";
   return null;
 });
@@ -157,7 +176,9 @@ async function start() {
   if (blocker.value || busy.value) return;
   busy.value = true;
   const tags = parseTags(tagsText.value);
-  const autoSummary = automaticSummary.value ? { modelId: chosenSummary.value, detailLevel: summaryDetail.value } : undefined;
+  const autoSummary = automaticSummary.value ? {
+    modelId: chosenSummary.value, detailLevel: summaryDetail.value, templateId: summaryTemplateId.value || undefined,
+  } : undefined;
   const created: string[] = [];
   for (const f of [...ready.value]) {
     f.state = "importing";
@@ -358,13 +379,22 @@ function describe(i: AudioInspection): string {
             <p id="auto-summary-description" class="mt-1 text-xs text-muted-foreground">使用本機 Ollama，套用到這次匯入的所有音訊。</p>
           </div>
         </div>
-        <div v-if="automaticSummary && models.summaryModels.length" class="grid grid-cols-2 gap-4">
+        <div v-if="automaticSummary && models.summaryModels.length" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div class="flex flex-col gap-1.5">
             <Label for="auto-summary-model" class="text-xs">摘要模型</Label>
             <Select :model-value="chosenSummary" :disabled="busy" @update:model-value="summaryModel = String($event)">
               <SelectTrigger id="auto-summary-model" class="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem v-for="model in models.summaryModels" :key="model.id" :value="model.id">{{ model.name }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div v-if="summaryTemplates.length" class="flex flex-col gap-1.5">
+            <Label for="auto-summary-template" class="text-xs">摘要範本</Label>
+            <Select v-model="summaryTemplateId" :disabled="busy">
+              <SelectTrigger id="auto-summary-template" class="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="item in summaryTemplates" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -381,6 +411,10 @@ function describe(i: AudioInspection): string {
         <div v-else-if="automaticSummary" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>請啟動 Ollama，並在模型管理確認已安裝摘要模型。</span>
           <Button variant="outline" size="sm" :disabled="models.loading" @click="models.refresh()">重新檢查</Button>
+        </div>
+        <div v-if="automaticSummary && templateError" class="flex items-center gap-2">
+          <p class="text-xs text-destructive" role="alert">{{ templateError }}</p>
+          <Button variant="outline" size="sm" @click="loadTemplates">重新讀取範本</Button>
         </div>
       </section>
 

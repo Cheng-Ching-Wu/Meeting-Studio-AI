@@ -13,6 +13,7 @@ mod ollama;
 mod paths;
 mod state;
 mod summaries;
+mod templates;
 mod vocabulary;
 
 use std::sync::{Arc, RwLock};
@@ -89,7 +90,8 @@ pub fn run() {
             )
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
-            jobs.register(jobs::JobKind::Summarize, Arc::new(summaries::SummaryJob(db.clone())));
+            let summary_previews = Arc::new(summaries::PreviewCache::default());
+            jobs.register(jobs::JobKind::Summarize, Arc::new(summaries::SummaryJob(db.clone(), summary_previews.clone())));
             let pipeline = Arc::new(meetings::pipeline::Pipeline {
                 db: db.clone(),
                 paths: paths.clone(),
@@ -100,7 +102,7 @@ pub fn run() {
             jobs.register(jobs::JobKind::Transcribe, Arc::new(meetings::pipeline::TranscribeJob(pipeline.clone())));
             jobs.start();
 
-            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models, jobs, pipeline });
+            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models, jobs, pipeline, summary_previews });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -140,6 +142,14 @@ pub fn run() {
             commands::summary_get,
             commands::summary_versions,
             commands::summary_section_edit,
+            commands::templates_list,
+            commands::template_save,
+            commands::template_delete,
+            commands::template_set_default,
+            commands::template_import,
+            commands::template_export,
+            commands::template_preview,
+            commands::template_preview_get,
             commands::segment_edit,
             commands::meeting_peaks,
             commands::speaker_update,

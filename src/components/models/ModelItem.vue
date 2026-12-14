@@ -30,7 +30,7 @@ const live = computed(() => store.progress[m.value.id] ?? null);
 const recommended = computed(() => props.recommendation?.id === m.value.id);
 const canTestGpu = computed(() => system.verdict.kind === "gpu");
 const generationTest = computed(() => jobs.jobs.find((job) =>
-  job.kind === "summarize" && !job.meetingId && job.modelId === m.value.id,
+  job.kind === "summarize" && !job.meetingId && !job.isPreview && job.modelId === m.value.id,
 ));
 const generationTestActive = computed(() => Boolean(generationTest.value && isActive(generationTest.value)));
 watch(generationTestActive, (active) => {

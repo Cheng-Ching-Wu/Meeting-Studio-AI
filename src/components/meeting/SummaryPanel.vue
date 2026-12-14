@@ -12,7 +12,7 @@ import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { SUMMARY_DETAIL_LABEL } from "@/lib/meetings";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
-import type { SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryVersion, SummaryView } from "@/types/backend";
+import type { SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryTemplate, SummaryVersion, SummaryView } from "@/types/backend";
 
 const props = defineProps<{ meetingId: string; versionId: string; title: string; date: string; hasAudio: boolean }>();
 const emit = defineEmits<{ seek: [citation: SummaryCitation]; clearCitation: [] }>();
@@ -22,6 +22,8 @@ const summary = ref<SummaryView | null>(null);
 const versions = ref<SummaryVersion[]>([]);
 const selectedVersion = ref("");
 const modelId = ref("");
+const templates = ref<SummaryTemplate[]>([]);
+const templateId = ref("");
 const detailLevel = ref<SummaryDetailLevel>("standard");
 const loading = ref(true);
 const starting = ref(false);
@@ -29,6 +31,7 @@ const error = ref<string | null>(null);
 const editing = ref<(SummarySectionEdit & { title: string }) | null>(null);
 const saving = ref(false);
 const editError = ref<string | null>(null);
+const templateError = ref<string | null>(null);
 
 const installed = computed(() => models.summaryModels);
 watch(installed, (list) => {
@@ -65,6 +68,16 @@ async function load() {
 onMounted(() => {
   void models.refresh();
   void load();
+  void ipc.templatesList().then((list) => {
+    templates.value = list;
+    templateId.value = (list.find((item) => item.isDefault) ?? list[0])?.id ?? "";
+  }).catch((e) => {
+    templateError.value = e instanceof IpcError ? e.message : "無法讀取摘要範本";
+  });
+});
+watch(templateId, (id) => {
+  const template = templates.value.find((item) => item.id === id);
+  if (template) detailLevel.value = template.detailLevel;
 });
 watch(() => [job.value?.id, job.value?.status], () => {
   if (job.value?.status === "succeeded") void load();
@@ -78,12 +91,13 @@ watch(selectedVersion, () => {
 });
 
 async function generate() {
-  if (!modelId.value || active.value || starting.value) return;
+  if (!modelId.value || !templateId.value || active.value || starting.value) return;
   starting.value = true;
   error.value = null;
   try {
     await ipc.summaryGenerate({
-      meetingId: props.meetingId, versionId: props.versionId, modelId: modelId.value, detailLevel: detailLevel.value,
+      meetingId: props.meetingId, versionId: props.versionId, modelId: modelId.value,
+      detailLevel: detailLevel.value, templateId: templateId.value || undefined,
     });
     selectedVersion.value = "";
     await jobs.refresh();
@@ -153,13 +167,19 @@ async function saveEdit() {
             <option v-for="model in installed" :key="model.id" :value="model.id">{{ model.name }}</option>
           </select>
         </label>
+        <label v-if="templates.length" class="flex flex-col gap-1 text-xs text-muted-foreground">
+          摘要範本
+          <select v-model="templateId" :disabled="active || starting" class="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground">
+            <option v-for="template in templates" :key="template.id" :value="template.id">{{ template.name }}</option>
+          </select>
+        </label>
         <label v-if="installed.length" class="flex flex-col gap-1 text-xs text-muted-foreground">
           詳細程度
           <select v-model="detailLevel" :disabled="active || starting" class="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground">
             <option v-for="(label, level) in SUMMARY_DETAIL_LABEL" :key="level" :value="level">{{ label }}</option>
           </select>
         </label>
-        <Button v-if="installed.length" size="sm" :disabled="active || starting || models.loading" @click="generate">
+        <Button v-if="installed.length" size="sm" :disabled="active || starting || models.loading || !templateId" @click="generate">
           {{ summary ? "重新產生摘要" : "產生摘要" }}
         </Button>
         <Button v-if="job && active" size="sm" variant="outline" @click="jobs.cancel(job)">取消</Button>
@@ -168,6 +188,7 @@ async function saveEdit() {
           <Button variant="outline" size="sm" @click="models.refresh()">重新檢查</Button>
         </template>
       </div>
+      <p v-if="templateError" class="text-sm text-destructive" role="alert">{{ templateError }}</p>
 
       <div v-if="job && (active || job.status !== 'succeeded')" class="flex flex-col gap-2 text-sm" :role="job.status === 'failed' ? 'alert' : 'status'">
         <p :class="job.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'">
@@ -194,7 +215,7 @@ async function saveEdit() {
         <header class="flex flex-col gap-1 border-b border-border pb-3">
           <p class="text-sm font-medium">{{ title }} · {{ date }}</p>
           <p class="text-xs text-muted-foreground">
-            摘要第 {{ summary.versionNo }} 版 · {{ summary.modelName }} · {{ SUMMARY_DETAIL_LABEL[summary.detailLevel] }}
+            摘要第 {{ summary.versionNo }} 版 · {{ summary.templateName }} · {{ summary.modelName }} · {{ SUMMARY_DETAIL_LABEL[summary.detailLevel] }}
             <span v-if="summary.transcriptVersionNo !== null"> · 來源逐字稿第 {{ summary.transcriptVersionNo }} 版</span>
             · {{ new Date(summary.createdAt).toLocaleString("zh-TW") }} · 分 {{ summary.stats.chunks }} 批處理
           </p>

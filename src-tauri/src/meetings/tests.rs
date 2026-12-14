@@ -54,7 +54,7 @@ fn auto_summary_and_transcription_checkpoint_commit_together() {
     add_meeting(&db, "with-summary");
     let db = Arc::new(db);
     let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
-    let options = SummaryOptions { model_id: "summary-qwen3-4b".into(), detail_level: DetailLevel::Brief };
+    let options = SummaryOptions { model_id: "summary-qwen3-4b".into(), detail_level: DetailLevel::Brief, ..Default::default() };
     let settings = json!({ "language": { "requested": "zh" } });
     let job = queue.enqueue(JobKind::Transcribe, Some("with-summary"), None, &settings).unwrap();
 
@@ -95,7 +95,7 @@ fn no_auto_summary_for_opt_out_or_empty_transcript() {
     add_meeting(&db, "silence");
     let db = Arc::new(db);
     let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
-    let options = SummaryOptions { model_id: "summary-qwen3-4b".into(), detail_level: DetailLevel::Standard };
+    let options = SummaryOptions { model_id: "summary-qwen3-4b".into(), detail_level: DetailLevel::Standard, ..Default::default() };
     let settings = json!({ "language": "zh" });
     let silence = transcript(json!({ "segments": [], "speakers": [] }));
     for (id, file, options) in [("manual", sample(), None), ("silence", silence, Some(&options))] {
@@ -355,7 +355,7 @@ fn run_import_e2e(auto_summary: bool) {
     let pipeline = Arc::new(Pipeline { db: db.clone(), paths: paths.clone(), engine: engine.clone(), models, resource_dir: None });
     queue.register(JobKind::Transcribe, Arc::new(TranscribeJob(pipeline)));
     if auto_summary {
-        queue.register(JobKind::Summarize, Arc::new(crate::summaries::SummaryJob(db.clone())));
+        queue.register(JobKind::Summarize, Arc::new(crate::summaries::SummaryJob(db.clone(), Arc::default())));
     }
     queue.start();
 
@@ -366,6 +366,7 @@ fn run_import_e2e(auto_summary: bool) {
         device: env("MEETING_STUDIO_E2E_DEVICE"),
         auto_summary: auto_summary.then(|| SummaryOptions {
             model_id: "summary-qwen3-4b".into(), detail_level: DetailLevel::Brief,
+            ..Default::default()
         }),
         ..Default::default()
     };

@@ -16,6 +16,7 @@ pub struct AppState {
     pub engine: Arc<EngineManager>,
     pub models: Arc<ModelManager>,
     pub jobs: Arc<JobQueue>,
+    pub summary_previews: Arc<crate::summaries::PreviewCache>,
     /// Also used outside the job queue, to re-recognise one segment.
     pub pipeline: Arc<Pipeline>,
 }

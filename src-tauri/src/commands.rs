@@ -22,7 +22,8 @@ use crate::meetings::{self, AudioInspection, ImportRequest, SpeakerHint};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::state::AppState;
-use crate::summaries::{self, SectionEdit, SummaryRequest, SummaryVersion, SummaryView};
+use crate::summaries::{self, PreviewRequest, PreviewView, SectionEdit, SummaryRequest, SummaryVersion, SummaryView};
+use crate::templates::{self, Template, TemplateInput};
 use crate::vocabulary::{self, Dictionary, EntryInput, ImportReport};
 
 #[derive(Serialize)]
@@ -359,10 +360,13 @@ pub struct ImportResult {
 
 /// Create a meeting from an audio file and queue its transcription.
 #[tauri::command]
-pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, request: ImportRequest) -> AppResult<ImportResult> {
+pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, mut request: ImportRequest) -> AppResult<ImportResult> {
     let resources = app.path().resource_dir().ok();
     let (db, paths, jobs) = (state.db.clone(), state.paths.clone(), state.jobs.clone());
     blocking("匯入", move || {
+        if let Some(options) = request.options.auto_summary.as_mut() {
+            db.with(|c| options.freeze_template(c))?;
+        }
         let ffmpeg = ffmpeg::require(resources.as_deref())?;
         let meeting_id = meetings::import(&paths, &ffmpeg, &db, &request)?;
         let params = serde_json::to_value(&request.options).map_err(|e| AppError::Internal(e.to_string()))?;
@@ -397,10 +401,12 @@ pub async fn transcript_get(state: State<'_, AppState>, meeting_id: String) -> A
 }
 
 #[tauri::command]
-pub async fn summary_generate(state: State<'_, AppState>, request: SummaryRequest) -> AppResult<JobView> {
+pub async fn summary_generate(state: State<'_, AppState>, mut request: SummaryRequest) -> AppResult<JobView> {
     let jobs = state.jobs.clone();
+    let db = state.db.clone();
     blocking("產生摘要", move || {
         ollama::summary_model(&request.options.model_id)?;
+        db.with(|c| request.options.freeze_template(c))?;
         jobs.enqueue(JobKind::Summarize, Some(&request.meeting_id), Some(&request.options.model_id), &serde_json::json!(request))
     }).await
 }
@@ -421,6 +427,63 @@ pub async fn summary_versions(state: State<'_, AppState>, meeting_id: String) ->
 pub async fn summary_section_edit(state: State<'_, AppState>, edit: SectionEdit) -> AppResult<()> {
     let db = state.db.clone();
     blocking("摘要區塊儲存", move || db.with(|c| summaries::edit_section(c, &edit))).await
+}
+
+#[tauri::command]
+pub async fn templates_list(state: State<'_, AppState>) -> AppResult<Vec<Template>> {
+    let db = state.db.clone();
+    blocking("摘要範本讀取", move || db.with(|c| templates::list(c))).await
+}
+
+#[tauri::command]
+pub async fn template_save(state: State<'_, AppState>, id: Option<String>, input: TemplateInput) -> AppResult<Template> {
+    let db = state.db.clone();
+    blocking("摘要範本儲存", move || db.with(|c| templates::save(c, id.as_deref(), input))).await
+}
+
+#[tauri::command]
+pub async fn template_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("摘要範本刪除", move || db.with(|c| templates::delete(c, &id))).await
+}
+
+#[tauri::command]
+pub async fn template_set_default(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("摘要範本預設", move || db.with(|c| templates::set_default(c, &id))).await
+}
+
+#[tauri::command]
+pub async fn template_import(state: State<'_, AppState>, path: String) -> AppResult<Template> {
+    let db = state.db.clone();
+    blocking("摘要範本匯入", move || {
+        let input = templates::read_file(std::path::Path::new(&path))?;
+        db.with(|c| templates::save(c, None, input))
+    }).await
+}
+
+#[tauri::command]
+pub async fn template_export(state: State<'_, AppState>, id: String, path: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("摘要範本匯出", move || {
+        let template = db.with(|c| templates::get(c, Some(&id)))?;
+        templates::write_file(std::path::Path::new(&path), template.definition)
+    }).await
+}
+
+#[tauri::command]
+pub async fn template_preview(state: State<'_, AppState>, mut request: PreviewRequest) -> AppResult<JobView> {
+    let jobs = state.jobs.clone();
+    blocking("摘要範本預覽", move || {
+        ollama::summary_model(&request.model_id)?;
+        request.input = templates::validate(request.input)?;
+        jobs.enqueue(JobKind::Summarize, None, Some(&request.model_id), &serde_json::json!({"preview": request}))
+    }).await
+}
+
+#[tauri::command]
+pub fn template_preview_get(state: State<'_, AppState>, id: String) -> AppResult<PreviewView> {
+    state.summary_previews.get(&id)
 }
 
 #[tauri::command]

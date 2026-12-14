@@ -1,0 +1,651 @@
+//! The transcription job (GPU lane): original audio → transcript version.
+//!
+//! | stage        | where   | output (in `meetings/<id>/work/`)              |
+//! |--------------|---------|-----------------------------------------------|
+//! | `prepare`    | FFmpeg  | `asr_input.wav` (16 kHz mono, loudnorm)        |
+//! | `transcribe` | engine  | `asr.json` (+ `asr.checkpoint.json` while running) |
+//! | `align`      | engine  | `aligned.json` (skipped without a model)       |
+//! | `diarize`    | engine  | `diarization.json` (skipped without a model)   |
+//! | `assemble`   | engine  | `transcript.json`                              |
+//! | `save`       | SQLite  | new transcript version, speakers, segments     |
+//!
+//! Finished stages are recorded in the job checkpoint, so a retry continues
+//! with the first unfinished one; `transcribe` also resumes inside itself,
+//! chunk by chunk. Problems that leave a usable transcript (no alignment
+//! model, no diarization model, a suspicious file length) become warnings
+//! stored with the version instead of failing the job.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::store::{self, TranscriptFile};
+use super::{SpeakerHint, TranscribeOptions};
+use crate::db::{Db, settings};
+use crate::engine::{EngineManager, EngineState, ProbeReport};
+use crate::error::{AppError, AppResult};
+use crate::ffmpeg;
+use crate::jobs::{JobContext, JobHandler};
+use crate::models::ModelManager;
+use crate::paths::AppPaths;
+
+/// Share of the whole job each stage takes, from Phase 0 timings on a GPU
+/// (AISHELL-4, 33.5 min: ASR 196 s, diarization ~90 s, alignment ~80 s).
+const STAGES: &[(&str, f64)] = &[
+    ("prepare", 0.04),
+    ("transcribe", 0.56),
+    ("align", 0.12),
+    ("diarize", 0.22),
+    ("assemble", 0.03),
+    ("save", 0.03),
+];
+/// Bumped when the stage outputs change shape.
+const PIPELINE_VERSION: u32 = 1;
+const DURATION_MISMATCH: f64 = 0.02;
+const MAX_PROMPT_CHARS: usize = 400;
+
+fn span(stage: &str) -> (f64, f64) {
+    let mut offset = 0.0;
+    for (name, weight) in STAGES {
+        if *name == stage {
+            return (offset, *weight);
+        }
+        offset += weight;
+    }
+    (offset, 0.0)
+}
+
+/// Where an engine sub-step sits inside its stage: (start, width), 0..1.
+fn sub_span(stage: &str, step: &str) -> Option<(f64, f64)> {
+    Some(match (stage, step) {
+        ("transcribe", "vad") => (0.0, 0.12),
+        ("transcribe", "transcribe") => (0.12, 0.88),
+        ("align", "align") => (0.05, 0.95),
+        ("diarize", "segmentation") => (0.0, 0.35),
+        ("diarize", "embeddings") => (0.35, 0.6),
+        ("diarize", "speaker_counting" | "discrete_diarization") => (0.95, 0.05),
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub kind: String,
+    pub index: u32,
+    pub compute_type: String,
+}
+
+impl Device {
+    fn cpu() -> Self {
+        Device { kind: "cpu".into(), index: 0, compute_type: "int8".into() }
+    }
+
+    fn cuda(index: u32) -> Self {
+        // Phase 0: int8_float16 keeps Large-v3 inside a 6 GB card.
+        Device { kind: "cuda".into(), index, compute_type: "int8_float16".into() }
+    }
+}
+
+/// Pick the device from the compatibility probe. Same rule as the UI
+/// (src/lib/engine.ts): a GPU counts only if its verified matmul passed and
+/// CTranslate2 can see it; the one with the most free memory wins.
+pub fn pick_device(strategy: &str, probe: Option<&ProbeReport>) -> AppResult<Device> {
+    if strategy == "cpu" {
+        return Ok(Device::cpu());
+    }
+    let best = probe.and_then(|p| {
+        let ct2 = p.ctranslate2.cuda_device_count.unwrap_or(0);
+        p.cuda_devices
+            .iter()
+            .filter(|d| d.matmul.ok && d.index < ct2)
+            .max_by_key(|d| d.free_memory.unwrap_or(d.total_memory))
+            .map(|d| d.index)
+    });
+    match (strategy, best) {
+        (_, Some(i)) => Ok(Device::cuda(i)),
+        ("gpu", None) => Err(AppError::coded(
+            "COMPUTE_UNAVAILABLE",
+            "設定為使用 GPU，但相容性測試沒有找到可用的顯示卡。請到「模型管理」重新測試，或在設定改用自動或 CPU",
+        )),
+        _ if probe.is_none_or(|p| p.cpu.matmul.ok) => Ok(Device::cpu()),
+        _ => Err(AppError::coded("COMPUTE_UNAVAILABLE", "相容性測試顯示這台電腦無法執行 AI 運算，請查看記錄檔")),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Warning {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Checkpoint {
+    #[serde(default)]
+    done: Vec<String>,
+    #[serde(default)]
+    warnings: Vec<Warning>,
+    /// What each engine stage reported (counts, timings, memory).
+    #[serde(default)]
+    stages: Map<String, Value>,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+}
+
+impl Checkpoint {
+    fn is_done(&self, stage: &str) -> bool {
+        self.done.iter().any(|s| s == stage)
+    }
+
+    fn warn(&mut self, code: &str, message: impl Into<String>) {
+        if !self.warnings.iter().any(|w| w.code == code) {
+            self.warnings.push(Warning { code: code.into(), message: message.into() });
+        }
+    }
+}
+
+struct Files {
+    input: PathBuf,
+    asr: PathBuf,
+    asr_checkpoint: PathBuf,
+    aligned: PathBuf,
+    diarization: PathBuf,
+    transcript: PathBuf,
+}
+
+impl Files {
+    fn new(work: &Path) -> Self {
+        Files {
+            input: work.join("asr_input.wav"),
+            asr: work.join("asr.json"),
+            asr_checkpoint: work.join("asr.checkpoint.json"),
+            aligned: work.join("aligned.json"),
+            diarization: work.join("diarization.json"),
+            transcript: work.join("transcript.json"),
+        }
+    }
+}
+
+pub struct Pipeline {
+    pub db: Arc<Db>,
+    pub paths: AppPaths,
+    pub engine: Arc<EngineManager>,
+    pub models: Arc<ModelManager>,
+    pub resource_dir: Option<PathBuf>,
+}
+
+/// Runs transcription jobs on the job queue.
+pub struct TranscribeJob(pub Arc<Pipeline>);
+
+impl JobHandler for TranscribeJob {
+    fn run(&self, ctx: &JobContext) -> AppResult<()> {
+        let meeting_id = ctx.meeting_id.as_deref().ok_or_else(|| AppError::InvalidInput("作業缺少會議".into()))?;
+        let opts: TranscribeOptions = serde_json::from_value(ctx.params.clone())
+            .map_err(|_| AppError::InvalidInput("辨識設定格式不正確".into()))?;
+        opts.validate(None)?;
+        let mut cp: Checkpoint =
+            ctx.checkpoint.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        self.0.db.with(|c| store::set_status(c, meeting_id, "processing"))?;
+        self.0.run(ctx, meeting_id, &opts, &mut cp)
+    }
+
+    fn finished(&self, ctx: &JobContext, result: &AppResult<()>) {
+        let (Some(meeting_id), Err(e)) = (ctx.meeting_id.as_deref(), result) else { return };
+        let failed = e.code() != "CANCELLED";
+        let _ = self.0.db.with(|c| store::settle_status(c, meeting_id, failed));
+    }
+
+    fn dropped(&self, _model_id: Option<&str>, meeting_id: Option<&str>) {
+        if let Some(meeting_id) = meeting_id {
+            let _ = self.0.db.with(|c| store::settle_status(c, meeting_id, false));
+        }
+    }
+}
+
+impl Pipeline {
+    fn run(&self, ctx: &JobContext, meeting_id: &str, opts: &TranscribeOptions, cp: &mut Checkpoint) -> AppResult<()> {
+        let work = super::work_dir(&self.paths, meeting_id);
+        std::fs::create_dir_all(&work)?;
+        let f = Files::new(&work);
+        let save = |cp: &Checkpoint| ctx.save_checkpoint(&serde_json::to_value(cp).unwrap_or(Value::Null));
+
+        // Everything downstream is derived from the input file.
+        if !f.input.is_file() {
+            cp.done.clear();
+        }
+        if !cp.is_done("prepare") {
+            self.prepare(ctx, meeting_id, opts, &f, cp)?;
+            cp.done.push("prepare".into());
+            save(cp)?;
+        }
+        let duration_ms = cp.duration_ms.unwrap_or(0);
+        // Generous: hangs, not slow machines, are what this guards against
+        // (CPU-only ASR runs at ~0.3 x real time, PHASE0 4.14).
+        let timeout = Duration::from_secs(1800 + duration_ms / 1000 * 3);
+
+        self.ensure_engine(ctx)?;
+        let device = self.choose_device(ctx, opts)?;
+        let (asr_id, asr_dir) = self.pick_asr(opts, &device)?;
+        let dev = json!({ "device": device.kind, "deviceIndex": device.index });
+
+        if !(cp.is_done("transcribe") && f.asr.is_file()) {
+            let (prompt, _) = self.dictionary()?;
+            let result = self.engine_stage(
+                ctx,
+                "transcribe",
+                json!({
+                    "audio": f.input, "out": f.asr, "checkpoint": f.asr_checkpoint,
+                    "model": asr_dir, "computeType": device.compute_type,
+                    "language": opts.language, "prompt": prompt,
+                    "device": dev["device"], "deviceIndex": dev["deviceIndex"],
+                }),
+                timeout,
+            )?;
+            if result.get("segments").and_then(Value::as_u64) == Some(0) {
+                cp.warn("NO_SPEECH", "沒有偵測到可辨識的語音");
+            }
+            cp.stages.insert("transcribe".into(), result);
+            cp.done.retain(|s| !matches!(s.as_str(), "align" | "assemble" | "save"));
+            cp.done.push("transcribe".into());
+            save(cp)?;
+        }
+        let detected = cp.stages.get("transcribe").and_then(|t| t.get("language")).and_then(Value::as_str).map(str::to_string);
+
+        if !cp.is_done("align") {
+            self.align(ctx, opts, detected.as_deref(), &f, &dev, timeout, cp)?;
+            cp.done.retain(|s| !matches!(s.as_str(), "assemble" | "save"));
+            cp.done.push("align".into());
+            save(cp)?;
+        }
+
+        if !cp.is_done("diarize") {
+            self.diarize(ctx, opts, &f, &dev, timeout, cp)?;
+            cp.done.retain(|s| !matches!(s.as_str(), "assemble" | "save"));
+            cp.done.push("diarize".into());
+            save(cp)?;
+        }
+
+        if !(cp.is_done("assemble") && f.transcript.is_file()) {
+            let (_, dictionary) = self.dictionary()?;
+            let asr_in = if f.aligned.is_file() && cp.stages.get("align").is_some_and(|a| a.get("skipped").is_none()) {
+                &f.aligned
+            } else {
+                &f.asr
+            };
+            let diar = (f.diarization.is_file() && cp.stages.get("diarize").is_some_and(|d| d.get("skipped").is_none()))
+                .then_some(&f.diarization);
+            let result = self.engine_stage(
+                ctx,
+                "assemble",
+                json!({ "audio": f.input, "asr": asr_in, "diarization": diar, "out": f.transcript, "dictionary": dictionary }),
+                Duration::from_secs(600),
+            )?;
+            if result.get("missedRegions").and_then(Value::as_u64).unwrap_or(0) > 0 {
+                cp.warn("POSSIBLE_MISSED", "部分有聲音的區段沒有辨識出文字，已在逐字稿中標示為「可能漏辨識」");
+            }
+            cp.stages.insert("assemble".into(), result);
+            cp.done.retain(|s| s != "save");
+            cp.done.push("assemble".into());
+            save(cp)?;
+        }
+
+        ctx.check_cancelled()?;
+        let (offset, _) = span("save");
+        ctx.progress("save", Some(offset));
+        let transcript: TranscriptFile = serde_json::from_slice(&std::fs::read(&f.transcript)?).map_err(|e| {
+            tracing::error!("transcript.json has an unexpected shape: {e}");
+            AppError::Internal("逐字稿資料格式不正確，請重新執行辨識".into())
+        })?;
+        let settings = json!({
+            "pipeline": PIPELINE_VERSION,
+            "language": { "requested": opts.language, "detected": detected },
+            "asrModel": asr_id,
+            "device": device,
+            "speakers": opts.speakers,
+            "channel": opts.channel,
+            "durationMs": cp.duration_ms,
+            "warnings": cp.warnings,
+            "stages": cp.stages,
+        });
+        let version = self.db.with(|c| store::save_transcript(c, meeting_id, &transcript, Some(asr_id), &settings))?;
+        tracing::info!(
+            meeting = %meeting_id, version = %version, segments = transcript.segments.len(),
+            speakers = transcript.speakers.len(), warnings = cp.warnings.len(), "transcript saved"
+        );
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+        ctx: &JobContext,
+        meeting_id: &str,
+        opts: &TranscribeOptions,
+        f: &Files,
+        cp: &mut Checkpoint,
+    ) -> AppResult<()> {
+        let (offset, weight) = span("prepare");
+        ctx.progress("prepare", Some(offset));
+        let dir = ffmpeg::require(self.resource_dir.as_deref())?;
+        let (src, header_ms) = self.db.with(|c| super::original_audio(&self.paths, c, meeting_id))?;
+        if !src.is_file() {
+            return Err(AppError::coded("AUDIO_MISSING", "找不到這場會議的原始音訊檔，可能已被移動或刪除"));
+        }
+        let started = Instant::now();
+        ffmpeg::decode_for_asr(&dir, &src, &f.input, opts.channel, header_ms, ctx.cancel_flag(), &mut |p| {
+            ctx.progress("prepare", Some(offset + weight * p))
+        })?;
+        let decoded = ffmpeg::wav_duration_ms(&f.input, ffmpeg::ASR_SAMPLE_RATE)?;
+        if decoded == 0 {
+            return Err(AppError::coded("AUDIO_EMPTY", "這個檔案解碼後沒有任何音訊"));
+        }
+        // The container's claim can be far off for truncated files (PHASE0 4.9).
+        if let Some(h) = header_ms.filter(|h| *h > 0) {
+            if (decoded as f64 - h as f64).abs() / h as f64 > DURATION_MISMATCH {
+                cp.warn(
+                    "DURATION_MISMATCH",
+                    format!(
+                        "檔案標示的長度（{}）與實際解碼的長度（{}）不同，檔案可能不完整",
+                        clock(h),
+                        clock(decoded)
+                    ),
+                );
+            }
+        }
+        cp.duration_ms = Some(decoded);
+        cp.stages.insert("prepare".into(), json!({ "ms": started.elapsed().as_millis() as u64, "decodedMs": decoded }));
+        let input_size = std::fs::metadata(&f.input)?.len();
+        let stored = format!("meetings/{meeting_id}/work/asr_input.wav");
+        self.db.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "UPDATE meetings SET duration_ms = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+                rusqlite::params![meeting_id, decoded as i64],
+            )?;
+            tx.execute(
+                "UPDATE audio_files SET duration_ms = ?2 WHERE meeting_id = ?1 AND kind = 'original'",
+                rusqlite::params![meeting_id, decoded as i64],
+            )?;
+            tx.execute("DELETE FROM audio_files WHERE meeting_id = ?1 AND kind = 'asr_input'", [meeting_id])?;
+            tx.execute(
+                "INSERT INTO audio_files (id, meeting_id, kind, path, container, codec, sample_rate, channels, duration_ms, size_bytes)
+                 VALUES (?1, ?2, 'asr_input', ?3, 'wav', 'pcm_s16le', ?4, 1, ?5, ?6)",
+                rusqlite::params![
+                    crate::db::new_id(),
+                    meeting_id,
+                    stored,
+                    ffmpeg::ASR_SAMPLE_RATE,
+                    decoded as i64,
+                    input_size as i64
+                ],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn align(
+        &self,
+        ctx: &JobContext,
+        opts: &TranscribeOptions,
+        detected: Option<&str>,
+        f: &Files,
+        dev: &Value,
+        timeout: Duration,
+        cp: &mut Checkpoint,
+    ) -> AppResult<()> {
+        let language = if opts.language == "auto" { detected } else { Some(opts.language.as_str()) };
+        if matches!(language, Some(l) if !matches!(l, "zh" | "en" | "zh-en")) {
+            cp.warn("ALIGNMENT_UNAVAILABLE", "這個語言沒有對齊模型，字詞時間點以語音辨識模型為準");
+            cp.stages.insert("align".into(), json!({ "skipped": "language" }));
+            return Ok(());
+        }
+        let mut models = Map::new();
+        for (lang, id) in [("zh", "align-zh"), ("en", "align-en")] {
+            if let Ok(dir) = self.models.ready_dir(id) {
+                models.insert(lang.into(), json!(dir));
+            }
+        }
+        if models.is_empty() {
+            cp.warn("ALIGNMENT_SKIPPED", "尚未下載對齊模型，字詞時間點以語音辨識模型為準（較不精確）");
+            cp.stages.insert("align".into(), json!({ "skipped": "no_model" }));
+            return Ok(());
+        }
+        let params = json!({ "audio": f.input, "asr": f.asr, "out": f.aligned, "models": models,
+                             "device": dev["device"], "deviceIndex": dev["deviceIndex"] });
+        match self.engine_stage(ctx, "align", params, timeout) {
+            Ok(result) => {
+                cp.stages.insert("align".into(), result);
+                Ok(())
+            }
+            Err(e) if matches!(e.code(), "CANCELLED" | "ENGINE_EXITED" | "ENGINE_NOT_RUNNING") => Err(e),
+            // Alignment only sharpens timestamps; the transcript is fine without it.
+            Err(e) => {
+                tracing::warn!(code = e.code(), "alignment failed; keeping recognition timestamps");
+                cp.warn("ALIGNMENT_FAILED", format!("字詞時間對齊失敗，改用語音辨識模型的時間點（{e}）"));
+                let _ = std::fs::remove_file(&f.aligned);
+                cp.stages.insert("align".into(), json!({ "skipped": "failed", "code": e.code() }));
+                Ok(())
+            }
+        }
+    }
+
+    fn diarize(
+        &self,
+        ctx: &JobContext,
+        opts: &TranscribeOptions,
+        f: &Files,
+        dev: &Value,
+        timeout: Duration,
+        cp: &mut Checkpoint,
+    ) -> AppResult<()> {
+        let Ok(model) = self.models.ready_dir("diarization-community-1") else {
+            cp.warn("DIARIZATION_SKIPPED", "尚未下載講者分離模型，逐字稿以單一講者呈現");
+            cp.stages.insert("diarize".into(), json!({ "skipped": "no_model" }));
+            return Ok(());
+        };
+        let mut params = json!({ "audio": f.input, "out": f.diarization, "model": model,
+                                 "device": dev["device"], "deviceIndex": dev["deviceIndex"] });
+        match opts.speakers {
+            SpeakerHint::Auto => {}
+            SpeakerHint::Exact { count } => params["numSpeakers"] = json!(count),
+            SpeakerHint::Range { min, max } => {
+                params["minSpeakers"] = json!(min);
+                params["maxSpeakers"] = json!(max);
+            }
+        }
+        let result = self.engine_stage(ctx, "diarize", params, timeout)?;
+        cp.stages.insert("diarize".into(), result);
+        Ok(())
+    }
+
+    /// One engine request for `stage`, with its progress mapped onto the
+    /// whole job's bar (never moving backwards).
+    fn engine_stage(&self, ctx: &JobContext, stage: &str, params: Value, timeout: Duration) -> AppResult<Value> {
+        ctx.check_cancelled()?;
+        let (offset, weight) = span(stage);
+        let mut overall = offset;
+        ctx.progress(stage, Some(overall));
+        self.engine.request_cancellable(stage, params, timeout, ctx.cancel_flag(), &mut |name, data| {
+            if name != "progress" {
+                return;
+            }
+            let step = data.get("stage").and_then(Value::as_str).unwrap_or(stage);
+            if let Some((start, width)) = sub_span(stage, step) {
+                let num = |k: &str| data.get(k).and_then(Value::as_f64);
+                let frac = match (num("done"), num("total")) {
+                    (Some(d), Some(t)) if t > 0.0 => (d / t).clamp(0.0, 1.0),
+                    _ => 0.0,
+                };
+                overall = overall.max(offset + weight * (start + width * frac));
+            }
+            ctx.progress(step, Some(overall));
+        })
+    }
+
+    /// Wait for the engine (it starts in the background with the app), or
+    /// start it if it is down.
+    fn ensure_engine(&self, ctx: &JobContext) -> AppResult<()> {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            ctx.check_cancelled()?;
+            match self.engine.state() {
+                EngineState::Ready { .. } => return Ok(()),
+                EngineState::Starting if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
+                EngineState::Starting => {
+                    return Err(AppError::coded("ENGINE_NOT_RUNNING", "AI 引擎啟動逾時，請到「模型管理」重新啟動 AI 引擎"));
+                }
+                EngineState::NotInstalled { message } => return Err(AppError::coded("ENGINE_NOT_INSTALLED", message)),
+                EngineState::Stopped | EngineState::Failed { .. } => {
+                    ctx.progress("engine_start", Some(span("transcribe").0));
+                    self.engine.start()?;
+                }
+            }
+        }
+    }
+
+    fn choose_device(&self, ctx: &JobContext, opts: &TranscribeOptions) -> AppResult<Device> {
+        let strategy = match opts.device.as_deref() {
+            Some("cuda") => "gpu".to_string(),
+            Some(_) => "cpu".to_string(),
+            None => self
+                .db
+                .with(|c| settings::get(c, "compute.strategy"))?
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "auto".into()),
+        };
+        if strategy == "cpu" {
+            return Ok(Device::cpu());
+        }
+        let probe = match self.engine.last_probe() {
+            Some(p) => p,
+            None => {
+                // No probe yet: measure instead of guessing (seconds).
+                ctx.progress("probe", Some(span("transcribe").0));
+                self.engine.probe()?
+            }
+        };
+        let device = pick_device(&strategy, Some(&probe))?;
+        tracing::info!(device = %device.kind, index = device.index, strategy, "transcription device");
+        Ok(device)
+    }
+
+    fn pick_asr(&self, opts: &TranscribeOptions, device: &Device) -> AppResult<(&'static str, PathBuf)> {
+        if let Some(id) = &opts.asr_model {
+            let entry = crate::models::catalog::find(id).ok_or_else(|| AppError::NotFound("此語音辨識模型".into()))?;
+            let dir = self
+                .models
+                .ready_dir(entry.id)
+                .map_err(|_| AppError::coded("NO_ASR_MODEL", format!("{} 尚未下載，請到「模型管理」下載", entry.name)))?;
+            return Ok((entry.id, dir));
+        }
+        let default: Option<String> = self.db.with(|c| {
+            Ok(rusqlite::OptionalExtension::optional(c.query_row(
+                "SELECT id FROM models WHERE kind = 'asr' AND is_default = 1",
+                [],
+                |r| r.get(0),
+            ))?)
+        })?;
+        // Without a choice: Large-v3 reads real Chinese best on a GPU; on a
+        // CPU it is ~2.5 x slower than Turbo (PHASE0 4.15 C).
+        let preference: &[&str] = if device.kind == "cpu" {
+            &["asr-large-v3-turbo", "asr-large-v3", "asr-small"]
+        } else {
+            &["asr-large-v3", "asr-large-v3-turbo", "asr-small"]
+        };
+        let candidates = default.iter().map(String::as_str).chain(preference.iter().copied());
+        for id in candidates {
+            if let (Some(entry), Ok(dir)) = (crate::models::catalog::find(id), self.models.ready_dir(id)) {
+                return Ok((entry.id, dir));
+            }
+        }
+        Err(AppError::coded("NO_ASR_MODEL", "尚未下載語音辨識模型，請到「模型管理」下載"))
+    }
+
+    /// Recognition prompt terms and normalisation rules from the dictionary.
+    fn dictionary(&self) -> AppResult<(Option<String>, Value)> {
+        self.db.with(|c| {
+            let mut st = c.prepare(
+                "SELECT kind, term, replacement, case_sensitive, whole_word FROM vocabulary
+                 WHERE enabled = 1 ORDER BY kind, term",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
+                ))
+            })?;
+            let (mut prompt, mut protect, mut replace) = (Vec::new(), Vec::new(), Vec::new());
+            for row in rows {
+                let (kind, term, replacement, case_sensitive, whole_word) = row?;
+                match kind.as_str() {
+                    "prompt" => prompt.push(term),
+                    "protect" => protect.push(term),
+                    "replace" => replace.push(json!({
+                        "term": term, "replacement": replacement.unwrap_or_default(),
+                        "caseSensitive": case_sensitive, "wholeWord": whole_word,
+                    })),
+                    _ => {}
+                }
+            }
+            Ok((prompt_text(&prompt), json!({ "protect": protect, "replace": replace })))
+        })
+    }
+}
+
+/// Dictionary prompt terms as one Whisper prompt, cut at a term boundary.
+pub fn prompt_text(terms: &[String]) -> Option<String> {
+    let mut out = String::new();
+    for t in terms {
+        let extra = if out.is_empty() { 0 } else { 1 } + t.chars().count();
+        if out.chars().count() + extra > MAX_PROMPT_CHARS {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('、');
+        }
+        out.push_str(t);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn clock(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    #[test]
+    fn stages_cover_the_bar() {
+        let total: f64 = STAGES.iter().map(|(_, w)| w).sum();
+        assert!((total - 1.0).abs() < 1e-9);
+        assert_eq!(span("prepare"), (0.0, 0.04));
+        let (o, w) = span("save");
+        assert!((o + w - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn prompt_is_cut_at_a_term() {
+        assert_eq!(prompt_text(&[]), None);
+        assert_eq!(prompt_text(&["Pianote".into(), "皮亞諾".into()]).as_deref(), Some("Pianote、皮亞諾"));
+        let long: Vec<String> = (0..200).map(|i| format!("詞{i}")).collect();
+        let p = prompt_text(&long).unwrap();
+        assert!(p.chars().count() <= MAX_PROMPT_CHARS && p.ends_with(|c: char| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn clock_format() {
+        assert_eq!(clock(39_680), "0:39");
+        assert_eq!(clock(7_265_000), "2:01:05");
+    }
+}

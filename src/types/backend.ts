@@ -250,4 +250,55 @@ export interface JobView {
 
 export type JobEvent = { type: "changed"; job: JobView };
 
+// -- Meetings: import and transcription (src-tauri/src/meetings) ------------
+
+export type MeetingLanguage = "auto" | "zh" | "en" | "ja" | "ko" | "zh-en";
+
+export type SpeakerHint =
+  | { mode: "auto" }
+  | { mode: "exact"; count: number }
+  | { mode: "range"; min: number | null; max: number | null };
+
+/** What a picked file contains, read before import. */
+export interface AudioInspection {
+  fileName: string;
+  extension: string;
+  sizeBytes: number;
+  sha256: string;
+  /** From ffprobe: decides the real format, whatever the extension says. */
+  formatName: string;
+  codec: string | null;
+  sampleRate: number | null;
+  channels: number | null;
+  /** The container's claim; the decoded length is measured during transcription. */
+  durationMs: number | null;
+  /** Meetings that already hold a byte-identical original. */
+  duplicates: { meetingId: string; title: string }[];
+}
+
+export interface TranscribeOptions {
+  language: MeetingLanguage;
+  /** Catalog id; the default ASR model when omitted. */
+  asrModel?: string | null;
+  speakers?: SpeakerHint;
+  /** One channel (0-based) of a multichannel file instead of the mix. */
+  channel?: number | null;
+  /** Overrides the compute strategy setting. */
+  device?: "cuda" | "cpu" | null;
+}
+
+export interface ImportRequest extends TranscribeOptions {
+  /** Absolute path of the file the user picked. */
+  path: string;
+  title?: string | null;
+  /** YYYY-MM-DD; today when omitted. */
+  meetingDate?: string | null;
+  tags?: string[];
+}
+
+export interface ImportResult {
+  meetingId: string;
+  job: JobView;
+}
+
 export type ThemePreference = "dark" | "light" | "system";

@@ -13,6 +13,7 @@ use crate::ffmpeg::{self, FfmpegStatus};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
+use crate::meetings::{self, AudioInspection, ImportRequest};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::state::AppState;
@@ -317,4 +318,44 @@ pub fn job_retry(state: State<'_, AppState>, id: String) -> AppResult<()> {
 #[tauri::command]
 pub fn job_dismiss(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.jobs.dismiss(&id)
+}
+
+/// Read a file the user picked (format, length, duplicates) before import.
+/// Only reads the file.
+#[tauri::command]
+pub async fn audio_inspect(app: AppHandle, state: State<'_, AppState>, path: String) -> AppResult<AudioInspection> {
+    let resources = app.path().resource_dir().ok();
+    let db = state.db.clone();
+    blocking("音訊檢查", move || {
+        let ffmpeg = ffmpeg::require(resources.as_deref())?;
+        meetings::inspect(&ffmpeg, &db, std::path::Path::new(&path))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub meeting_id: String,
+    pub job: JobView,
+}
+
+/// Create a meeting from an audio file and queue its transcription.
+#[tauri::command]
+pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, request: ImportRequest) -> AppResult<ImportResult> {
+    let resources = app.path().resource_dir().ok();
+    let (db, paths, jobs) = (state.db.clone(), state.paths.clone(), state.jobs.clone());
+    blocking("匯入", move || {
+        let ffmpeg = ffmpeg::require(resources.as_deref())?;
+        let meeting_id = meetings::import(&paths, &ffmpeg, &db, &request)?;
+        let params = serde_json::to_value(&request.options).map_err(|e| AppError::Internal(e.to_string()))?;
+        match jobs.enqueue(JobKind::Transcribe, Some(&meeting_id), None, &params) {
+            Ok(job) => Ok(ImportResult { meeting_id, job }),
+            Err(e) => {
+                let _ = db.with(|c| meetings::store::settle_status(c, &meeting_id, true));
+                Err(e)
+            }
+        }
+    })
+    .await
 }

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -36,6 +36,11 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(240);
 pub const LOAD_TEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// Engine log lines are capped: a runaway library message must not flood the log.
 const MAX_LOG_LINE: usize = 400;
+/// After asking the engine to cancel, how long to wait for it to stop at its
+/// next safe point (end of a chunk or batch) before giving up on the reply.
+const CANCEL_GRACE: Duration = Duration::from_secs(30);
+/// How often a waiting caller looks at its cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(200);
 
 enum Incoming {
     Event { name: String, data: Value },
@@ -198,7 +203,7 @@ impl EngineManager {
                 format!("AI 引擎版本不相容（通訊協定 {protocol:?}，需要 {PROTOCOL_VERSION}），請重新安裝 AI 引擎"),
             ));
         }
-        let value = self.request_inner("info", json!({}), INFO_TIMEOUT, &mut |_, _| {}, true)?;
+        let value = self.request_inner("info", json!({}), INFO_TIMEOUT, None, &mut |_, _| {}, true)?;
         serde_json::from_value(value).map_err(|e| {
             tracing::error!("engine info has unexpected shape: {e}");
             engine_err("ENGINE_PROTOCOL", "AI 引擎回傳的資料格式不正確")
@@ -245,7 +250,21 @@ impl EngineManager {
         timeout: Duration,
         on_event: &mut dyn FnMut(&str, &Value),
     ) -> AppResult<Value> {
-        self.request_inner(method, params, timeout, on_event, false)
+        self.request_inner(method, params, timeout, None, on_event, false)
+    }
+
+    /// Like `request`, but also stops when `cancel` is set: the engine is
+    /// asked to cancel and the call returns CANCELLED once it has stopped
+    /// (or after a grace period).
+    pub fn request_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        on_event: &mut dyn FnMut(&str, &Value),
+    ) -> AppResult<Value> {
+        self.request_inner(method, params, timeout, Some(cancel), on_event, false)
     }
 
     fn request_inner(
@@ -253,6 +272,7 @@ impl EngineManager {
         method: &str,
         params: Value,
         timeout: Duration,
+        cancel: Option<&AtomicBool>,
         on_event: &mut dyn FnMut(&str, &Value),
         during_start: bool,
     ) -> AppResult<Value> {
@@ -278,14 +298,35 @@ impl EngineManager {
             }
         }
 
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
+        let mut cancel_sent = false;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(remaining) {
-                Ok(Incoming::Event { name, data }) => on_event(&name, &data),
-                Ok(Incoming::Reply(result)) => return result,
+            let now = Instant::now();
+            let remaining = deadline.saturating_duration_since(now);
+            let wait = if cancel.is_some() { remaining.min(CANCEL_POLL) } else { remaining };
+            match rx.recv_timeout(wait) {
+                Ok(Incoming::Event { name, data }) => {
+                    if !cancel_sent {
+                        on_event(&name, &data);
+                    }
+                }
+                Ok(Incoming::Reply(result)) => {
+                    return if cancel_sent { Err(crate::jobs::cancelled()) } else { result };
+                }
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {
+                    if !cancel_sent && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        tracing::info!(method, "cancelling engine request");
+                        self.send_cancel(&id);
+                        cancel_sent = true;
+                        deadline = Instant::now() + CANCEL_GRACE;
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     self.pending_lock().remove(&id);
+                    if cancel_sent {
+                        tracing::warn!(method, "engine did not confirm the cancel in time");
+                        return Err(crate::jobs::cancelled());
+                    }
                     self.send_cancel(&id);
                     tracing::warn!(method, "engine request timed out");
                     return Err(engine_err("ENGINE_TIMEOUT", "AI 引擎處理逾時，已要求中止"));

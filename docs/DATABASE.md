@@ -37,7 +37,16 @@ SQLite，一個檔案：`<資料夾>/meeting-studio.db`（資料夾位置見「�
 
 ## 資料表
 
-目前程式實際讀寫的是 `app_settings`、`models`、`processing_jobs`；其他資料表已建立並有測試，供 Phase 2 之後的功能使用。
+目前程式實際讀寫的是 `app_settings`、`models`、`processing_jobs`，以及匯入與轉錄用到的 `meetings`、`tags`、`meeting_tags`、`audio_files`、`speakers`、`transcript_versions`、`transcript_segments`（讀取 `vocabulary`）。其他資料表已建立並有測試，供之後的功能使用。
+
+會議的檔案：
+
+```
+meetings/<id>/
+  audio/original.<副檔名>   匯入時複製的原始檔，不修改
+  work/asr_input.wav        辨識用 16 kHz 單聲道（audio_files.kind = asr_input）
+  work/*.json               各階段結果，可重建
+```
 
 ### 設定
 
@@ -52,14 +61,14 @@ SQLite，一個檔案：`<資料夾>/meeting-studio.db`（資料夾位置見「�
 | `meetings` | 會議本身。`duration_ms` 取完整解碼的長度，不信任檔頭；`transcript_status` / `summary_status` 給列表顯示 |
 | `categories`、`tags`、`meeting_tags` | 分類（一對多）與標籤（多對多），名稱不分大小寫唯一 |
 | `audio_files` | 原始檔、錄音的麥克風 / 系統音軌、混音、ASR 輸入檔。`sha256` 用於重複匯入提醒；`header_duration_ms` 與 `duration_ms` 分開存，因為容器宣稱的長度可能是錯的 |
-| `speakers` | 只在單一會議內有意義，不跨會議辨識，不存聲紋 |
+| `speakers` | 只在單一會議內有意義，不跨會議辨識，不存聲紋。每次辨識各自建立講者（代號接續 A、B、C…）：不同次講者分離的 `SPEAKER_00` 不代表同一個人，沿用會把使用者取的名字套到別人身上 |
 
 ### 逐字稿
 
 | 資料表 | 用途 |
 |---|---|
 | `transcript_versions` | 每次辨識、手動編輯、重新處理都是新版本；`parent_version_id` 記錄來源，`settings_json` 記錄當時的模型與參數 |
-| `transcript_segments` | 一個版本的分段。三種文字分開存：`raw_text`（模型原始輸出）、`normalized_text`（簡轉繁與字典）、`edited_text`（使用者編輯，存在時優先）。`avg_logprob` / `no_speech_prob` 是模型的原始分數，只作提示，不代表準確率 |
+| `transcript_segments` | 一個版本的分段。`flags_json` 例：`{"possibleMissed":true}`（空白段落，可能漏辨識）、`{"hallucination":"boilerplate"}`（疑似幻覺，保留文字）、`{"aligned":"zh"}`。三種文字分開存：`raw_text`（模型原始輸出）、`normalized_text`（簡轉繁與字典）、`edited_text`（使用者編輯，存在時優先）。`avg_logprob` / `no_speech_prob` 是模型的原始分數，只作提示，不代表準確率 |
 
 ### 摘要
 

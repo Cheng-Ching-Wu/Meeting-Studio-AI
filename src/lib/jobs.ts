@@ -1,5 +1,6 @@
 // Labels and timing for background jobs. Stage keys come from the backend
-// (src-tauri/src/models/mod.rs, later the processing pipeline).
+// (src-tauri/src/models/mod.rs, src-tauri/src/meetings/pipeline.rs and the
+// engine steps it passes through).
 
 import type { JobKind, JobStatus, JobView } from "@/types/backend";
 
@@ -29,6 +30,22 @@ const STAGE_LABEL: Record<string, string> = {
   verify: "校驗檔案",
   finalize: "完成安裝",
   pull: "透過 Ollama 下載",
+  // transcription
+  prepare: "轉換音訊格式",
+  engine_start: "啟動 AI 引擎",
+  probe: "檢查運算裝置",
+  queued: "等待 AI 引擎",
+  load_model: "載入模型",
+  vad: "偵測語音區段",
+  transcribe: "語音辨識",
+  align: "對齊字詞時間",
+  diarize: "講者分離",
+  segmentation: "講者分離",
+  embeddings: "講者分離",
+  speaker_counting: "講者分離",
+  discrete_diarization: "講者分離",
+  assemble: "整理逐字稿",
+  save: "儲存逐字稿",
 };
 
 export function stageLabel(stage: string | null): string | null {

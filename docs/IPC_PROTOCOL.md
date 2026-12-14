@@ -44,6 +44,11 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 | `info` | 引擎與 Python 版本、套件版本（只讀套件資訊，不載入 PyTorch） | 15 秒 |
 | `probe` | 推論相容性測試（見下方） | 240 秒 |
 | `load_test` | 載入已下載的模型，對 6 秒合成音訊實際執行一次，回傳載入／執行時間與顯示記憶體用量 | 300 秒 |
+| `transcribe` | 語音偵測 + 語音辨識，寫出 `asr.json`（見下方「轉錄管線」） | 30 分鐘 + 音訊長度 × 3 |
+| `align` | 字詞時間對齊，寫出 `aligned.json` | 同上 |
+| `diarize` | 講者分離，寫出 `diarization.json` | 同上 |
+| `assemble` | 講者指派、平滑、幻覺標示、繁中正規化、漏辨識偵測，寫出 `transcript.json`；只用 CPU，不取得模型鎖 | 10 分鐘 |
+| `normalize` | 對任意文字做同樣的繁中正規化與字典處理（之後給字典預覽用） | — |
 | `cancel` | 取消指定請求 | — |
 | `shutdown` | 結束引擎 | — |
 
@@ -54,6 +59,26 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 - 等待鎖的請求會送出 `{"stage":"queued"}` 進度事件。
 - 等待中仍可以取消。
 - 這樣顯示記憶體不會被兩個模型同時佔用，記憶體用量的量測結果也才可信。
+
+### 轉錄管線（transcribe / align / diarize / assemble）
+
+由 App 的轉錄作業依序呼叫（`src-tauri/src/meetings/pipeline.rs`）。共同規則：
+
+- 只傳路徑。音訊與結果都是 `meetings/<id>/work/` 下的檔案，必須位於 App 設定的會議資料夾（`MEETING_ENGINE_MEETINGS_DIR`）內；模型資料夾必須位於 `MEETING_ENGINE_MODELS_DIR` 內。否則回 `INVALID_PARAMS`。
+- 輸入音訊是 App 用 FFmpeg 轉好的 16 kHz 單聲道 16-bit WAV。引擎以 memory-map 逐段讀取，不把整段音訊載入記憶體（講者分離除外，pyannote 需要整段波形）。
+- 裝置由 App 依相容性測試決定：`device`（`cuda`／`cpu`）、`deviceIndex`。
+- 輸出檔先寫暫存檔再改名，不會留下寫到一半的檔案。
+- 進度事件：`{"stage": "...", "done": n, "total": n}`；沒有 `done`／`total` 時代表無法估計。
+- 回傳值只有計數、時間與記憶體用量，不含任何文字。
+
+| method | 主要參數 | 說明 |
+|---|---|---|
+| `transcribe` | `audio`、`out`、`checkpoint`、`model`、`computeType`、`language`（`auto`／`zh`／`en`／`ja`／`ko`／`zh-en`）、`prompt` | Silero VAD（主要一道，另一道更敏感的供漏辨識偵測）→ 語音區段合併成不超過 30 秒的片段 → 逐段 faster-whisper。`zh-en` 每段各自偵測語言；`auto` 用前 90 秒語音決定一次。每 15 秒寫一次 checkpoint，同樣的輸入重跑時從最後完成的片段繼續 |
+| `align` | `audio`、`asr`、`out`、`models`（`{"zh": 路徑, "en": 路徑}`） | wav2vec2 + CTC 強制對齊（`torchaudio.functional.forced_align`）。依文字的書寫系統選模型；沒有對應模型或對齊失敗的段落保留 Whisper 的字詞時間 |
+| `diarize` | `audio`、`out`、`model`、`numSpeakers` 或 `minSpeakers`／`maxSpeakers` | pyannote Community-1，整場一次處理。只輸出講者時段與重疊時段，不輸出聲紋 |
+| `assemble` | `audio`、`asr`（或 `aligned`）、`diarization`（可省略）、`out`、`dictionary` | 見 ARCHITECTURE.md「轉錄管線」 |
+
+不使用 WhisperX 的 `align()`：它用 nltk 斷句，缺少 punkt 資料時會**自行連網下載**，違反引擎不連網的原則。對齊方法相同，直接呼叫 wav2vec2 與 torchaudio。
 
 ### load_test
 
@@ -90,6 +115,8 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 | `CUDA_UNAVAILABLE` | 引擎 | 要求在 GPU 上測試，但沒有可用的 CUDA 裝置 |
 | `OUT_OF_MEMORY` | 引擎 | 顯示記憶體或記憶體不足 |
 | `MODEL_LOAD_FAILED` | 引擎 | 模型無法載入或執行（檔案可能不完整） |
+| `INFERENCE_FAILED` | 引擎 | 模型已載入，處理音訊時失敗 |
+| `AUDIO_INVALID` | 引擎 | 辨識用音訊不是預期的 16 kHz 單聲道 WAV |
 | `CONFIG` | 引擎 | 引擎缺少必要的環境設定 |
 | `INTERNAL` | 引擎 | 未預期的例外；詳細資訊只寫入記錄檔 |
 
@@ -100,6 +127,7 @@ UTF-8 JSON，一行一則。stdout 只傳協定訊息；引擎的記錄寫到 st
 - 引擎啟動時、在載入任何機器學習套件之前，先設定以下環境變數（`privacy.py`）；App 啟動引擎時也會再設定一次：
   - `PYANNOTE_METRICS_ENABLED=false`：關閉 pyannote 預設送往 otel.pyannote.ai 的使用統計。
   - `HF_HUB_OFFLINE=1`、`HF_HUB_DISABLE_TELEMETRY=1`、`TRANSFORMERS_OFFLINE=1`、`DO_NOT_TRACK=1`。
+- 引擎只讀寫兩個資料夾：模型資料夾（讀）與會議資料夾（讀寫工作檔），都由 App 以環境變數指定。
 - 引擎不繼承環境中的 `HF_TOKEN`、`HUGGING_FACE_HUB_TOKEN`、`PYTHONPATH`、`PYTHONHOME`。憑證日後由 App 從 Windows 認證管理員取出，隨單一請求傳入。
 - 未預期的例外只記錄例外類型和堆疊位置，不記錄例外訊息，因為機器學習套件的錯誤訊息可能夾帶輸入內容。
 - App 收到無法解析的 stdout 行時只記錄長度，不記錄內容。

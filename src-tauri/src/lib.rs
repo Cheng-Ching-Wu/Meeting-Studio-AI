@@ -7,6 +7,7 @@ mod ffmpeg;
 mod hardware;
 mod jobs;
 mod logging;
+mod meetings;
 mod models;
 mod ollama;
 mod paths;
@@ -43,6 +44,7 @@ pub fn run() {
             let launch = Launch::resolve(
                 app.path().resource_dir().ok().as_deref(),
                 paths.models_dir.clone(),
+                paths.meetings_dir.clone(),
                 paths.cache_dir.clone(),
             );
             let handle = app.handle().clone();
@@ -81,6 +83,14 @@ pub fn run() {
             )
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
+            let pipeline = Arc::new(meetings::pipeline::Pipeline {
+                db: db.clone(),
+                paths: paths.clone(),
+                engine: engine.clone(),
+                models: models.clone(),
+                resource_dir: app.path().resource_dir().ok(),
+            });
+            jobs.register(jobs::JobKind::Transcribe, Arc::new(meetings::pipeline::TranscribeJob(pipeline)));
             jobs.start();
 
             app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models, jobs });
@@ -113,6 +123,8 @@ pub fn run() {
             commands::job_cancel,
             commands::job_retry,
             commands::job_dismiss,
+            commands::audio_inspect,
+            commands::meeting_import,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

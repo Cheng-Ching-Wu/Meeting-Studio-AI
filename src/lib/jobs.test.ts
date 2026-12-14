@@ -21,6 +21,7 @@ describe("jobs", () => {
     expect(formatElapsed(125_000)).toBe("2 分 5 秒");
     expect(formatElapsed(3_725_000)).toBe("1 小時 2 分");
     expect(stageLabel("verify")).toBe("校驗檔案");
+    expect(stageLabel("embeddings")).toBe("講者分離");
     expect(stageLabel("something-new")).toBe("something-new");
     expect(stageLabel(null)).toBeNull();
   });

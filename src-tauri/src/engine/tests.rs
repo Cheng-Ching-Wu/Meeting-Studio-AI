@@ -10,7 +10,7 @@ use super::*;
 
 fn manager() -> Option<(Arc<EngineManager>, Arc<Mutex<Vec<String>>>, tempfile::TempDir)> {
     let dir = tempfile::tempdir().unwrap();
-    let launch = Launch::resolve(None, dir.path().join("models"), dir.path().to_path_buf()).ok()?;
+    let launch = Launch::resolve(None, dir.path().join("models"), dir.path().join("meetings"), dir.path().to_path_buf()).ok()?;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     let listener: Listener = Box::new(move |s: &EngineState| {
@@ -55,7 +55,7 @@ fn lifecycle_requests_and_failures() {
     assert!(m.last_probe().is_some());
 
     // It survives a restart of the app, and the same torch build keeps it.
-    let launch = Launch::resolve(None, dir.path().join("models"), dir.path().to_path_buf()).unwrap();
+    let launch = Launch::resolve(None, dir.path().join("models"), dir.path().join("meetings"), dir.path().to_path_buf()).unwrap();
     let again = EngineManager::new(Ok(launch), Box::new(|_: &EngineState| {}), Some(dir.path().join("probe.json")));
     assert_eq!(again.last_probe().map(|p| p.probed_at), Some(report.probed_at.clone()));
     again.start().expect("second engine starts");

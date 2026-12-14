@@ -1,0 +1,346 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::pipeline::{Pipeline, TranscribeJob, pick_device};
+use super::store::{self, TranscriptFile, save_transcript, speaker_label};
+use super::*;
+use crate::engine::{EngineManager, EngineState, Launch, ProbeReport};
+use crate::jobs::{JobEvent, JobKind, JobQueue};
+use crate::models::{ModelEvent, ModelManager};
+
+fn db() -> (Db, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    (Db::open(&dir.path().join("t.db")).unwrap(), dir)
+}
+
+fn add_meeting(db: &Db, id: &str) {
+    db.with(|c| {
+        c.execute("INSERT INTO meetings(id, title, meeting_date) VALUES (?1, 't', '2026-12-14')", [id])?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn transcript(v: Value) -> TranscriptFile {
+    serde_json::from_value(v).unwrap()
+}
+
+fn sample() -> TranscriptFile {
+    transcript(json!({
+        "speakers": ["SPEAKER_02", "SPEAKER_00"],
+        "segments": [
+            {"start": 0.5, "end": 2.25, "speaker": "SPEAKER_02", "rawText": "大家好", "normalizedText": "大家好",
+             "avgLogprob": -0.2, "noSpeechProb": 0.01, "overlap": false, "flags": {"aligned": "zh"}},
+            {"start": 2.25, "end": 4.0, "speaker": "SPEAKER_00", "rawText": "开始吧", "normalizedText": "開始吧",
+             "avgLogprob": -0.3, "noSpeechProb": 0.02, "overlap": true, "flags": {}},
+            {"start": 5.0, "end": 9.0, "speaker": null, "rawText": "", "normalizedText": "",
+             "avgLogprob": null, "noSpeechProb": null, "overlap": false, "flags": {"possibleMissed": true}}
+        ]
+    }))
+}
+
+#[test]
+fn speaker_labels_run_past_z() {
+    let labels: Vec<String> = [0, 1, 25, 26, 27, 51, 52, 701, 702].into_iter().map(speaker_label).collect();
+    assert_eq!(labels, ["A", "B", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"]);
+}
+
+#[test]
+fn saves_versions_without_touching_earlier_ones() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    let v1 = db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({"pipeline": 1}))).unwrap();
+
+    db.with(|c| {
+        let rows: Vec<(String, String, Option<String>, i64, i64, Option<String>)> = c
+            .prepare(
+                "SELECT s.raw_text, COALESCE(sp.label, '-'), s.normalized_text, s.start_ms, s.is_overlap, s.flags_json
+                 FROM transcript_segments s LEFT JOIN speakers sp ON sp.id = s.speaker_id ORDER BY s.seq",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(rows[0].1, "A"); // first speaker to talk is A
+        assert_eq!(rows[1].1, "B");
+        assert_eq!((rows[0].3, rows[1].3, rows[1].4), (500, 2250, 1));
+        assert_eq!(rows[2].1, "-");
+        assert_eq!(rows[2].2, None); // placeholder: no normalized text
+        assert_eq!(rows[2].5.as_deref(), Some(r#"{"possibleMissed":true}"#));
+        assert_eq!(rows[1].5, None);
+        let status: String = c.query_row("SELECT transcript_status FROM meetings WHERE id = 'm1'", [], |r| r.get(0))?;
+        assert_eq!(status, "done");
+        Ok(())
+    })
+    .unwrap();
+
+    // An edit in v1 survives a second run; v2 becomes current, with new speakers.
+    db.with(|c| {
+        c.execute("UPDATE transcript_segments SET edited_text = '大家早', is_edited = 1 WHERE version_id = ?1 AND seq = 1", [&v1])?;
+        // The app inserts catalog rows at startup (ModelManager::sync_catalog).
+        c.execute(
+            "INSERT INTO models(id, kind, name, provider, source) VALUES ('asr-large-v3', 'asr', 'x', 'huggingface', 'x/y')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let v2 = db.with(|c| save_transcript(c, "m1", &sample(), Some("asr-large-v3"), &json!({}))).unwrap();
+    db.with(|c| {
+        let versions: Vec<(String, i64, String, i64, Option<String>)> = c
+            .prepare("SELECT id, version_no, source, is_current, parent_version_id FROM transcript_versions ORDER BY version_no")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(versions[0], (v1.clone(), 1, "asr".into(), 0, None));
+        assert_eq!(versions[1], (v2.clone(), 2, "reprocess".into(), 1, Some(v1.clone())));
+        let edited: String =
+            c.query_row("SELECT edited_text FROM transcript_segments WHERE version_id = ?1 AND seq = 1", [&v1], |r| r.get(0))?;
+        assert_eq!(edited, "大家早");
+        let labels: Vec<String> =
+            c.prepare("SELECT label FROM speakers ORDER BY label")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        assert_eq!(labels, ["A", "B", "C", "D"]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn save_refuses_a_deleted_meeting() {
+    let (db, _dir) = db();
+    let e = db.with(|c| save_transcript(c, "gone", &sample(), None, &json!({}))).unwrap_err();
+    assert_eq!(e.code(), "NOT_FOUND");
+}
+
+#[test]
+fn status_after_a_run_without_transcript() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    let status = |db: &Db| -> String {
+        db.with(|c| Ok(c.query_row("SELECT transcript_status FROM meetings WHERE id = 'm1'", [], |r| r.get(0))?)).unwrap()
+    };
+    db.with(|c| store::settle_status(c, "m1", true)).unwrap();
+    assert_eq!(status(&db), "failed");
+    db.with(|c| store::settle_status(c, "m1", false)).unwrap();
+    assert_eq!(status(&db), "none");
+    db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({})).map(|_| ())).unwrap();
+    db.with(|c| store::settle_status(c, "m1", true)).unwrap();
+    assert_eq!(status(&db), "done"); // the earlier transcript is still there
+}
+
+fn probe(devices: Value, ct2: u32, cpu_ok: bool) -> ProbeReport {
+    serde_json::from_value(json!({
+        "torch": {"version": "2.8.0", "cudaBuild": "12.8", "cudnn": null, "cudaAvailable": true, "archList": []},
+        "cudaDevices": devices,
+        "cpu": {"threads": 8, "matmul": {"ok": cpu_ok}},
+        "ctranslate2": {"version": "4.6", "cudaDeviceCount": ct2},
+        "timings": {"importTorchMs": 1, "totalMs": 2}
+    }))
+    .unwrap()
+}
+
+fn gpu(index: u32, ok: bool, free: u64) -> Value {
+    json!({"index": index, "name": "x", "uuid": null, "computeCapability": "8.9", "totalMemory": 8_000_000_000u64,
+           "freeMemory": free, "binaryCompatible": true, "matmul": {"ok": ok}})
+}
+
+#[test]
+fn device_follows_the_probe() {
+    let two = probe(json!([gpu(0, true, 2_000_000_000), gpu(1, true, 5_000_000_000)]), 2, true);
+    assert_eq!(pick_device("auto", Some(&two)).unwrap().index, 1); // most free memory
+    assert_eq!(pick_device("auto", Some(&two)).unwrap().compute_type, "int8_float16");
+    assert_eq!(pick_device("cpu", Some(&two)).unwrap().kind, "cpu");
+
+    // Failed matmul, or invisible to CTranslate2: not usable.
+    let broken = probe(json!([gpu(0, false, 5_000_000_000), gpu(1, true, 5_000_000_000)]), 1, true);
+    assert_eq!(pick_device("auto", Some(&broken)).unwrap().kind, "cpu");
+    assert_eq!(pick_device("gpu", Some(&broken)).unwrap_err().code(), "COMPUTE_UNAVAILABLE");
+    assert_eq!(pick_device("auto", None).unwrap().kind, "cpu");
+    let dead = probe(json!([]), 0, false);
+    assert_eq!(pick_device("auto", Some(&dead)).unwrap_err().code(), "COMPUTE_UNAVAILABLE");
+}
+
+#[test]
+fn options_are_checked() {
+    let ok = TranscribeOptions { language: "zh-en".into(), ..Default::default() };
+    assert!(ok.validate(Some(2)).is_ok());
+    for bad in [
+        TranscribeOptions { language: "fr".into(), ..Default::default() },
+        TranscribeOptions { language: "zh".into(), asr_model: Some("align-zh".into()), ..Default::default() },
+        TranscribeOptions { language: "zh".into(), channel: Some(2), ..Default::default() },
+        TranscribeOptions { language: "zh".into(), device: Some("tpu".into()), ..Default::default() },
+        TranscribeOptions { language: "zh".into(), speakers: SpeakerHint::Exact { count: 0 }, ..Default::default() },
+        TranscribeOptions {
+            language: "zh".into(),
+            speakers: SpeakerHint::Range { min: Some(5), max: Some(2) },
+            ..Default::default()
+        },
+    ] {
+        assert!(bad.validate(Some(2)).is_err(), "{bad:?}");
+    }
+    // Wire format used by the job params.
+    let parsed: TranscribeOptions =
+        serde_json::from_value(json!({"language": "zh", "speakers": {"mode": "range", "min": 2, "max": 4}})).unwrap();
+    assert_eq!(parsed.speakers, SpeakerHint::Range { min: Some(2), max: Some(4) });
+}
+
+fn make_tone(ffmpeg: &Path, out: &Path, seconds: u32) {
+    let ok = std::process::Command::new(ffmpeg.join("ffmpeg.exe"))
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg(format!("sine=frequency=300:duration={seconds}"))
+        .arg(out)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+}
+
+/// Real FFmpeg (development copy), no engine.
+#[test]
+fn import_copies_the_original_and_finds_duplicates() {
+    let Some((ffmpeg, _)) = crate::ffmpeg::locate(None) else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(dir.path().join("data"));
+    paths.ensure().unwrap();
+    let db = Db::open(&paths.database).unwrap();
+    let src = dir.path().join("週會錄音.mp3");
+    make_tone(&ffmpeg, &src, 2);
+
+    let first = inspect(&ffmpeg, &db, &src).unwrap();
+    assert_eq!(first.extension, "mp3");
+    assert!(first.duplicates.is_empty());
+    let req = ImportRequest {
+        path: src.display().to_string(),
+        title: None,
+        meeting_date: Some("2026-12-14".into()),
+        tags: vec!["週會".into(), "週會".into(), " ".into()],
+        options: TranscribeOptions { language: "zh".into(), ..Default::default() },
+    };
+    let id = import(&paths, &ffmpeg, &db, &req).unwrap();
+    let copied = paths.meetings_dir.join(&id).join("audio").join("original.mp3");
+    assert_eq!(std::fs::read(&copied).unwrap(), std::fs::read(&src).unwrap());
+    db.with(|c| {
+        let (title, status): (String, String) =
+            c.query_row("SELECT title, transcript_status FROM meetings WHERE id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        assert_eq!((title.as_str(), status.as_str()), ("週會錄音", "queued"));
+        let tags: i64 = c.query_row("SELECT count(*) FROM meeting_tags WHERE meeting_id = ?1", [&id], |r| r.get(0))?;
+        assert_eq!(tags, 1);
+        let (path, _) = original_audio(&paths, c, &id)?;
+        assert_eq!(path, copied);
+        Ok(())
+    })
+    .unwrap();
+
+    let again = inspect(&ffmpeg, &db, &src).unwrap();
+    assert_eq!(again.duplicates.len(), 1);
+    assert_eq!(again.duplicates[0].meeting_id, id);
+
+    let txt = dir.path().join("notes.txt");
+    std::fs::write(&txt, "x").unwrap();
+    assert_eq!(inspect(&ffmpeg, &db, &txt).unwrap_err().code(), "UNSUPPORTED_FORMAT");
+    let fake = dir.path().join("fake.wav");
+    std::fs::write(&fake, "not audio").unwrap();
+    assert_eq!(inspect(&ffmpeg, &db, &fake).unwrap_err().code(), "AUDIO_UNREADABLE");
+}
+
+fn wait_for(queue: &JobQueue, id: &str, limit: Duration, done: impl Fn(&crate::jobs::JobView) -> bool) -> crate::jobs::JobView {
+    let deadline = Instant::now() + limit;
+    loop {
+        let job = queue.get(id).unwrap();
+        if done(&job) {
+            return job;
+        }
+        assert!(Instant::now() < deadline, "job stuck at {:?} {:?}", job.stage, job.progress);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The whole pipeline on a real recording, with the real engine, models and
+/// FFmpeg; cancels once during recognition and resumes. Prints metrics only.
+///
+/// ```text
+/// MEETING_STUDIO_E2E_AUDIO=<file> [MEETING_STUDIO_E2E_CHANNEL=0] [MEETING_STUDIO_E2E_LANGUAGE=zh]
+/// [MEETING_STUDIO_E2E_DEVICE=cuda|cpu] [MEETING_STUDIO_E2E_MODELS=<models dir>]
+/// cargo test --lib e2e_transcribe -- --ignored --nocapture
+/// ```
+/// Models default to the app's own folder (read only). Everything else goes
+/// to a temporary folder.
+#[test]
+#[ignore = "needs engine/.venv, downloaded models, FFmpeg and MEETING_STUDIO_E2E_AUDIO"]
+fn e2e_transcribe() {
+    // Engine and pipeline logs (ids, stages, error codes; never text).
+    let _ = tracing_subscriber::fmt().with_test_writer().with_env_filter("info").try_init();
+    let audio = std::env::var("MEETING_STUDIO_E2E_AUDIO").expect("set MEETING_STUDIO_E2E_AUDIO");
+    let models_dir = std::env::var("MEETING_STUDIO_E2E_MODELS").map(std::path::PathBuf::from).unwrap_or_else(|_| {
+        std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("com.meetingstudio.app").join("models")
+    });
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(dir.path().join("data"));
+    paths.ensure().unwrap();
+    let db = Arc::new(Db::open(&paths.database).unwrap());
+    let launch = Launch::resolve(None, models_dir.clone(), paths.meetings_dir.clone(), paths.cache_dir.clone()).unwrap();
+    let engine = EngineManager::new(Ok(launch), Box::new(|_: &EngineState| {}), None);
+    engine.start().unwrap();
+    let models = ModelManager::new(models_dir, db.clone(), Box::new(|_: &ModelEvent| {})).unwrap();
+    let queue = JobQueue::new(db.clone(), Box::new(|_: &JobEvent| {})).unwrap();
+    let pipeline = Arc::new(Pipeline { db: db.clone(), paths: paths.clone(), engine: engine.clone(), models, resource_dir: None });
+    queue.register(JobKind::Transcribe, Arc::new(TranscribeJob(pipeline)));
+    queue.start();
+
+    let ffmpeg = crate::ffmpeg::require(None).unwrap();
+    let options = TranscribeOptions {
+        language: env("MEETING_STUDIO_E2E_LANGUAGE").unwrap_or_else(|| "zh".into()),
+        channel: env("MEETING_STUDIO_E2E_CHANNEL").map(|c| c.parse().unwrap()),
+        device: env("MEETING_STUDIO_E2E_DEVICE"),
+        ..Default::default()
+    };
+    let req = ImportRequest { path: audio, title: None, meeting_date: None, tags: vec![], options: options.clone() };
+    let started = Instant::now();
+    let meeting = import(&paths, &ffmpeg, &db, &req).unwrap();
+    let job = queue.enqueue(JobKind::Transcribe, Some(&meeting), None, &serde_json::to_value(&options).unwrap()).unwrap();
+
+    // Cancel a quarter of the way into recognition, then resume.
+    let hour = Duration::from_secs(3600);
+    let mid = wait_for(&queue, &job.id, hour, |j| {
+        !matches!(j.status.as_str(), "queued" | "running")
+            || (j.stage.as_deref() == Some("transcribe") && j.progress.unwrap_or(0.0) > 0.2)
+    });
+    assert_eq!(mid.status, "running", "{:?}: {:?}", mid.error_code, mid.error_message);
+    queue.cancel(&job.id).unwrap();
+    let cancelled = wait_for(&queue, &job.id, Duration::from_secs(120), |j| j.status != "running");
+    assert_eq!(cancelled.status, "cancelled");
+    queue.retry(&job.id).unwrap();
+    let end = wait_for(&queue, &job.id, 3 * hour, |j| !matches!(j.status.as_str(), "queued" | "running"));
+    assert_eq!(end.status, "succeeded", "{:?}: {:?}", end.error_code, end.error_message);
+    let wall = started.elapsed().as_secs_f64();
+
+    let summary = db
+        .with(|c| {
+            let settings: String = c.query_row(
+                "SELECT settings_json FROM transcript_versions WHERE meeting_id = ?1 AND is_current = 1",
+                [&meeting],
+                |r| r.get(0),
+            )?;
+            let count = |sql: &str| -> rusqlite::Result<i64> { c.query_row(sql, [&meeting], |r| r.get(0)) };
+            let base = "FROM transcript_segments s JOIN transcript_versions v ON v.id = s.version_id WHERE v.meeting_id = ?1";
+            Ok(json!({
+                "wallSeconds": (wall * 10.0).round() / 10.0,
+                "durationMs": count("SELECT duration_ms FROM meetings WHERE id = ?1")?,
+                "segments": count(&format!("SELECT count(*) {base} AND s.raw_text <> ''"))?,
+                "possibleMissed": count(&format!("SELECT count(*) {base} AND s.flags_json LIKE '%possibleMissed%'"))?,
+                "hallucinationFlagged": count(&format!("SELECT count(*) {base} AND s.flags_json LIKE '%hallucination%'"))?,
+                "overlap": count(&format!("SELECT count(*) {base} AND s.is_overlap = 1"))?,
+                "speakers": count("SELECT count(*) FROM speakers WHERE meeting_id = ?1")?,
+                "noNormalized": count(&format!("SELECT count(*) {base} AND s.raw_text <> '' AND s.normalized_text IS NULL"))?,
+                "settings": serde_json::from_str::<Value>(&settings).unwrap(),
+            }))
+        })
+        .unwrap();
+    println!("E2E {}", serde_json::to_string_pretty(&summary).unwrap());
+    assert!(summary["segments"].as_i64().unwrap() > 0);
+    assert_eq!(summary["noNormalized"], 0);
+    // The retry continued inside recognition instead of starting over.
+    assert!(summary["settings"]["stages"]["transcribe"]["resumedChunks"].as_u64().unwrap() > 0);
+    queue.shutdown();
+    engine.stop();
+}

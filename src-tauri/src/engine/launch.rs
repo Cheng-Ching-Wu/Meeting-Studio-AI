@@ -25,6 +25,8 @@ const STRIPPED_ENV: &[&str] =
 pub struct Launch {
     pub python: PathBuf,
     pub models_dir: PathBuf,
+    /// The only folder the engine may write to (a meeting's work files).
+    pub meetings_dir: PathBuf,
     pub cache_dir: PathBuf,
 }
 
@@ -34,7 +36,12 @@ impl Launch {
     /// 1. `MEETING_STUDIO_ENGINE_PYTHON`: explicit override (development).
     /// 2. Debug builds: the repository's `engine/.venv` (created by `uv sync`).
     /// 3. Installed app: `<resources>/engine/python/python.exe` (packaged in Phase 5).
-    pub fn resolve(resource_dir: Option<&Path>, models_dir: PathBuf, cache_dir: PathBuf) -> Result<Self, String> {
+    pub fn resolve(
+        resource_dir: Option<&Path>,
+        models_dir: PathBuf,
+        meetings_dir: PathBuf,
+        cache_dir: PathBuf,
+    ) -> Result<Self, String> {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(p) = std::env::var_os("MEETING_STUDIO_ENGINE_PYTHON") {
             candidates.push(PathBuf::from(p));
@@ -49,7 +56,7 @@ impl Launch {
             Some(python) => {
                 let python = std::path::absolute(&python).unwrap_or(python);
                 tracing::info!(python = %python.display(), "engine runtime found");
-                Ok(Self { python, models_dir, cache_dir })
+                Ok(Self { python, models_dir, meetings_dir, cache_dir })
             }
             None => Err(if cfg!(debug_assertions) {
                 "找不到 AI 引擎執行環境。開發環境請在 engine 資料夾執行 uv sync。".to_string()
@@ -75,6 +82,7 @@ impl Launch {
             .env("HF_HOME", self.models_dir.join("huggingface"))
             .env("TORCH_HOME", self.models_dir.join("torch"))
             .env("MEETING_ENGINE_MODELS_DIR", &self.models_dir)
+            .env("MEETING_ENGINE_MEETINGS_DIR", &self.meetings_dir)
             .env("MEETING_ENGINE_CACHE_DIR", &self.cache_dir);
         #[cfg(windows)]
         {

@@ -9,26 +9,16 @@ directory it configured (MEETING_ENGINE_MODELS_DIR).
 from __future__ import annotations
 
 import gc
-import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .errors import EngineError, invalid_params
+from .errors import EngineError, invalid_params, is_oom
+from .paths import model_path
 from .protocol import Context, require
 
 SAMPLE_RATE = 16_000
-
-
-def model_path(raw: str) -> Path:
-    root = os.environ.get("MEETING_ENGINE_MODELS_DIR")
-    if not root:
-        raise EngineError("CONFIG", "AI 引擎未設定模型資料夾")
-    path = Path(raw).resolve()
-    if not path.is_relative_to(Path(root).resolve()) or not path.is_dir():
-        raise invalid_params("path")
-    return path
 
 
 def synthetic_audio(seconds: float = 6.0):
@@ -44,11 +34,6 @@ def synthetic_audio(seconds: float = 6.0):
         tone = sum(np.sin(2 * np.pi * f0 * k * t) / k for k in range(1, 6))
         audio[mask] += 0.2 * tone[mask]
     return audio.astype("float32")
-
-
-def _is_oom(e: BaseException) -> bool:
-    text = str(e).lower()
-    return "out of memory" in text or type(e).__name__ == "OutOfMemoryError"
 
 
 def load_test(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
@@ -96,7 +81,7 @@ def _load_test(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     except EngineError:
         raise
     except Exception as e:  # noqa: BLE001 - classify, never echo library messages
-        if _is_oom(e):
+        if is_oom(e):
             raise EngineError(
                 "OUT_OF_MEMORY",
                 "顯示記憶體不足，無法載入此模型。請關閉其他佔用顯示卡的程式，或改用較小的模型或 CPU",

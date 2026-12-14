@@ -25,7 +25,7 @@ Meeting Studio AI 是 Windows 桌面應用程式，所有處理都在本機完�
 |---|---|---|
 | 前端 | 顯示、輸入驗證提示、依實測數據推薦模型（`lib/recommend.ts`） | 不直接存取檔案、資料庫、網路或 AI 引擎 |
 | Rust | 唯一的資料來源與權限邊界：資料庫、檔案、下載、行程管理、作業排程 | 不做 AI 推論 |
-| Python 引擎 | 推論：語音辨識、講者分離、對齊、相容性測試、模型載入測試 | 不連網路、不讀寫資料庫、不決定流程 |
+| Python 引擎 | 推論：語音辨識、講者分離、對齊、逐字稿組裝與正規化、相容性測試、模型載入測試 | 不連網路、不讀寫資料庫、不決定流程；只讀寫 App 指定的模型與會議資料夾 |
 | Ollama | 摘要用的語言模型 | 只透過 127.0.0.1 存取 |
 
 ## Rust 模組（`src-tauri/src/`）
@@ -42,7 +42,8 @@ Meeting Studio AI 是 Windows 桌面應用程式，所有處理都在本機完�
 | `models/` | 模型目錄（`catalog.rs`）、Hugging Face 下載與校驗（`hf.rs`）、狀態與預設模型（`mod.rs`） |
 | `hardware/` | CPU、記憶體、顯示卡（DXGI + NVML）、磁碟、即時使用量 |
 | `ollama.rs` | Ollama 狀態、模型下載與刪除 |
-| `ffmpeg.rs` | 尋找並驗證 FFmpeg（環境變數 → 隨附 → 開發用 `.tools` → PATH） |
+| `ffmpeg.rs` | 尋找並驗證 FFmpeg（環境變數 → 隨附 → 開發用 `.tools` → PATH）；ffprobe 讀檔、轉成辨識用音訊 |
+| `meetings/` | 音訊匯入（`mod.rs`）、轉錄作業（`pipeline.rs`）、逐字稿寫入（`store.rs`） |
 | `credentials.rs` | Hugging Face Token，存在 Windows 認證管理員 |
 | `logging.rs` | 每日輪替的紀錄檔 |
 
@@ -78,6 +79,29 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 - 取消：執行中的作業設取消旗標，由 handler 在安全點結束；排隊中的直接取消。
 - 重試保留 checkpoint，從中斷處繼續。handler panic 時作業標為失敗（`INTERNAL`），佇列繼續運作。
 - 啟動時，上次仍在執行的作業改為 `interrupted`，由使用者按「繼續」。
+
+## 轉錄管線
+
+匯入（`meeting_import`）：
+
+1. ffprobe 讀格式、聲道、標頭長度；計算 SHA-256。`audio_inspect` 先回報同一檔案是否已匯入過，由使用者決定是否繼續。
+2. 原始檔**複製**到 `meetings/<id>/audio/original.<副檔名>`，之後不再修改。
+3. 建立會議，排入轉錄作業（GPU 通道）。
+
+轉錄作業依序執行下列階段，每完成一個就記入作業的 checkpoint；重試時從第一個未完成的階段繼續，`transcribe` 內部也能從最後完成的片段繼續。中間檔都在 `meetings/<id>/work/`，可以重建。
+
+| 階段 | 執行者 | 內容 |
+|---|---|---|
+| `prepare` | FFmpeg | 取第一條音軌（或指定聲道），`highpass=80` + `loudnorm`，轉 16 kHz 單聲道 WAV。以解碼長度為準，與標頭差超過 2% 時加上警告 |
+| `transcribe` | 引擎 | VAD + 逐段語音辨識。裝置由相容性測試決定；尚未測試時作業會先執行一次 |
+| `align` | 引擎 | 字詞時間對齊。沒有模型、語言不支援或失敗時改用辨識模型的時間點，記為警告 |
+| `diarize` | 引擎 | 講者分離。沒有模型時整份逐字稿為單一講者，記為警告；執行失敗則作業失敗（已完成的辨識保留） |
+| `assemble` | 引擎 | 依字詞指派講者並在換人處切段；不到 1 秒或 2 個字的碎片併入相鄰段；沒有講者覆蓋的字給時間最近的講者；標示疑似幻覺（字幕套語、重複）但不刪除；OpenCC s2twp 與字典（日文、韓文不轉換）；更敏感的第二道 VAD 聽到、卻沒有任何段落涵蓋且高於底噪的 3 秒以上區段，插入空白段落並標示「可能漏辨識」 |
+| `save` | SQLite | 一個交易內寫入新的逐字稿版本、講者與段落，設為目前版本 |
+
+- 警告（沒有對齊模型、檔案長度不符、可能漏辨識……）存在逐字稿版本的 `settings_json.warnings`，不讓作業失敗。
+- 各階段回報的計數、耗時與顯示記憶體用量存在 `settings_json.stages`。
+- 端到端測試：`MEETING_STUDIO_E2E_AUDIO=<檔案> cargo test --lib e2e_transcribe -- --ignored --nocapture`（使用 App 資料夾中已下載的模型，其餘寫入暫存資料夾；途中取消一次再繼續，驗證 checkpoint；只印出指標）。
 
 ## AI 引擎
 

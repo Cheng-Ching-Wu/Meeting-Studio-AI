@@ -2,25 +2,37 @@
 // Meeting library (F-10): list / card views, full-text search over titles,
 // the current transcript and the current summary, and filters.
 import { computed, onMounted, ref, watch } from "vue";
-import { RouterLink } from "vue-router";
+import { RouterLink, useRouter } from "vue-router";
+import { toast } from "vue-sonner";
 import { useLocalStorage, watchDebounced } from "@vueuse/core";
 import {
+  Archive,
+  ArchiveRestore,
   AudioLines,
+  Copy,
   FileText,
   Filter as FilterIcon,
   LayoutGrid,
   List,
+  MoreHorizontal,
+  Pencil,
   Plus,
   Search,
   Sparkles,
   Star,
+  Tag,
+  Trash2,
   Users,
   X,
 } from "@lucide/vue";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
+import MeetingDeleteDialog from "@/components/history/MeetingDeleteDialog.vue";
+import MeetingEditDialog from "@/components/history/MeetingEditDialog.vue";
+import TagsAddDialog from "@/components/history/TagsAddDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -30,22 +42,28 @@ import { formatClock, formatDurationLong } from "@/lib/format";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import {
   activeFilterCount,
+  batchFlag,
   canGenerateSummary,
   dateRangeProblem,
   highlightParts,
   HIT_SOURCE_LABEL,
+  groupByDate,
+  keepListed,
+  localTime,
   meetingRoute,
   NO_FILTERS,
+  selectionState,
   SUMMARY_STATUS_LABEL,
   toQuery,
   type LibraryFilters,
 } from "@/lib/library";
 import { MEETING_STATUS_LABEL } from "@/lib/meetings";
 import { useJobsStore } from "@/stores/jobs";
-import type { LibraryItem, SummaryStatus, TagCount, TranscriptStatus } from "@/types/backend";
+import type { DeleteReport, LibraryItem, SummaryStatus, TagCount, TranscriptStatus } from "@/types/backend";
 
 const LIMIT = 200;
 const jobs = useJobsStore();
+const router = useRouter();
 const view = useLocalStorage<"list" | "cards">("history.view", "list");
 const filters = ref<LibraryFilters>({ ...NO_FILTERS, tags: [], transcriptStatus: [], summaryStatus: [] });
 const items = ref<LibraryItem[] | null>(null);
@@ -73,6 +91,7 @@ async function load() {
     total.value = page.total;
     tags.value = tagList;
     searched.value = query.text ?? "";
+    selected.value = keepListed(selected.value, page.items.map((m) => m.id));
     error.value = null;
   } catch (e) {
     if (mine === attempt) error.value = e instanceof IpcError ? e.message : "無法讀取會議清單";
@@ -124,6 +143,83 @@ const summaryLine = computed(() => {
   const what = searching.value ? `找到 ${total.value} 場符合「${searched.value}」的會議` : `共 ${total.value} 場會議`;
   return total.value > n ? `${what}，顯示前 ${n} 場` : what;
 });
+// -- selection and actions -----------------------------------------------------
+const selected = ref(new Set<string>());
+const shownIds = computed(() => (items.value ?? []).map((m) => m.id));
+const selection = computed(() => selectionState(shownIds.value, selected.value));
+const picked = computed(() => (items.value ?? []).filter((m) => selected.value.has(m.id)));
+function pick(id: string, on: boolean) {
+  const next = new Set(selected.value);
+  if (on) next.add(id);
+  else next.delete(id);
+  selected.value = next;
+}
+function pickAll(on: boolean) {
+  selected.value = on ? new Set(shownIds.value) : new Set();
+}
+
+const busy = ref(false);
+async function run(action: () => Promise<unknown>, failure: string, success?: string) {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await action();
+    if (success) toast.success(success);
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : failure);
+  } finally {
+    busy.value = false;
+    await load();
+  }
+}
+
+function setFlags(ids: string[], flags: { favorite?: boolean; archived?: boolean }, success?: string) {
+  void run(() => ipc.meetingsSetFlags(ids, flags), "無法更新會議", success);
+}
+function batchFavorite() {
+  const on = batchFlag(picked.value, "isFavorite");
+  setFlags([...selected.value], { favorite: on }, on ? "已加入我的最愛" : "已移出我的最愛");
+}
+function batchArchive() {
+  const on = batchFlag(picked.value, "isArchived");
+  setFlags([...selected.value], { archived: on }, on ? `已封存 ${selected.value.size} 場會議` : `已取消封存 ${selected.value.size} 場會議`);
+}
+function archiveOne(m: LibraryItem) {
+  setFlags([m.id], { archived: !m.isArchived }, m.isArchived ? "已取消封存" : "已封存，可在篩選中選「只看封存」找到");
+}
+
+function duplicate(m: LibraryItem) {
+  void run(async () => {
+    const id = await ipc.meetingDuplicate(m.id);
+    toast.success(`已建立「${m.title}」的副本`, {
+      description: "副本與原會議共用音訊檔，不會多占空間。",
+      action: { label: "開啟", onClick: () => void router.push({ name: "meeting", params: { id } }) },
+    });
+  }, "無法複製會議");
+}
+
+const editing = ref<LibraryItem | null>(null);
+const deleteIds = ref<string[]>([]);
+const tagIds = ref<string[]>([]);
+function onSaved() {
+  editing.value = null;
+  tagIds.value = [];
+  void load();
+}
+function onDeleted(r: DeleteReport) {
+  deleteIds.value = [];
+  toast.success(`已刪除 ${r.deleted} 場會議`, {
+    description: r.filesPending ? `${r.filesPending} 個檔案正被其他程式使用，會在下次啟動時再刪除。` : undefined,
+  });
+  void load();
+}
+
+/** Date sections when sorted by date; one unlabelled section otherwise. */
+const grouped = computed(() => filters.value.sort !== "title");
+const groups = computed(() =>
+  grouped.value ? groupByDate(items.value ?? []) : [{ date: "all", label: "", items: items.value ?? [] }],
+);
+
 const nothingAtAll = computed(() => items.value?.length === 0 && !searching.value && filterCount.value === 0);
 </script>
 
@@ -270,7 +366,35 @@ const nothingAtAll = computed(() => items.value?.length === 0 && !searching.valu
         <Button size="sm" as-child><RouterLink :to="{ name: 'new-meeting' }">新增會議</RouterLink></Button>
       </EmptyState>
       <template v-else>
-        <p class="mb-3 text-xs text-muted-foreground" role="status">{{ summaryLine }}</p>
+        <div class="mb-3 flex min-h-8 flex-wrap items-center gap-2">
+          <label v-if="items.length" class="flex items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              class="accent-primary"
+              aria-label="全選"
+              :checked="selection === 'all'"
+              :indeterminate="selection === 'some'"
+              @change="pickAll(checked($event))"
+            />
+          </label>
+          <template v-if="selected.size">
+            <span class="text-xs font-medium" role="status">已選 {{ selected.size }} 場</span>
+            <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="batchFavorite">
+              <Star class="size-3.5" aria-hidden="true" />{{ batchFlag(picked, "isFavorite") ? "加入最愛" : "移出最愛" }}
+            </Button>
+            <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="batchArchive">
+              <Archive class="size-3.5" aria-hidden="true" />{{ batchFlag(picked, "isArchived") ? "封存" : "取消封存" }}
+            </Button>
+            <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="tagIds = [...selected]">
+              <Tag class="size-3.5" aria-hidden="true" />加標籤
+            </Button>
+            <Button variant="ghost" size="sm" class="h-7 px-2 text-xs text-destructive hover:text-destructive" :disabled="busy" @click="deleteIds = [...selected]">
+              <Trash2 class="size-3.5" aria-hidden="true" />刪除
+            </Button>
+            <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="pickAll(false)">取消選取</Button>
+          </template>
+          <p v-else class="text-xs text-muted-foreground" role="status">{{ summaryLine }}</p>
+        </div>
         <EmptyState
           v-if="!items.length"
           :icon="Search"
@@ -280,15 +404,41 @@ const nothingAtAll = computed(() => items.value?.length === 0 && !searching.valu
           <Button v-if="filterCount" size="sm" variant="outline" @click="clearFilters">清除篩選</Button>
         </EmptyState>
 
-        <ul :class="view === 'cards' ? 'grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-3' : 'divide-y divide-border'">
+        <section v-for="g in groups" :key="g.date" class="mb-5 last:mb-0" :aria-label="g.label || '會議'">
+        <h2
+          v-if="g.label"
+          class="sticky top-0 z-10 mb-1 flex items-baseline gap-2 border-b border-border bg-background/95 py-1.5 text-xs font-medium backdrop-blur"
+        >
+          {{ g.label }}
+          <span v-if="g.label !== g.date" class="font-normal text-muted-foreground">{{ g.date }}</span>
+          <span class="font-normal text-muted-foreground">· {{ g.items.length }} 場</span>
+        </h2>
+        <ul :class="view === 'cards' ? 'grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-3 pt-2' : 'divide-y divide-border'">
           <li
-            v-for="m in items"
+            v-for="m in g.items"
             :key="m.id"
             class="flex min-w-0 flex-col gap-1.5"
             :class="view === 'cards' ? 'rounded-lg border border-border p-4' : 'px-2 py-3'"
           >
             <div class="flex min-w-0 items-start gap-2">
-              <Star v-if="m.isFavorite" class="mt-0.5 size-4 shrink-0 fill-current text-warning" aria-label="我的最愛" />
+              <input
+                type="checkbox"
+                class="mt-1 shrink-0 accent-primary"
+                :aria-label="`選取「${m.title}」`"
+                :checked="selected.has(m.id)"
+                @change="pick(m.id, checked($event))"
+              />
+              <button
+                type="button"
+                class="mt-0.5 shrink-0 rounded text-muted-foreground hover:text-warning focus-visible:outline-2 focus-visible:outline-ring"
+                :class="m.isFavorite ? 'text-warning' : ''"
+                :aria-label="m.isFavorite ? '移出我的最愛' : '加入我的最愛'"
+                :aria-pressed="m.isFavorite"
+                :disabled="busy"
+                @click="setFlags([m.id], { favorite: !m.isFavorite })"
+              >
+                <Star class="size-4" :class="m.isFavorite ? 'fill-current' : ''" aria-hidden="true" />
+              </button>
               <RouterLink
                 :to="meetingRoute(m, undefined, searched)"
                 class="min-w-0 flex-1 truncate text-sm font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring"
@@ -299,10 +449,27 @@ const nothingAtAll = computed(() => items.value?.length === 0 && !searching.valu
                 </template>
               </RouterLink>
               <Badge v-if="m.isArchived" variant="outline" class="shrink-0 font-normal">已封存</Badge>
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <Button variant="ghost" size="icon" class="-my-1 size-7 shrink-0" :aria-label="`「${m.title}」的更多操作`">
+                    <MoreHorizontal class="size-4" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem @select="editing = m"><Pencil class="size-4" aria-hidden="true" />編輯資訊</DropdownMenuItem>
+                  <DropdownMenuItem :disabled="busy" @select="duplicate(m)"><Copy class="size-4" aria-hidden="true" />建立副本</DropdownMenuItem>
+                  <DropdownMenuItem :disabled="busy" @select="archiveOne(m)">
+                    <component :is="m.isArchived ? ArchiveRestore : Archive" class="size-4" aria-hidden="true" />{{ m.isArchived ? "取消封存" : "封存" }}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" @select="deleteIds = [m.id]"><Trash2 class="size-4" aria-hidden="true" />刪除…</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <span>{{ m.meetingDate }}</span>
+              <span v-if="grouped" :title="`加入時間 ${m.createdAt}`">{{ localTime(m.createdAt) }}</span>
+              <span v-else>{{ m.meetingDate }}</span>
               <span v-if="m.durationMs">{{ formatDurationLong(m.durationMs) }}</span>
               <span v-if="m.speakerCount" class="inline-flex items-center gap-1"><Users class="size-3" aria-hidden="true" />{{ m.speakerCount }} 位講者</span>
               <span :class="TONE[m.transcriptStatus]">{{ MEETING_STATUS_LABEL[m.transcriptStatus] }}</span>
@@ -336,7 +503,11 @@ const nothingAtAll = computed(() => items.value?.length === 0 && !searching.valu
             </div>
           </li>
         </ul>
+        </section>
       </template>
     </div>
+    <MeetingEditDialog :meeting="editing" @saved="onSaved" @close="editing = null" />
+    <TagsAddDialog :ids="tagIds" @saved="onSaved" @close="tagIds = []" />
+    <MeetingDeleteDialog :ids="deleteIds" @deleted="onDeleted" @close="deleteIds = []" />
   </div>
 </template>

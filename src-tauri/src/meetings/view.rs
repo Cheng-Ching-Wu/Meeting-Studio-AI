@@ -40,6 +40,7 @@ pub struct MeetingSummary {
     pub is_archived: bool,
     /// The workspace tab last open: 'transcript' or 'summary'.
     pub last_tab: String,
+    pub notes: Option<String>,
 }
 
 /// Columns read by [`summary_from_row`]; anything a caller appends starts at
@@ -47,8 +48,8 @@ pub struct MeetingSummary {
 pub(super) const SUMMARY_COLUMNS: &str = "m.id, m.title, m.meeting_date, m.duration_ms, m.transcript_status, m.created_at,
      (SELECT group_concat(t.name, char(31)) FROM meeting_tags mt JOIN tags t ON t.id = mt.tag_id
        WHERE mt.meeting_id = m.id),
-     m.summary_status, m.is_favorite, m.is_archived, m.last_tab";
-pub(super) const SUMMARY_COLUMN_COUNT: usize = 11;
+     m.summary_status, m.is_favorite, m.is_archived, m.last_tab, m.notes";
+pub(super) const SUMMARY_COLUMN_COUNT: usize = 12;
 
 pub(super) fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary> {
     let tags: Option<String> = r.get(6)?;
@@ -66,6 +67,7 @@ pub(super) fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Meetin
         is_favorite: r.get(8)?,
         is_archived: r.get(9)?,
         last_tab: r.get(10)?,
+        notes: r.get(11)?,
     })
 }
 

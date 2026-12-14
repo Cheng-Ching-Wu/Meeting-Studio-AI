@@ -119,3 +119,64 @@ export function routeTab(value: unknown, fallback: WorkspaceTab): WorkspaceTab {
 export function canGenerateSummary(item: Pick<LibraryItem, "transcriptStatus" | "summaryStatus">): boolean {
   return item.transcriptStatus === "done" && (item.summaryStatus === "none" || item.summaryStatus === "failed");
 }
+
+/** For a 「select all」 checkbox: none, some or all of the shown ids picked. */
+export function selectionState(shown: string[], selected: ReadonlySet<string>): "none" | "some" | "all" {
+  const n = shown.filter((id) => selected.has(id)).length;
+  return n === 0 ? "none" : n === shown.length ? "all" : "some";
+}
+
+/** Drops picked ids that are no longer listed (after a filter or delete). */
+export function keepListed(selected: ReadonlySet<string>, shown: string[]): Set<string> {
+  const listed = new Set(shown);
+  return new Set([...selected].filter((id) => listed.has(id)));
+}
+
+/** What a batch flag action does, given the picked meetings: favourite all unless all already are. */
+export function batchFlag(items: Pick<LibraryItem, "isFavorite" | "isArchived">[], flag: "isFavorite" | "isArchived"): boolean {
+  return !items.every((i) => i[flag]);
+}
+
+export interface DateGroup<T> {
+  /** YYYY-MM-DD */
+  date: string;
+  label: string;
+  items: T[];
+}
+
+const WEEKDAY = ["日", "一", "二", "三", "四", "五", "六"];
+
+function localDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** 「今天」「昨天」「12 月 10 日（週四）」, with the year when it is not this year. */
+export function dateGroupLabel(date: string, now = new Date()): string {
+  const [y, m, d] = date.split("-").map(Number);
+  if (!y || !m || !d) return date;
+  const today = localDate(now);
+  const yesterday = localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  if (date === today) return "今天";
+  if (date === yesterday) return "昨天";
+  const weekday = WEEKDAY[new Date(y, m - 1, d).getDay()];
+  const day = `${m} 月 ${d} 日（週${weekday}）`;
+  return y === now.getFullYear() ? day : `${y} 年 ${day}`;
+}
+
+/** Consecutive items with the same meeting date, in the order given. */
+export function groupByDate<T extends { meetingDate: string }>(items: T[], now = new Date()): DateGroup<T>[] {
+  const groups: DateGroup<T>[] = [];
+  for (const item of items) {
+    const last = groups[groups.length - 1];
+    if (last && last.date === item.meetingDate) last.items.push(item);
+    else groups.push({ date: item.meetingDate, label: dateGroupLabel(item.meetingDate, now), items: [item] });
+  }
+  return groups;
+}
+
+/** Local 「HH:mm」 of an ISO timestamp, e.g. when the meeting was added. */
+export function localTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}

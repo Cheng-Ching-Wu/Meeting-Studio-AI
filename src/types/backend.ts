@@ -322,6 +322,39 @@ export interface MeetingSummary {
   isArchived: boolean;
   /** The workspace tab last open. */
   lastTab: WorkspaceTab;
+  notes: string | null;
+}
+
+export interface MeetingUpdate {
+  title: string;
+  /** YYYY-MM-DD */
+  meetingDate: string;
+  tags: string[];
+  notes: string | null;
+}
+
+export interface PlannedFile {
+  /** Relative to the data folder. */
+  path: string;
+  sizeBytes: number;
+}
+
+export interface DeletePlan {
+  meetingCount: number;
+  titles: string[];
+  files: PlannedFile[];
+  totalBytes: number;
+  /** Files kept because a duplicate still uses them. */
+  sharedKept: number;
+  /** Titles with a queued or running job: they cannot be deleted yet. */
+  busy: string[];
+}
+
+export interface DeleteReport {
+  deleted: number;
+  filesRemoved: number;
+  /** Could not be removed now; retried at the next start. */
+  filesPending: number;
 }
 
 export type SummaryStatus = "none" | "queued" | "processing" | "done" | "failed" | "stale";

@@ -7,6 +7,8 @@ import type {
   AppFolder,
   AppInfo,
   AudioInspection,
+  DeletePlan,
+  DeleteReport,
   DictionaryApply,
   DictionaryPreview,
   EngineInfo,
@@ -22,6 +24,7 @@ import type {
   MeetingDetail,
   MeetingLanguage,
   MeetingSummary,
+  MeetingUpdate,
   ModelView,
   OllamaStatus,
   OverviewStats,
@@ -120,6 +123,14 @@ export const ipc = {
   meetingsSearch: (query: LibraryQuery) => call<LibraryPage>("meetings_search", { query }),
   tagsList: () => call<TagCount[]>("tags_list"),
   meetingSetLastTab: (meetingId: string, tab: WorkspaceTab) => call<void>("meeting_set_last_tab", { meetingId, tab }),
+  meetingUpdate: (id: string, update: MeetingUpdate) => call<void>("meeting_update", { id, update }),
+  meetingsSetFlags: (ids: string[], flags: { favorite?: boolean; archived?: boolean }) =>
+    call<number>("meetings_set_flags", { ids, ...flags }),
+  meetingsAddTags: (ids: string[], tags: string[]) => call<void>("meetings_add_tags", { ids, tags }),
+  /** Returns the copy's id; audio files are shared with the original. */
+  meetingDuplicate: (id: string) => call<string>("meeting_duplicate", { id }),
+  meetingsDeletePreview: (ids: string[]) => call<DeletePlan>("meetings_delete_preview", { ids }),
+  meetingsDelete: (ids: string[]) => call<DeleteReport>("meetings_delete", { ids }),
   meetingGet: (id: string) => call<MeetingDetail>("meeting_get", { id }),
   /** The current transcript version; null while there is none. */
   transcriptGet: (meetingId: string) => call<Transcript | null>("transcript_get", { meetingId }),

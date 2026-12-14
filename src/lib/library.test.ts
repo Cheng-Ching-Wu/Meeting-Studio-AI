@@ -2,8 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { LibraryItem } from "@/types/backend";
 import {
   activeFilterCount,
+  batchFlag,
+  keepListed,
+  selectionState,
   canGenerateSummary,
+  dateGroupLabel,
   dateRangeProblem,
+  groupByDate,
+  localTime,
   highlightParts,
   meetingRoute,
   NO_FILTERS,
@@ -23,6 +29,7 @@ const item: LibraryItem = {
   isFavorite: false,
   isArchived: false,
   lastTab: "summary",
+  notes: null,
   speakerCount: 3,
   summaryPreview: null,
   hit: { source: "segment", count: 2, snippet: "…延後一週…", segmentId: "s9", startMs: 1000 },
@@ -76,5 +83,42 @@ describe("library", () => {
     expect(canGenerateSummary({ transcriptStatus: "processing", summaryStatus: "none" })).toBe(false);
     expect(canGenerateSummary({ transcriptStatus: "done", summaryStatus: "done" })).toBe(false);
     expect(canGenerateSummary({ transcriptStatus: "done", summaryStatus: "failed" })).toBe(true);
+  });
+
+  it("tracks the selection against what is listed", () => {
+    expect(selectionState(["a", "b"], new Set())).toBe("none");
+    expect(selectionState(["a", "b"], new Set(["b", "x"]))).toBe("some");
+    expect(selectionState(["a", "b"], new Set(["a", "b"]))).toBe("all");
+    expect(selectionState([], new Set(["a"]))).toBe("none");
+    expect([...keepListed(new Set(["a", "x"]), ["a", "b"])]).toEqual(["a"]);
+  });
+
+  it("batch flags turn on unless all picked already have them", () => {
+    expect(batchFlag([{ isFavorite: true, isArchived: false }, { isFavorite: false, isArchived: false }], "isFavorite")).toBe(true);
+    expect(batchFlag([{ isFavorite: true, isArchived: true }], "isFavorite")).toBe(false);
+    expect(batchFlag([{ isFavorite: true, isArchived: true }], "isArchived")).toBe(false);
+  });
+
+  it("labels date groups relative to today", () => {
+    const now = new Date(2026, 11, 14, 10, 0);
+    expect(dateGroupLabel("2026-12-14", now)).toBe("今天");
+    expect(dateGroupLabel("2026-12-13", now)).toBe("昨天");
+    expect(dateGroupLabel("2026-12-10", now)).toBe("12 月 10 日（週四）");
+    expect(dateGroupLabel("2025-12-31", now)).toBe("2025 年 12 月 31 日（週三）");
+    expect(dateGroupLabel("bad", now)).toBe("bad");
+    // Yesterday across a month boundary.
+    expect(dateGroupLabel("2026-11-30", new Date(2026, 11, 1))).toBe("昨天");
+  });
+
+  it("groups consecutive meetings by date, keeping order", () => {
+    const rows = [{ meetingDate: "2026-12-14", id: 1 }, { meetingDate: "2026-12-14", id: 2 }, { meetingDate: "2026-12-01", id: 3 }];
+    const groups = groupByDate(rows, new Date(2026, 11, 14));
+    expect(groups.map((g) => [g.label, g.items.map((i) => i.id)])).toEqual([["今天", [1, 2]], ["12 月 1 日（週二）", [3]]]);
+  });
+
+  it("shows local time of a timestamp", () => {
+    const iso = new Date(2026, 11, 14, 9, 5).toISOString();
+    expect(localTime(iso)).toBe("09:05");
+    expect(localTime("nope")).toBe("");
   });
 });

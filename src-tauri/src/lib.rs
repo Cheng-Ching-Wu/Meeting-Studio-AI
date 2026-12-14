@@ -47,6 +47,13 @@ pub fn run() {
                 tracing::error!(code = e.code(), "database open failed: {e:?}");
                 Box::<dyn std::error::Error>::from(e.to_string())
             })?);
+            // Files an earlier delete could not remove (locked at the time).
+            let (retry_paths, retry_db) = (paths.clone(), db.clone());
+            std::thread::spawn(move || match meetings::manage::retry_pending_deletions(&retry_paths, &retry_db) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(files = n, "pending deletions removed"),
+                Err(e) => tracing::warn!(code = e.code(), "pending deletions retry failed: {e}"),
+            });
 
             let launch = Launch::resolve(
                 app.path().resource_dir().ok().as_deref(),
@@ -139,6 +146,12 @@ pub fn run() {
             commands::meetings_search,
             commands::tags_list,
             commands::meeting_set_last_tab,
+            commands::meeting_update,
+            commands::meetings_set_flags,
+            commands::meetings_add_tags,
+            commands::meeting_duplicate,
+            commands::meetings_delete_preview,
+            commands::meetings_delete,
             commands::meeting_get,
             commands::transcript_get,
             commands::summary_generate,

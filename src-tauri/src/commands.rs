@@ -14,6 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
 use crate::meetings::library::{self, LibraryPage, LibraryQuery, TagCount};
+use crate::meetings::manage::{self, DeletePlan, DeleteReport, MeetingUpdate};
 use crate::meetings::retranscribe::{self, RetranscribeApply, RetranscribePreview};
 use crate::meetings::segments::{self, SegmentsReplace};
 use crate::meetings::speakers::{self, SegmentSpeaker, SpeakerMerge, SpeakerUpdate};
@@ -405,6 +406,48 @@ pub async fn tags_list(state: State<'_, AppState>) -> AppResult<Vec<TagCount>> {
 pub async fn meeting_set_last_tab(state: State<'_, AppState>, meeting_id: String, tab: String) -> AppResult<()> {
     let db = state.db.clone();
     blocking("會議分頁記錄", move || db.with(|c| library::set_last_tab(c, &meeting_id, &tab))).await
+}
+
+#[tauri::command]
+pub async fn meeting_update(state: State<'_, AppState>, id: String, update: MeetingUpdate) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("會議資訊儲存", move || db.with(|c| manage::update(c, &id, &update))).await
+}
+
+#[tauri::command]
+pub async fn meetings_set_flags(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    favorite: Option<bool>,
+    archived: Option<bool>,
+) -> AppResult<usize> {
+    let db = state.db.clone();
+    blocking("會議標記", move || db.with(|c| manage::set_flags(c, &ids, favorite, archived))).await
+}
+
+#[tauri::command]
+pub async fn meetings_add_tags(state: State<'_, AppState>, ids: Vec<String>, tags: Vec<String>) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("加入標籤", move || db.with(|c| manage::add_tags(c, &ids, &tags))).await
+}
+
+/// Returns the new meeting's id. Audio files are shared with the original.
+#[tauri::command]
+pub async fn meeting_duplicate(state: State<'_, AppState>, id: String) -> AppResult<String> {
+    let db = state.db.clone();
+    blocking("複製會議", move || db.with(|c| manage::duplicate(c, &id))).await
+}
+
+#[tauri::command]
+pub async fn meetings_delete_preview(state: State<'_, AppState>, ids: Vec<String>) -> AppResult<DeletePlan> {
+    let (db, paths) = (state.db.clone(), state.paths.clone());
+    blocking("刪除前檢查", move || db.with(|c| manage::delete_plan(&paths, c, &ids))).await
+}
+
+#[tauri::command]
+pub async fn meetings_delete(state: State<'_, AppState>, ids: Vec<String>) -> AppResult<DeleteReport> {
+    let (db, paths) = (state.db.clone(), state.paths.clone());
+    blocking("刪除會議", move || manage::delete(&paths, &db, &ids)).await
 }
 
 #[tauri::command]

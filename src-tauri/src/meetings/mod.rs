@@ -6,6 +6,7 @@
 //! `meetings/<id>/work/` and can be rebuilt.
 
 pub mod library;
+pub mod manage;
 pub mod pipeline;
 pub mod retranscribe;
 pub mod segments;

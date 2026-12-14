@@ -802,3 +802,130 @@ export interface RestoreResult {
   message: string;
   kept: string | null;
 }
+
+// ---- Recording (F-04) ----
+
+export type RecordingTrack = "mic" | "system";
+
+/** `{ kind: "default" }` follows the Windows default device. */
+export type DeviceChoice = { kind: "default" } | { kind: "id"; id: string };
+
+export interface AudioDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface DeviceList {
+  microphones: AudioDevice[];
+  /** Playback devices; recording one captures what it plays. */
+  outputs: AudioDevice[];
+}
+
+export interface RecordingStartRequest {
+  /** null: do not record this track. */
+  mic: DeviceChoice | null;
+  system: DeviceChoice | null;
+}
+
+export interface MonitorLevel {
+  track: RecordingTrack;
+  deviceName: string;
+  /** 0..1, since the previous event. */
+  peak: number;
+  rms: number;
+  deviceLost: boolean;
+}
+
+export interface MonitorFailure {
+  track: RecordingTrack;
+  code: string;
+  message: string;
+}
+
+export interface RecordingTrackStats {
+  frames: number;
+  filledFrames: number;
+  gaps: number;
+  overlaps: number;
+  chunks: number;
+}
+
+export interface RecordingTrackStatus {
+  track: RecordingTrack;
+  device: AudioDevice;
+  sampleRate: number;
+  channels: number;
+  peak: number;
+  rms: number;
+  stats: RecordingTrackStats;
+  droppedPackets: number;
+  xruns: number;
+  deviceLost: boolean;
+  realtimeDenied: boolean;
+  error: string | null;
+}
+
+export interface LostTrack {
+  track: RecordingTrack;
+  deviceName: string;
+  followsDefault: boolean;
+}
+
+export interface RecordingInterruption {
+  tracks: LostTrack[];
+  message: string;
+}
+
+export interface RecordingView {
+  sessionId: string;
+  startedAt: string;
+  paused: boolean;
+  /** Pauses excluded. */
+  recordedMs: number;
+  tracks: RecordingTrackStatus[];
+  interruption: RecordingInterruption | null;
+  diskFreeBytes: number | null;
+  diskLow: boolean;
+  bytesPerHour: number;
+}
+
+export interface RecordingTrackReport {
+  track: RecordingTrack;
+  device: AudioDevice;
+  summary: { recordedNs: number; sampleRate: number; channels: number; stats: RecordingTrackStats } | null;
+  droppedPackets: number;
+  xruns: number;
+  deviceLost: boolean;
+  realtimeDenied: boolean;
+  error: string | null;
+}
+
+export interface RecordingStopReport {
+  sessionId: string;
+  recordedMs: number;
+  tracks: RecordingTrackReport[];
+  reason: string | null;
+}
+
+export interface RecordingNotice {
+  kind: string;
+  message: string;
+  report: RecordingStopReport;
+}
+
+/** An unfinished (stopped or interrupted) recording. */
+export interface RecordingSession {
+  id: string;
+  meetingId: string;
+  status: string;
+  startedAt: string;
+  recordedMs: number;
+}
+
+export interface RecoveredTrack {
+  track: RecordingTrack;
+  chunks: number;
+  frames: number;
+  durationMs: number;
+}

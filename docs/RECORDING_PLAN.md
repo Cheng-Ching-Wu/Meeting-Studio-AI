@@ -1,6 +1,6 @@
 # 會議錄音（F-04）實作規劃
 
-狀態：**4a 擷取核心已實作**（等待第 10 節硬體驗證）；4b、4c 尚未開始。第 12 節的決定暫採建議值。
+狀態：**4a 擷取核心、4b 錄音頁與裝置處理已實作**（等待第 10 節硬體驗證）；4c 尚未開始。第 12 節的決定暫採建議值。
 規格來源：[DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) F-04；已知事實來自 [PHASE0_REPORT.md](PHASE0_REPORT.md) §4.6 與 `spikes/phase0/wasapi`。
 
 ## 1. 目標與範圍
@@ -266,7 +266,12 @@ CREATE TABLE recording_chunks (
 
 ### 4b 錄音頁與裝置處理（約 1 週）
 
-- 完整的錄音頁、同意提醒、暫停／繼續、音量計與波形事件、`IMMNotificationClient`、防睡眠、關閉視窗確認。
+- 完整的錄音頁、同意提醒、暫停／繼續、音量計與波形事件、`IMMNotificationClient`、防睡眠、關閉視窗確認。✅
+  - 後端 `recording/manager.rs`：每 100 ms 發 `recording://status`；分塊與每 10 秒的進度寫入資料庫；裝置中斷自動暫停並記入 `events_json`；按「繼續」時重開中斷的軌（「系統預設」改錄新的預設裝置），新的一段從新分塊開始、可換格式；`SetThreadExecutionState` 防睡眠；剩餘空間低於 1 GB 提示、低於 300 MB 自動停止並保留；寫檔失敗也自動停止。
+  - 開始前的試聽音量計（`Monitor`，不寫檔）。
+  - 裝置變更不另外實作 `IMMNotificationClient`，沿用 cpal 的偵測（見第 2 節）。
+  - 4c 之前，「停止」後的錄音列在錄音頁的「未完成的錄音」，可恢復（修復分塊）或捨棄。
+  - 設定頁新增「開始錄音前提醒取得與會者同意」開關；裝置選擇記在 `recording.mic_device`、`recording.system_device`。
 - 驗收：錄音中拔掉 USB 耳機會自動暫停並提示，接回後可繼續，兩軌仍同步；切換頁面不影響錄音。
 
 ### 4c 完成流程與辨識銜接（約 1 週）

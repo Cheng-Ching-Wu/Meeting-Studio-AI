@@ -128,8 +128,37 @@ pub fn run() {
             jobs.register(jobs::JobKind::Transcribe, Arc::new(meetings::pipeline::TranscribeJob(pipeline.clone())));
             jobs.start();
 
-            app.manage(AppState { paths, db, hardware: RwLock::new(None), engine, models, jobs, pipeline, summary_previews });
+            let handle = app.handle().clone();
+            let recording = recording::manager::RecordingManager::new(
+                paths.clone(),
+                db.clone(),
+                Arc::new(move |name: &str, payload: serde_json::Value| {
+                    let _ = handle.emit(name, payload);
+                }),
+            );
+
+            app.manage(AppState {
+                paths,
+                db,
+                hardware: RwLock::new(None),
+                engine,
+                models,
+                jobs,
+                pipeline,
+                summary_previews,
+                recording,
+            });
             Ok(())
+        })
+        // Closing the window while recording asks first (the page shows the
+        // dialog and calls recording_stop_and_exit to quit).
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<AppState>().recording.is_active()
+            {
+                api.prevent_close();
+                let _ = window.emit("recording://close-requested", ());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -219,12 +248,26 @@ pub fn run() {
             commands::meeting_rediarize,
             commands::segments_replace,
             commands::speaker_remove,
+            commands::recording_devices,
+            commands::recording_monitor_start,
+            commands::recording_monitor_stop,
+            commands::recording_start,
+            commands::recording_pause,
+            commands::recording_resume,
+            commands::recording_stop,
+            commands::recording_status,
+            commands::recording_stop_and_exit,
+            commands::recording_pending,
+            commands::recording_recover,
+            commands::recording_discard,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<AppState>() {
+                    // Close the chunks of a recording still running.
+                    state.recording.shutdown();
                     // Running jobs stay "running" and come back as interrupted next time.
                     state.jobs.shutdown();
                     state.engine.stop();

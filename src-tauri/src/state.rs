@@ -19,4 +19,5 @@ pub struct AppState {
     pub summary_previews: Arc<crate::summaries::PreviewCache>,
     /// Also used outside the job queue, to re-recognise one segment.
     pub pipeline: Arc<Pipeline>,
+    pub recording: Arc<crate::recording::manager::RecordingManager>,
 }

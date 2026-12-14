@@ -26,6 +26,9 @@ use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentE
 use crate::meetings::{self, AudioInspection, ImportRequest, SpeakerHint};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
+use crate::recording::capture::{self as rec_capture, DeviceChoice, DeviceList};
+use crate::recording::manager::{MonitorFailure, RecordingView, StartRequest, StopReport};
+use crate::recording::store::{self as rec_store, RecoveredTrack, SessionInfo};
 use crate::state::AppState;
 use crate::summaries::{self, PreviewRequest, PreviewView, SectionEdit, SummaryRequest, SummaryVersion, SummaryView};
 use crate::templates::{self, Template, TemplateInput};
@@ -880,6 +883,7 @@ pub async fn backup_inspect(path: String) -> AppResult<BackupInfo> {
 /// Unpacks and verifies the backup; it replaces the data at the next start.
 #[tauri::command]
 pub async fn restore_start(state: State<'_, AppState>, path: String) -> AppResult<JobView> {
+    no_active_recording(&state)?;
     let jobs = state.jobs.clone();
     blocking("準備還原", move || {
         no_active_jobs(&jobs)?;
@@ -919,6 +923,101 @@ pub fn restore_result_take(state: State<'_, AppState>) -> Option<RestoreResult> 
 #[tauri::command]
 pub fn app_restart(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     no_active_jobs(&state.jobs)?;
+    no_active_recording(&state)?;
     tracing::info!("restarting for restore");
     app.restart()
+}
+
+fn no_active_recording(state: &AppState) -> AppResult<()> {
+    if state.recording.is_active() {
+        return Err(AppError::coded("RECORDING_ACTIVE", "錄音進行中，請先停止錄音"));
+    }
+    Ok(())
+}
+
+// ---- Recording (F-04) ----
+
+#[tauri::command]
+pub async fn recording_devices() -> AppResult<DeviceList> {
+    blocking("讀取錄音裝置", rec_capture::list_devices).await
+}
+
+#[tauri::command]
+pub async fn recording_monitor_start(
+    state: State<'_, AppState>,
+    mic: Option<DeviceChoice>,
+    system: Option<DeviceChoice>,
+) -> AppResult<Vec<MonitorFailure>> {
+    let rec = state.recording.clone();
+    blocking("開啟試聽", move || rec.monitor_start(mic, system)).await
+}
+
+#[tauri::command]
+pub async fn recording_monitor_stop(state: State<'_, AppState>) -> AppResult<()> {
+    let rec = state.recording.clone();
+    blocking("關閉試聽", move || {
+        rec.monitor_stop();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn recording_start(state: State<'_, AppState>, request: StartRequest) -> AppResult<RecordingView> {
+    let rec = state.recording.clone();
+    blocking("開始錄音", move || rec.start(request)).await
+}
+
+#[tauri::command]
+pub async fn recording_pause(state: State<'_, AppState>) -> AppResult<RecordingView> {
+    let rec = state.recording.clone();
+    blocking("暫停錄音", move || rec.pause()).await
+}
+
+#[tauri::command]
+pub async fn recording_resume(state: State<'_, AppState>) -> AppResult<RecordingView> {
+    let rec = state.recording.clone();
+    blocking("繼續錄音", move || rec.resume()).await
+}
+
+#[tauri::command]
+pub async fn recording_stop(state: State<'_, AppState>) -> AppResult<StopReport> {
+    let rec = state.recording.clone();
+    blocking("停止錄音", move || rec.stop()).await
+}
+
+#[tauri::command]
+pub fn recording_status(state: State<'_, AppState>) -> Option<RecordingView> {
+    state.recording.status()
+}
+
+/// Close-window confirmation: stop (keeping the audio), then quit.
+#[tauri::command]
+pub async fn recording_stop_and_exit(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    let rec = state.recording.clone();
+    blocking("停止錄音", move || {
+        rec.shutdown();
+        Ok(())
+    })
+    .await?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn recording_pending(state: State<'_, AppState>) -> AppResult<Vec<SessionInfo>> {
+    let rec = state.recording.clone();
+    blocking("讀取未完成的錄音", move || rec.pending()).await
+}
+
+#[tauri::command]
+pub async fn recording_recover(state: State<'_, AppState>, id: String) -> AppResult<Vec<RecoveredTrack>> {
+    let (paths, db) = (state.paths.clone(), state.db.clone());
+    blocking("恢復錄音", move || rec_store::recover(&paths, &db, &id)).await
+}
+
+#[tauri::command]
+pub async fn recording_discard(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let (paths, db) = (state.paths.clone(), state.db.clone());
+    blocking("捨棄錄音", move || rec_store::discard(&paths, &db, &id)).await
 }

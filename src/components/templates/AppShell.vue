@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AppSidebar from "@/components/patterns/AppSidebar.vue";
 import StatusBar from "@/components/patterns/StatusBar.vue";
+import RecordingCloseDialog from "@/components/recording/RecordingCloseDialog.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { useRoute } from "vue-router";
@@ -22,6 +23,7 @@ const route = useRoute();
       </div>
       <StatusBar />
     </div>
+    <RecordingCloseDialog />
     <Toaster position="bottom-right" :theme="settings.resolvedTheme" rich-colors close-button />
   </TooltipProvider>
 </template>

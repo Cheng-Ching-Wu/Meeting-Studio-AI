@@ -65,6 +65,14 @@ pub fn create(c: &Connection, id: &str, meeting_id: &str, mic: Option<&DeviceInf
     Ok(())
 }
 
+pub fn set_devices(c: &Connection, id: &str, mic: Option<&DeviceInfo>, system: Option<&DeviceInfo>) -> AppResult<()> {
+    c.execute(
+        "UPDATE recording_sessions SET mic_device = ?2, system_device = ?3 WHERE id = ?1",
+        params![id, device_json(mic), device_json(system)],
+    )?;
+    Ok(())
+}
+
 /// Record a chunk being opened (`frames` None) or closed.
 pub fn record_chunk(c: &Connection, session_id: &str, meeting_id: &str, ev: &ChunkEvent) -> AppResult<()> {
     c.execute(

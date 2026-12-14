@@ -5,6 +5,7 @@
 //! real hardware without the app.
 
 pub mod capture;
+pub mod manager;
 pub mod session;
 pub mod store;
 pub mod wav;

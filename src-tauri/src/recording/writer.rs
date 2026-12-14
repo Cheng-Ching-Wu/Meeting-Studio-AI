@@ -71,6 +71,13 @@ impl Timeline {
         }
     }
 
+    /// The same timeline with its stop removed, for a writer that takes
+    /// over a track the old writer closed.
+    pub fn reopened(mut self) -> Self {
+        self.stop = None;
+        self
+    }
+
     /// Recorded nanoseconds at wall time `at`.
     pub fn position(&self, at: u64) -> u64 {
         let at = self.stop.map_or(at, |s| at.min(s));
@@ -220,7 +227,7 @@ pub struct Level {
 }
 
 impl Level {
-    fn add(&mut self, samples: &[f32]) {
+    pub fn add(&mut self, samples: &[f32]) {
         for &x in samples {
             self.peak = self.peak.max(x.abs());
             self.sum_sq += (x as f64) * (x as f64);
@@ -264,28 +271,44 @@ pub struct TrackWriterConfig<'a> {
     pub chunk_secs: u32,
     pub anchor_ns: u64,
     pub sink: ChunkSink,
+    /// Continue a track whose device was lost: same timeline, next chunk
+    /// number, counters carried over. The format may differ.
+    pub resume: Option<WriterResume>,
+}
+
+/// Where a finished writer left its track, for the writer that takes over.
+#[derive(Debug, Clone)]
+pub struct WriterResume {
+    pub timeline: Timeline,
+    pub next_pos: u64,
+    pub seq: u32,
+    pub stats: TrackStats,
 }
 
 impl TrackWriter {
     pub fn new(c: TrackWriterConfig) -> Self {
+        let (timeline, next_pos, seq, stats) = match c.resume {
+            Some(r) => (r.timeline, r.next_pos, r.seq, r.stats),
+            None => (Timeline::new(c.anchor_ns), 0, 0, TrackStats::default()),
+        };
         Self {
             track: c.track,
             sample_rate: c.sample_rate,
             channels: c.channels,
-            timeline: Timeline::new(c.anchor_ns),
-            next_pos: 0,
+            timeline,
+            next_pos,
             files: ChunkFiles {
                 dir: c.dir.to_path_buf(),
                 track: c.track,
                 sample_rate: c.sample_rate,
                 channels: c.channels,
                 chunk_frames: c.sample_rate as u64 * c.chunk_secs.max(1) as u64,
-                seq: 0,
+                seq,
                 current: None,
-                total_frames: 0,
+                total_frames: stats.frames,
                 sink: c.sink,
             },
-            stats: TrackStats::default(),
+            stats,
             level: Level::default(),
             scratch: Vec::new(),
         }
@@ -342,7 +365,7 @@ impl TrackWriter {
             let pos = self.timeline.position(start);
             // The lead-in is filled exactly so every track starts at the
             // anchor; later holes only past the jitter threshold.
-            let first = self.files.total_frames == 0;
+            let first = self.files.total_frames == 0 && self.files.seq == 0;
             if first && pos > self.next_pos {
                 self.fill(pos - self.next_pos)?;
             } else if pos > self.next_pos + GAP_NS {
@@ -426,6 +449,7 @@ impl TrackWriter {
             channels: self.channels,
             recorded_ns: end,
             stats: self.stats(),
+            resume: WriterResume { timeline: self.timeline.clone(), next_pos: end, seq: self.files.seq, stats: self.stats() },
         })
     }
 }
@@ -439,6 +463,8 @@ pub struct TrackSummary {
     /// Recorded time by the wall clock (QPC), pauses excluded.
     pub recorded_ns: u64,
     pub stats: TrackStats,
+    #[serde(skip)]
+    pub resume: WriterResume,
 }
 
 impl TrackSummary {
@@ -484,6 +510,7 @@ mod tests {
             chunk_secs,
             anchor_ns: T0,
             sink: Arc::new(move |e: &ChunkEvent| sink_events.lock().unwrap().push(e.clone())),
+            resume: None,
         });
         (w, Fixture { dir, events })
     }
@@ -680,6 +707,40 @@ mod tests {
         assert_eq!(l.peak, 0.5);
         assert!((l.rms() - 0.5).abs() < 1e-6);
         assert_eq!(w.take_level().peak, 0.0);
+    }
+
+    #[test]
+    fn a_replacement_writer_continues_the_track() {
+        // Device lost while paused: the old writer stops at the pause, a new
+        // one (another format) takes over and the track has no hole.
+        let (mut w, f) = writer(1000, 1, 300);
+        w.process(T0, &packet(10, 0.5)).unwrap();
+        w.pause(T0 + 50 * MS);
+        w.stop_at(T0 + 900 * MS);
+        let old = w.finish().unwrap();
+        assert_eq!((old.stats.frames, old.recorded_ns), (50, 50 * MS));
+
+        let timeline = old.resume.timeline.clone().reopened();
+        let events = f.events.clone();
+        let mut w2 = TrackWriter::new(TrackWriterConfig {
+            dir: f.dir.path(),
+            track: Track::Mic,
+            sample_rate: 2000,
+            channels: 1,
+            chunk_secs: 300,
+            anchor_ns: T0,
+            sink: Arc::new(move |e: &ChunkEvent| events.lock().unwrap().push(e.clone())),
+            resume: Some(WriterResume { timeline, ..old.resume }),
+        });
+        w2.resume(T0 + 1000 * MS);
+        w2.process(T0 + 1000 * MS, &vec![0.5f32; 20]).unwrap(); // 10 ms at 2 kHz
+        w2.stop_at(T0 + 1010 * MS);
+        let s = w2.finish().unwrap();
+        assert_eq!((s.stats.chunks, s.stats.frames, s.stats.filled_frames), (2, 70, 40));
+        assert_eq!(s.recorded_ns, 60 * MS);
+        let opened: Vec<_> =
+            f.events.lock().unwrap().iter().filter(|e| e.frames.is_none()).map(|e| (e.seq, e.sample_rate, e.start_frame)).collect();
+        assert_eq!(opened, vec![(1, 1000, 0), (2, 2000, 50)]);
     }
 
     #[test]

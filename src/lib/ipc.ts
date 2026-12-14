@@ -10,6 +10,8 @@ import type {
   BackupInfo,
   DeletePlan,
   DeleteReport,
+  DeviceChoice,
+  DeviceList,
   DictionaryApply,
   DictionaryPreview,
   EngineInfo,
@@ -30,10 +32,16 @@ import type {
   MeetingSummary,
   MeetingUpdate,
   ModelView,
+  MonitorFailure,
   OllamaStatus,
   OverviewStats,
   Peaks,
   ProbeReport,
+  RecordingSession,
+  RecordingStartRequest,
+  RecordingStopReport,
+  RecordingView,
+  RecoveredTrack,
   ResourceUsage,
   RestoreResult,
   RestoreState,
@@ -205,4 +213,20 @@ export const ipc = {
   /** Split / merge / delete / add / re-time: rows out, rows in, in one go. */
   segmentsReplace: (change: SegmentsReplace) => call<void>("segments_replace", { change }),
   transcriptCreateVersion: (meetingId: string, note: string | null) => call<string>("transcript_create_version", { meetingId, note }),
+  recordingDevices: () => call<DeviceList>("recording_devices"),
+  /** Live levels as `recording://monitor` events; nothing is written. */
+  recordingMonitorStart: (mic: DeviceChoice | null, system: DeviceChoice | null) =>
+    call<MonitorFailure[]>("recording_monitor_start", { mic, system }),
+  recordingMonitorStop: () => call<void>("recording_monitor_stop"),
+  recordingStart: (request: RecordingStartRequest) => call<RecordingView>("recording_start", { request }),
+  recordingPause: () => call<RecordingView>("recording_pause"),
+  /** Reopens devices that went away; fails (still paused) if one is missing. */
+  recordingResume: () => call<RecordingView>("recording_resume"),
+  recordingStop: () => call<RecordingStopReport>("recording_stop"),
+  recordingStatus: () => call<RecordingView | null>("recording_status"),
+  /** After the close-window confirmation. */
+  recordingStopAndExit: () => call<void>("recording_stop_and_exit"),
+  recordingPending: () => call<RecordingSession[]>("recording_pending"),
+  recordingRecover: (id: string) => call<RecoveredTrack[]>("recording_recover", { id }),
+  recordingDiscard: (id: string) => call<void>("recording_discard", { id }),
 };

@@ -18,6 +18,8 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "summary.default_model",
     "summary.auto_generate",
     "recording.consent_reminder",
+    "recording.mic_device",     // DeviceChoice JSON, or null = do not record
+    "recording.system_device",  // DeviceChoice JSON, or null = do not record
 ];
 
 fn check_key(key: &str) -> AppResult<()> {

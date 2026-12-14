@@ -3,6 +3,7 @@ import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { FolderOpen, ListChecks, Monitor, Moon, Sun } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import BackupCard from "@/components/settings/BackupCard.vue";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,8 +31,24 @@ const themes: { value: ThemePreference; label: string; icon: typeof Moon }[] = [
   { value: "system", label: "跟隨系統", icon: Monitor },
 ];
 
+/** Ask about the participants' consent before each recording. */
+const consentReminder = ref(true);
+
+async function setConsentReminder(v: boolean) {
+  consentReminder.value = v;
+  try {
+    await ipc.settingsSet("recording.consent_reminder", v);
+  } catch (e) {
+    consentReminder.value = !v;
+    toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
+  }
+}
+
 onMounted(async () => {
-  if (inTauri()) info.value = await ipc.appInfo();
+  if (!inTauri()) return;
+  const [appInfo, all] = await Promise.all([ipc.appInfo(), ipc.settingsGetAll().catch(() => ({}) as Record<string, unknown>)]);
+  info.value = appInfo;
+  consentReminder.value = all["recording.consent_reminder"] !== false;
 });
 </script>
 
@@ -82,6 +99,17 @@ onMounted(async () => {
       </Card>
 
       <BackupCard />
+
+      <Card class="gap-3 py-4">
+        <CardHeader class="px-4">
+          <CardTitle class="text-sm">錄音</CardTitle>
+          <CardDescription>錄音裝置在「會議錄音」頁選擇，會記住上次的選擇。</CardDescription>
+        </CardHeader>
+        <CardContent class="flex items-center justify-between gap-4 px-4 text-sm">
+          <label for="consent-reminder">開始錄音前提醒取得與會者同意</label>
+          <Switch id="consent-reminder" :model-value="consentReminder" @update:model-value="setConsentReminder" />
+        </CardContent>
+      </Card>
 
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">

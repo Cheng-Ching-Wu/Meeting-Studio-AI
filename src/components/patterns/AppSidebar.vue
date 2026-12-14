@@ -12,8 +12,11 @@ import {
 } from "@lucide/vue";
 import type { Component } from "vue";
 import AppLogo from "@/components/patterns/AppLogo.vue";
+import { formatClock } from "@/lib/format";
+import { useRecordingStore } from "@/stores/recording";
 
 const { t } = useI18n();
+const rec = useRecordingStore();
 
 interface NavItem {
   to: string;
@@ -56,6 +59,15 @@ const manage: NavItem[] = [
           >
             <component :is="item.icon" class="size-4" aria-hidden="true" />
             {{ t(item.key) }}
+            <span
+              v-if="item.to === '/recording' && rec.view"
+              class="ml-auto flex items-center gap-1.5 font-mono text-xs tabular-nums"
+              :class="rec.view.paused ? 'text-warning' : 'text-destructive'"
+              :aria-label="rec.view.paused ? '錄音已暫停' : '錄音中'"
+            >
+              <span class="size-2 rounded-full bg-current" :class="rec.view.paused ? '' : 'animate-pulse'" aria-hidden="true" />
+              {{ formatClock(rec.view.recordedMs) }}
+            </span>
           </RouterLink>
         </li>
       </ul>

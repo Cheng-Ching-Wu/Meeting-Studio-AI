@@ -13,11 +13,9 @@ use crate::jobs::{JobContext, JobHandler};
 use crate::ollama::{self, SummarySession};
 
 const CONTEXT_TOKENS: usize = 8192;
-const OUTPUT_TOKENS: usize = 1024;
 // A byte per token is a conservative bound for the supported Qwen models.
 // Reserve room for the instructions, chat template and generated JSON.
-const INPUT_BYTES: usize = CONTEXT_TOKENS - OUTPUT_TOKENS - 1792;
-const MAX_ITEMS: usize = 12;
+const PROMPT_RESERVE: usize = 1792;
 const MAX_REFS: usize = 4;
 const MAX_ITEM_CHARS: usize = 280;
 
@@ -53,11 +51,54 @@ const SECTIONS: [(SectionKind, &str, &str); 8] = [
     (SectionKind::FollowUp, "follow_up", "後續討論方向"),
 ];
 
-fn schema() -> Value {
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DetailLevel {
+    Brief,
+    #[default]
+    Standard,
+    Detailed,
+}
+
+impl DetailLevel {
+    fn as_db(self) -> &'static str {
+        match self {
+            Self::Brief => "brief",
+            Self::Standard => "standard",
+            Self::Detailed => "detailed",
+        }
+    }
+
+    fn instruction(self) -> &'static str {
+        match self {
+            Self::Brief => "只保留最重要的議題、已確認決議與未解問題，合併重複的重點。",
+            Self::Standard => "保留主要議題與對理解結論有幫助的背景。",
+            Self::Detailed => "涵蓋原文支持的不同觀點、重要背景和具體條件，分列不同的議題或決議。",
+        }
+    }
+
+    fn max_items(self) -> usize {
+        match self {
+            Self::Brief => 6,
+            Self::Standard => 12,
+            Self::Detailed => 16,
+        }
+    }
+
+    fn output_tokens(self) -> usize {
+        match self {
+            Self::Brief => 768,
+            Self::Standard => 1024,
+            Self::Detailed => 1536,
+        }
+    }
+}
+
+fn schema(detail: DetailLevel) -> Value {
     let keys: Vec<_> = SECTIONS.iter().map(|(_, key, _)| *key).collect();
     json!({
         "type": "object", "additionalProperties": false, "required": ["items"],
-        "properties": {"items": {"type": "array", "maxItems": MAX_ITEMS, "items": {
+        "properties": {"items": {"type": "array", "maxItems": detail.max_items(), "items": {
             "type": "object", "additionalProperties": false, "required": ["kind", "text", "source_segment_ids"],
             "properties": {
                 "kind": {"type": "string", "enum": keys},
@@ -83,6 +124,8 @@ pub struct SummaryRequest {
     pub meeting_id: String,
     pub version_id: String,
     pub model_id: String,
+    #[serde(default)]
+    pub detail_level: DetailLevel,
 }
 
 fn stale_transcript() -> AppError {
@@ -146,7 +189,8 @@ fn fragments(text: &str, budget: usize) -> impl Iterator<Item = &str> {
     })
 }
 
-fn chunk_rows(rows: &[SourceRow]) -> Vec<Chunk> {
+fn chunk_rows(rows: &[SourceRow], detail: DetailLevel) -> Vec<Chunk> {
+    let input_bytes = CONTEXT_TOKENS - detail.output_tokens() - PROMPT_RESERVE;
     let mut chunks = Vec::new();
     let mut chunk = Chunk::default();
     let mut speakers = HashMap::new();
@@ -164,9 +208,9 @@ fn chunk_rows(rows: &[SourceRow]) -> Vec<Chunk> {
             .unwrap_or(0);
         let prefix = format!("[{reference}|{}|{speaker}] ", row.start_ms);
         // The three remaining bytes are the quotes and newline.
-        for fragment in fragments(text, INPUT_BYTES - prefix.len() - 3) {
+        for fragment in fragments(text, input_bytes - prefix.len() - 3) {
             let data = json!(fragment).to_string();
-            if chunk.input.len() + prefix.len() + data.len() + 1 > INPUT_BYTES {
+            if chunk.input.len() + prefix.len() + data.len() + 1 > input_bytes {
                 chunks.push(std::mem::take(&mut chunk));
             }
             chunk.input.push_str(&prefix);
@@ -195,9 +239,9 @@ struct ModelItem {
     source_segment_ids: Vec<i64>,
 }
 
-fn parse(output: &str) -> AppResult<ModelOutput> {
+fn parse(output: &str, detail: DetailLevel) -> AppResult<ModelOutput> {
     let parsed: ModelOutput = serde_json::from_str(output).map_err(|_| ollama::invalid_response())?;
-    if parsed.items.len() > MAX_ITEMS
+    if parsed.items.len() > detail.max_items()
         || parsed.items.iter().any(|item| {
             item.text.trim().is_empty()
                 || item.text.chars().count() > MAX_ITEM_CHARS
@@ -263,14 +307,16 @@ impl Combined {
     }
 }
 
-fn generate(rows: &[SourceRow], model: &str, ctx: &JobContext) -> AppResult<Combined> {
-    let chunks = chunk_rows(rows);
+fn generate(rows: &[SourceRow], model: &str, detail: DetailLevel, ctx: &JobContext) -> AppResult<Combined> {
+    let chunks = chunk_rows(rows, detail);
     if chunks.is_empty() {
         return Err(AppError::coded("SUMMARY_EMPTY_TRANSCRIPT", "逐字稿沒有可供摘要的文字"));
     }
     ctx.check_cancelled()?;
     ctx.progress("ollama_check", None);
     let session = SummarySession::open(model)?;
+    let prompt = format!("{SYSTEM}\n{}", detail.instruction());
+    let schema = schema(detail);
     let mut combined = Combined::default();
     combined.stats.chunks = chunks.len();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -280,14 +326,14 @@ fn generate(rows: &[SourceRow], model: &str, ctx: &JobContext) -> AppResult<Comb
         let attempt = || {
             session
                 .generate(
-                    SYSTEM,
+                    &prompt,
                     &chunk.input,
-                    schema(),
+                    schema.clone(),
                     CONTEXT_TOKENS,
-                    OUTPUT_TOKENS,
+                    detail.output_tokens(),
                     ctx.cancel_flag(),
                 )
-                .and_then(|output| parse(&output))
+                .and_then(|output| parse(&output, detail))
         };
         let result = match attempt() {
             Err(error) if matches!(error.code(), "OLLAMA_INTERRUPTED" | "OLLAMA_RESPONSE") => {
@@ -330,17 +376,49 @@ struct SectionView {
     key: String,
     title: String,
     items: Vec<ItemView>,
+    #[serde(default, rename = "editedText", skip_serializing_if = "Option::is_none")]
+    edited_text: Option<String>,
+}
+
+impl SectionView {
+    fn text(&self) -> String {
+        self.edited_text.clone().unwrap_or_else(|| {
+            self.items
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+}
+
+fn content_text(sections: &[SectionView]) -> String {
+    sections
+        .iter()
+        .map(|section| format!("{}\n{}", section.title, section.text()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryVersion {
+    id: String,
+    version_no: i64,
+    transcript_version_no: Option<i64>,
+    model_name: String,
+    detail_level: String,
+    created_at: String,
+    stale: bool,
+    is_current: bool,
+    is_edited: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryView {
-    id: String,
-    version_no: i64,
-    transcript_version_no: Option<i64>,
-    model_name: String,
-    created_at: String,
-    stale: bool,
+    #[serde(flatten)]
+    version: SummaryVersion,
     stats: Stats,
     sections: Vec<SectionView>,
 }
@@ -369,6 +447,7 @@ fn save(
             Some(SectionView {
                 key: (*key).into(),
                 title: (*title).into(),
+                edited_text: None,
                 items: items
                     .iter()
                     .map(|item| ItemView {
@@ -379,15 +458,9 @@ fn save(
             })
         })
         .collect();
-    let text = text_json
-        .iter()
-        .map(|section| {
-            let lines: Vec<_> = section.items.iter().map(|item| item.text.as_str()).collect();
-            format!("{}\n{}", section.title, lines.join("\n"))
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let template = json!({"name": "一般會議", "instructions": SYSTEM, "sections": SECTIONS.map(|(_, key, title)| json!({"key": key, "title": title}))});
+    let text = content_text(&text_json);
+    let template = json!({"name": "一般會議", "instructions": format!("{SYSTEM}\n{}", request.detail_level.instruction()),
+        "sections": SECTIONS.map(|(_, key, title)| json!({"key": key, "title": title}))});
     tx.execute(
         "UPDATE summaries SET is_current = 0, is_stale = CASE
            WHEN (SELECT summary_status FROM meetings WHERE id = ?1) = 'stale' THEN 1 ELSE is_stale END
@@ -397,7 +470,7 @@ fn save(
     tx.execute(
         "INSERT INTO summaries(id, meeting_id, version_no, transcript_version_id, template_snapshot_json, model_name,
          detail_level, content_json, content_text, is_current, generation_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'standard', ?7, ?8, 1, ?9)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10)",
         params![
             id,
             request.meeting_id,
@@ -405,6 +478,7 @@ fn save(
             request.version_id,
             template.to_string(),
             model,
+            request.detail_level.as_db(),
             json!(text_json).to_string(),
             text,
             json!(summary.stats).to_string()
@@ -431,40 +505,61 @@ fn save(
     Ok(())
 }
 
-pub fn current(c: &Connection, meeting_id: &str) -> AppResult<Option<SummaryView>> {
+const VERSION_COLUMNS: &str =
+    "s.id, s.version_no, v.version_no, s.model_name, COALESCE(s.detail_level, 'standard'), s.created_at,
+    (s.is_stale = 1 OR (s.is_current = 1 AND m.summary_status = 'stale') OR COALESCE(v.is_current, 0) = 0),
+    s.is_current, s.is_edited";
+
+const VERSION_FROM: &str = "FROM summaries s JOIN meetings m ON m.id = s.meeting_id
+    LEFT JOIN transcript_versions v ON v.id = s.transcript_version_id";
+
+fn version_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SummaryVersion> {
+    Ok(SummaryVersion {
+        id: row.get(0)?,
+        version_no: row.get(1)?,
+        transcript_version_no: row.get(2)?,
+        model_name: row.get(3)?,
+        detail_level: row.get(4)?,
+        created_at: row.get(5)?,
+        stale: row.get(6)?,
+        is_current: row.get(7)?,
+        is_edited: row.get(8)?,
+    })
+}
+
+pub fn versions(c: &Connection, meeting_id: &str) -> AppResult<Vec<SummaryVersion>> {
+    let mut stmt = c.prepare(&format!(
+        "SELECT {VERSION_COLUMNS} {VERSION_FROM} WHERE s.meeting_id = ?1 ORDER BY s.version_no DESC",
+    ))?;
+    let rows = stmt.query_map([meeting_id], version_from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn parse_sections(content: &str) -> AppResult<Vec<SectionView>> {
+    serde_json::from_str(content).map_err(|_| AppError::Internal("已儲存的摘要無法讀取".into()))
+}
+
+pub fn get(c: &Connection, meeting_id: &str, summary_id: Option<&str>) -> AppResult<Option<SummaryView>> {
     let row = c
         .query_row(
-            "SELECT s.id, s.version_no, v.version_no, s.model_name, s.created_at,
-          (s.is_stale = 1 OR m.summary_status = 'stale' OR COALESCE(v.is_current, 0) = 0), s.generation_json, s.content_json
-         FROM summaries s JOIN meetings m ON m.id = s.meeting_id
-         LEFT JOIN transcript_versions v ON v.id = s.transcript_version_id
-         WHERE s.meeting_id = ?1 AND s.is_current = 1",
-            [meeting_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, String>(7)?,
-                ))
-            },
+            &format!(
+                "SELECT {VERSION_COLUMNS}, s.generation_json, s.content_json {VERSION_FROM}
+                WHERE s.meeting_id = ?1 AND (s.id = ?2 OR (?2 IS NULL AND s.is_current = 1))"
+            ),
+            params![meeting_id, summary_id],
+            |r| Ok((version_from_row(r)?, r.get::<_, Option<String>>(9)?, r.get::<_, String>(10)?)),
         )
         .optional()?;
-    let Some((id, version_no, transcript_version_no, model_name, created_at, stale, stats, content)) = row else {
+    let Some((version, stats, content)) = row else {
         return Ok(None);
     };
-    let mut sections: Vec<SectionView> =
-        serde_json::from_str(&content).map_err(|_| AppError::Internal("已儲存的摘要無法讀取".into()))?;
+    let mut sections = parse_sections(&content)?;
     let mut stmt = c.prepare(
         "SELECT r.section_key, r.item_index, t.id, t.start_ms, t.end_ms FROM summary_sources r
          JOIN transcript_segments t ON t.id = r.segment_id JOIN summaries s ON s.id = r.summary_id
          WHERE r.summary_id = ?1 AND t.version_id = s.transcript_version_id ORDER BY t.seq",
     )?;
-    let citations = stmt.query_map([&id], |r| {
+    let citations = stmt.query_map([&version.id], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)? as usize,
@@ -479,7 +574,7 @@ pub fn current(c: &Connection, meeting_id: &str) -> AppResult<Option<SummaryView
         let (key, index, reference) = citation?;
         if let Some(item) = sections
             .iter_mut()
-            .find(|section| section.key == key)
+            .find(|section| section.key == key && section.edited_text.is_none())
             .and_then(|section| section.items.get_mut(index))
         {
             item.citations.push(reference);
@@ -487,15 +582,59 @@ pub fn current(c: &Connection, meeting_id: &str) -> AppResult<Option<SummaryView
     }
     let stats = stats.and_then(|value| serde_json::from_str(&value).ok()).unwrap_or_default();
     Ok(Some(SummaryView {
-        id,
-        version_no,
-        transcript_version_no,
-        model_name,
-        created_at,
-        stale,
+        version,
         stats,
         sections,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionEdit {
+    meeting_id: String,
+    summary_id: String,
+    section_key: String,
+    expected_text: String,
+    text: String,
+}
+
+pub fn edit_section(c: &mut Connection, edit: &SectionEdit) -> AppResult<()> {
+    let text = edit.text.trim();
+    if text.is_empty() {
+        return Err(AppError::InvalidInput("摘要區塊需要有文字".into()));
+    }
+    let tx = c.transaction()?;
+    let content = tx
+        .query_row(
+            "SELECT content_json FROM summaries WHERE id = ?1 AND meeting_id = ?2 AND is_current = 1",
+            params![edit.summary_id, edit.meeting_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::coded("SUMMARY_NOT_CURRENT", "只能編輯目前的摘要版本"))?;
+    let mut sections = parse_sections(&content)?;
+    let section = sections
+        .iter_mut()
+        .find(|section| section.key == edit.section_key)
+        .ok_or_else(|| AppError::NotFound("摘要區塊".into()))?;
+    let existing = section.text();
+    if text == existing {
+        return Ok(());
+    }
+    if existing != edit.expected_text {
+        return Err(AppError::coded(
+            "SUMMARY_SECTION_CHANGED",
+            "此摘要區塊已變更，請重新載入後再編輯",
+        ));
+    }
+    section.edited_text = Some(text.to_owned());
+    tx.execute(
+        "UPDATE summaries SET content_json = ?2, content_text = ?3, is_edited = 1,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+        params![edit.summary_id, json!(sections).to_string(), content_text(&sections)],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub struct SummaryJob(pub Arc<Db>);
@@ -522,7 +661,7 @@ impl JobHandler for SummaryJob {
             return Ok(());
         }
         let rows = self.0.with(|c| source_rows(c, &request))?;
-        let summary = generate(&rows, model.source, ctx)?;
+        let summary = generate(&rows, model.source, request.detail_level, ctx)?;
         ctx.progress("summary_save", Some(0.99));
         self.0.with(|c| {
             ctx.check_cancelled()?;
@@ -539,12 +678,15 @@ mod tests {
     use super::*;
     use crate::jobs::{JobKind, JobQueue};
 
+    const DETAIL: DetailLevel = DetailLevel::Standard;
+
     fn fixture() -> (Db, SummaryRequest) {
         let db = Db::open_in_memory().unwrap();
         let request = SummaryRequest {
             meeting_id: "m".into(),
             version_id: "v".into(),
             model_id: "summary-qwen3-4b".into(),
+            detail_level: DETAIL,
         };
         db.with(|c| {
             c.execute_batch(
@@ -571,11 +713,11 @@ mod tests {
             end_ms: 2000,
             text: text.clone(),
         };
-        let chunks = chunk_rows(&[row]);
+        let chunks = chunk_rows(&[row], DETAIL);
         assert!(chunks.len() > 1);
         let mut reconstructed = String::new();
         for chunk in chunks {
-            assert!(chunk.input.len() <= INPUT_BYTES);
+            assert!(chunk.input.len() <= CONTEXT_TOKENS - DETAIL.output_tokens() - PROMPT_RESERVE);
             assert_eq!(chunk.refs, HashSet::from([1]));
             for line in chunk.input.lines() {
                 let body = line.strip_prefix("[1|1000|0] ").unwrap();
@@ -600,6 +742,7 @@ mod tests {
             parse(
                 r#"{"items":[{"kind":"decision","text":"展示改到週五","source_segment_ids":[1,2]},
             {"kind":"risk","text":"缺少引用","source_segment_ids":[2]}]}"#,
+                DETAIL,
             )
             .unwrap(),
             &first,
@@ -608,6 +751,7 @@ mod tests {
             parse(
                 r#"{"items":[{"kind":"decision","text":"展示改到週五","source_segment_ids":[2]},
             {"kind":"decision","text":"維持原場地","source_segment_ids":[2]}]}"#,
+                DETAIL,
             )
             .unwrap(),
             &second,
@@ -629,23 +773,74 @@ mod tests {
             assert!(rows[0].text.contains("週五"));
             let mut result = Combined::default();
             result.include(
-                parse(r#"{"items":[{"kind":"decision","text":"展示改到週五","source_segment_ids":[1]}]}"#)?,
-                &chunk_rows(&rows)[0],
+                parse(
+                    r#"{"items":[{"kind":"decision","text":"展示改到週五","source_segment_ids":[1]}]}"#,
+                    DETAIL,
+                )?,
+                &chunk_rows(&rows, DETAIL)[0],
             );
             save(c, "job1", &request, "qwen3:4b", &rows, &result)?;
-            let stored = current(c, "m")?.unwrap();
+            let stored = get(c, "m", None)?.unwrap();
             assert_eq!(stored.sections[0].items[0].citations[0].start_ms, 1000);
             assert_eq!(stored.sections[0].items[0].citations[0].end_ms, 2000);
-            assert!(!stored.stale);
+            assert!(!stored.version.stale);
             c.execute("UPDATE transcript_segments SET edited_text = 'Updated' WHERE id = 'a'", [])?;
             c.execute("UPDATE meetings SET summary_status = 'stale' WHERE id = 'm'", [])?;
             assert_eq!(
                 save(c, "job2", &request, "qwen3:4b", &rows, &result).unwrap_err().code(),
                 "SUMMARY_SOURCE_CHANGED"
             );
-            let current = current(c, "m")?.unwrap();
-            assert_eq!(current.id, "job1");
-            assert!(current.stale);
+            let current = get(c, "m", None)?.unwrap();
+            assert_eq!(current.version.id, "job1");
+            assert!(current.version.stale);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn edited_sections_are_plain_text_and_prior_versions_stay_read_only() {
+        let (db, mut request) = fixture();
+        db.with(|c| {
+            let rows = source_rows(c, &request)?;
+            let output = parse(
+                r#"{"items":[{"kind":"decision","text":"展示改到週五","source_segment_ids":[1]},
+                {"kind":"question","text":"確認投影設備","source_segment_ids":[2]}]}"#,
+                DETAIL,
+            )?;
+            let mut result = Combined::default();
+            result.include(output, &chunk_rows(&rows, DETAIL)[0]);
+            save(c, "first", &request, "qwen3:4b", &rows, &result)?;
+            let mut edit = SectionEdit {
+                meeting_id: "m".into(),
+                summary_id: "first".into(),
+                section_key: "decision".into(),
+                expected_text: "展示改到週五".into(),
+                text: "週五展示\n沿用原場地".into(),
+            };
+            edit_section(c, &edit)?;
+            let edited = get(c, "m", None)?.unwrap();
+            assert!(edited.version.is_edited);
+            assert_eq!(edited.sections[0].text(), edit.text);
+            assert!(edited.sections[0].items[0].citations.is_empty());
+            assert_eq!(edited.sections[1].items[0].citations[0].segment_id, "b");
+            let indexed: String = c.query_row("SELECT content_text FROM summaries WHERE id = 'first'", [], |row| row.get(0))?;
+            assert!(indexed.contains(&edit.text));
+            assert!(!indexed.contains(&edit.expected_text));
+            edit.text = "試圖覆寫新的文字".into();
+            assert_eq!(edit_section(c, &edit).unwrap_err().code(), "SUMMARY_SECTION_CHANGED");
+
+            request.detail_level = DetailLevel::Brief;
+            save(c, "second", &request, "qwen3:4b", &rows, &result)?;
+            let history = versions(c, "m")?;
+            assert_eq!(history.len(), 2);
+            assert!(history[0].is_current);
+            assert_eq!(history[0].detail_level, "brief");
+            assert!(!history[1].is_current);
+            let previous = get(c, "m", Some("first"))?.unwrap();
+            assert_eq!(previous.sections[0].text(), "週五展示\n沿用原場地");
+            assert_eq!(edit_section(c, &edit).unwrap_err().code(), "SUMMARY_NOT_CURRENT");
+            assert!(get(c, "other-meeting", Some("first"))?.is_none());
             Ok(())
         })
         .unwrap();
@@ -654,7 +849,8 @@ mod tests {
     #[test]
     #[ignore = "requires local Ollama with the installed qwen3:4b model"]
     fn e2e_summarize_synthetic_meeting() {
-        let (db, request) = fixture();
+        let (db, mut request) = fixture();
+        request.detail_level = DetailLevel::Detailed;
         db.with(|c| {
             let mut stmt = c.prepare(
                 "INSERT INTO transcript_segments (id, version_id, seq, start_ms, end_ms, raw_text)
@@ -685,7 +881,8 @@ mod tests {
             assert!(Instant::now() < deadline, "summary job timed out");
             std::thread::sleep(Duration::from_millis(50));
         }
-        let stored = db.with(|c| current(c, "m")).unwrap().unwrap();
+        let stored = db.with(|c| get(c, "m", None)).unwrap().unwrap();
+        assert_eq!(stored.version.detail_level, "detailed");
         assert!(stored.stats.chunks > 1);
         assert!(
             stored

@@ -22,7 +22,7 @@ use crate::meetings::{self, AudioInspection, ImportRequest, SpeakerHint};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::state::AppState;
-use crate::summaries::{self, SummaryRequest, SummaryView};
+use crate::summaries::{self, SectionEdit, SummaryRequest, SummaryVersion, SummaryView};
 use crate::vocabulary::{self, Dictionary, EntryInput, ImportReport};
 
 #[derive(Serialize)]
@@ -406,9 +406,21 @@ pub async fn summary_generate(state: State<'_, AppState>, request: SummaryReques
 }
 
 #[tauri::command]
-pub async fn summary_get(state: State<'_, AppState>, meeting_id: String) -> AppResult<Option<SummaryView>> {
+pub async fn summary_get(state: State<'_, AppState>, meeting_id: String, summary_id: Option<String>) -> AppResult<Option<SummaryView>> {
     let db = state.db.clone();
-    blocking("會議摘要讀取", move || db.with(|c| summaries::current(c, &meeting_id))).await
+    blocking("會議摘要讀取", move || db.with(|c| summaries::get(c, &meeting_id, summary_id.as_deref()))).await
+}
+
+#[tauri::command]
+pub async fn summary_versions(state: State<'_, AppState>, meeting_id: String) -> AppResult<Vec<SummaryVersion>> {
+    let db = state.db.clone();
+    blocking("摘要版本讀取", move || db.with(|c| summaries::versions(c, &meeting_id))).await
+}
+
+#[tauri::command]
+pub async fn summary_section_edit(state: State<'_, AppState>, edit: SectionEdit) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("摘要區塊儲存", move || db.with(|c| summaries::edit_section(c, &edit))).await
 }
 
 #[tauri::command]

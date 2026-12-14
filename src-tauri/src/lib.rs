@@ -138,6 +138,8 @@ pub fn run() {
             commands::transcript_get,
             commands::summary_generate,
             commands::summary_get,
+            commands::summary_versions,
+            commands::summary_section_edit,
             commands::segment_edit,
             commands::meeting_peaks,
             commands::speaker_update,

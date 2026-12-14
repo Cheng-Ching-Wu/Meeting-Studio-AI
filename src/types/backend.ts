@@ -317,10 +317,13 @@ export interface MeetingSummary {
   tags: string[];
 }
 
+export type SummaryDetailLevel = "brief" | "standard" | "detailed";
+
 export interface SummaryRequest {
   meetingId: string;
   versionId: string;
   modelId: string;
+  detailLevel: SummaryDetailLevel;
 }
 
 export interface SummaryCitation {
@@ -329,19 +332,36 @@ export interface SummaryCitation {
   endMs: number;
 }
 
-export interface SummaryView {
+export interface SummaryVersion {
   id: string;
   versionNo: number;
   transcriptVersionNo: number | null;
   modelName: string;
+  detailLevel: SummaryDetailLevel;
   createdAt: string;
   stale: boolean;
+  isCurrent: boolean;
+  isEdited: boolean;
+}
+
+export interface SummarySection {
+  key: string;
+  title: string;
+  editedText?: string;
+  items: { text: string; citations?: SummaryCitation[] }[];
+}
+
+export interface SummaryView extends SummaryVersion {
   stats: { chunks: number; retries: number; discardedReferences: number; discardedItems: number };
-  sections: {
-    key: string;
-    title: string;
-    items: { text: string; citations?: SummaryCitation[] }[];
-  }[];
+  sections: SummarySection[];
+}
+
+export interface SummarySectionEdit {
+  meetingId: string;
+  summaryId: string;
+  sectionKey: string;
+  expectedText: string;
+  text: string;
 }
 
 export interface MeetingAudio {

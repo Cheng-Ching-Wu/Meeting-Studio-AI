@@ -31,6 +31,8 @@ import type {
   SpeakerMerge,
   SpeakerUpdate,
   SummaryRequest,
+  SummarySectionEdit,
+  SummaryVersion,
   SummaryView,
   VersionSummary,
   VocabularyEntry,
@@ -111,7 +113,9 @@ export const ipc = {
   /** The current transcript version; null while there is none. */
   transcriptGet: (meetingId: string) => call<Transcript | null>("transcript_get", { meetingId }),
   summaryGenerate: (request: SummaryRequest) => call<JobView>("summary_generate", { request }),
-  summaryGet: (meetingId: string) => call<SummaryView | null>("summary_get", { meetingId }),
+  summaryGet: (meetingId: string, summaryId?: string) => call<SummaryView | null>("summary_get", { meetingId, summaryId }),
+  summaryVersions: (meetingId: string) => call<SummaryVersion[]>("summary_versions", { meetingId }),
+  summarySectionEdit: (edit: SummarySectionEdit) => call<void>("summary_section_edit", { edit }),
   segmentEdit: (edit: SegmentEdit) => call<void>("segment_edit", { edit }),
   /** Waveform outline; null until the audio has been decoded. */
   meetingPeaks: (meetingId: string) => call<Peaks | null>("meeting_peaks", { meetingId }),

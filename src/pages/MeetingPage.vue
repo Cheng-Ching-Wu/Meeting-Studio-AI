@@ -647,6 +647,7 @@ const runInfo = computed(() => {
         :date="meeting.meetingDate"
         :has-audio="!!meeting.audio"
         @seek="(source) => (activeCitation = { ...source })"
+        @clear-citation="activeCitation = null"
       />
       <template v-else>
       <TranscriptToolbar

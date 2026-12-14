@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatClock } from "@/lib/format";
+import { highlightParts, type Match } from "@/lib/search";
 import { displayText, recognisedText, segmentHint, speakerColor, speakerName } from "@/lib/transcript";
 import type { Segment, Speaker } from "@/types/backend";
 
@@ -25,6 +26,9 @@ const props = defineProps<{
   speakers: Map<string, Speaker>;
   /** Index of the segment playing, -1 when none. */
   activeIndex: number;
+  /** Search matches by segment, and the selected one's index (-1 for none). */
+  matches?: Map<string, (Match & { index: number })[]>;
+  currentMatch?: number;
 }>();
 
 const emit = defineEmits<{
@@ -206,10 +210,19 @@ defineExpose({ reveal, edit, editing: computed(() => editingId.value !== null) }
                 :class="!displayText(s) ? 'italic text-muted-foreground' : ''"
                 @dblclick="startEdit(s)"
               >
-                {{
-                  displayText(s) ||
-                  (s.flags?.possibleMissed ? "（這段有聲音，但沒有辨識出文字。可播放確認後手動輸入）" : "（空白段落，雙擊輸入文字）")
-                }}
+<template v-if="displayText(s)"
+                  ><template v-for="(p, k) in highlightParts(displayText(s), matches?.get(s.id))" :key="k"
+                    ><mark
+                      v-if="p.match >= 0"
+                      :data-match="p.match"
+                      class="rounded-sm text-foreground"
+                      :class="p.match === currentMatch ? 'bg-primary/35 ring-1 ring-primary' : 'bg-warning/25'"
+                      >{{ p.text }}</mark
+                    ><template v-else>{{ p.text }}</template></template
+                  ></template
+                ><template v-else>{{
+                  s.flags?.possibleMissed ? "（這段有聲音，但沒有辨識出文字。可播放確認後手動輸入）" : "（空白段落，雙擊輸入文字）"
+                }}</template>
               </p>
               <div class="mt-1 flex flex-wrap items-center gap-1.5">
                 <Badge

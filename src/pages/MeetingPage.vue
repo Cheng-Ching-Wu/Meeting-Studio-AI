@@ -13,6 +13,7 @@ import ApplyDictionaryDialog from "@/components/meeting/ApplyDictionaryDialog.vu
 import RetranscribeDialog from "@/components/meeting/RetranscribeDialog.vue";
 import RediarizeDialog from "@/components/meeting/RediarizeDialog.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
+import TranscriptToolbar from "@/components/meeting/TranscriptToolbar.vue";
 import SegmentTimeDialog from "@/components/meeting/SegmentTimeDialog.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +27,7 @@ import { ipc, IpcError } from "@/lib/ipc";
 import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { MEETING_STATUS_LABEL } from "@/lib/meetings";
 import {
+  displayText,
   editValue,
   History,
   meetingLanguage,
@@ -37,6 +39,7 @@ import {
   type Change,
 } from "@/lib/transcript";
 import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/lib/segments";
+import { filterSegments, findMatches, matchesBySegment, NO_FILTER, replaceText, type Filter } from "@/lib/search";
 import { useJobsStore } from "@/stores/jobs";
 import type { MeetingDetail, Peaks, Segment, Speaker, Transcript } from "@/types/backend";
 
@@ -115,10 +118,70 @@ const nowMs = ref(0);
 const playing = ref(false);
 const activeIndex = computed(() => segmentAt(segments.value, nowMs.value));
 
+// -- search, replace, filters (F-08) -------------------------------------------
+const toolbar = ref<InstanceType<typeof TranscriptToolbar> | null>(null);
+const query = ref("");
+const replacement = ref("");
+const filter = ref<Filter>({ ...NO_FILTER });
+/** Segments in the speaker / time filter; search and replace work on these. */
+const inRange = computed(() => filterSegments(segments.value, { ...filter.value, matchesOnly: false }, []));
+const matches = computed(() => findMatches(inRange.value, query.value));
+const matchMap = computed(() => matchesBySegment(matches.value));
+const visible = computed(() => (filter.value.matchesOnly ? filterSegments(inRange.value, filter.value, matches.value) : inRange.value));
+const visibleActive = computed(() => {
+  const playingId = segments.value[activeIndex.value]?.id;
+  return playingId ? visible.value.findIndex((s) => s.id === playingId) : -1;
+});
+const currentMatch = ref(-1);
+
+watch(query, () => {
+  // Start from the first match at or after what is playing.
+  const i = matches.value.findIndex((m) => (segments.value.find((s) => s.id === m.segmentId)?.endMs ?? 0) > nowMs.value);
+  goToMatch(matches.value.length ? Math.max(0, i) : -1);
+});
+watch(
+  () => matches.value.length,
+  (n) => {
+    if (currentMatch.value >= n) currentMatch.value = n - 1;
+    else if (currentMatch.value < 0 && n) currentMatch.value = 0;
+  },
+);
+
+function goToMatch(i: number) {
+  currentMatch.value = i;
+  const m = matches.value[i];
+  if (m) revealSegment(m.segmentId);
+}
+const stepMatch = (dir: 1 | -1) => {
+  const n = matches.value.length;
+  if (n) goToMatch((currentMatch.value + dir + n) % n);
+};
+
+async function replaceOne() {
+  const m = matches.value[currentMatch.value];
+  const s = m && segments.value.find((x) => x.id === m.segmentId);
+  if (!m || !s) return;
+  await commit(s, replaceText(displayText(s), query.value, replacement.value, m.start));
+}
+
+async function replaceAll() {
+  const ids = new Set(matches.value.map((m) => m.segmentId));
+  const before = segments.value.filter((s) => ids.has(s.id));
+  if (!before.length) return;
+  const count = matches.value.length;
+  const after = before.map((s) => {
+    const edited = editValue(s, replaceText(displayText(s), query.value, replacement.value));
+    return { ...s, editedText: edited, isEdited: edited !== null };
+  });
+  if (await replaceRows(before[0]!.id, before, after)) {
+    toast.success(`已取代 ${count} 處（${before.length} 段）`, { action: { label: "復原", onClick: () => void undo() } });
+  }
+}
+
 // Follow playback, unless the user scrolled the list in the last few seconds.
 const FOLLOW_PAUSE_MS = 4000;
 let userScrolledAt = 0;
-watch(activeIndex, (i) => {
+watch(visibleActive, (i) => {
   if (playing.value && i >= 0 && Date.now() - userScrolledAt > FOLLOW_PAUSE_MS) list.value?.reveal(i);
 });
 
@@ -351,7 +414,7 @@ async function createVersion() {
 }
 
 function revealSegment(segmentId: string) {
-  list.value?.reveal(segments.value.findIndex((s) => s.id === segmentId));
+  list.value?.reveal(visible.value.findIndex((s) => s.id === segmentId));
 }
 
 // -- keyboard (F-09) ----------------------------------------------------------
@@ -363,6 +426,11 @@ function typing(target: EventTarget | null): boolean {
 }
 
 useEventListener(window, "keydown", (e: KeyboardEvent) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f" && transcript.value && !document.querySelector("[role=dialog]")) {
+    e.preventDefault();
+    toolbar.value?.focus();
+    return;
+  }
   if (!player.value || typing(e.target) || e.altKey) return;
   // Menus and dialogs handle their own keys.
   if (document.querySelector("[role=dialog],[role=listbox],[role=menu]")) return;
@@ -386,7 +454,7 @@ useEventListener(window, "keydown", (e: KeyboardEvent) => {
       const target = segments.value[i];
       if (target) {
         seekTo(target);
-        list.value?.reveal(i);
+        revealSegment(target.id);
       }
     } else player.value.skip(dir * 5);
   } else if (e.key === "+" || e.key === "=") {
@@ -547,12 +615,35 @@ const runInfo = computed(() => {
           </li>
         </ul>
       </div>
-      <TranscriptList
+      <TranscriptToolbar
         v-if="segments.length"
+        ref="toolbar"
+        v-model:query="query"
+        v-model:replacement="replacement"
+        v-model:filter="filter"
+        :speakers="transcript.speakers"
+        :match-count="matches.length"
+        :current="currentMatch"
+        :shown="visible.length"
+        :total="segments.length"
+        @next="stepMatch(1)"
+        @prev="stepMatch(-1)"
+        @replace-one="replaceOne"
+        @replace-all="replaceAll"
+      />
+      <EmptyState
+        v-if="segments.length && !visible.length"
+        title="沒有符合篩選條件的段落"
+        description="調整或清除篩選條件後再看看。"
+      />
+      <TranscriptList
+        v-if="visible.length"
         ref="list"
-        :segments="segments"
+        :segments="visible"
         :speakers="speakers"
-        :active-index="activeIndex"
+        :active-index="visibleActive"
+        :matches="matchMap"
+        :current-match="currentMatch"
         @seek="seekTo"
         @play-segment="(s) => player?.playRange(s.startMs, s.endMs)"
         @commit="commit"
@@ -566,7 +657,7 @@ const runInfo = computed(() => {
         @remove="removeSegment"
         @user-scroll="userScrolledAt = Date.now()"
       />
-      <EmptyState v-else title="這段錄音沒有辨識出任何語音" description="可能整段都是靜音或音量太小。可以播放確認，或檢查錄音的聲道設定後重新匯入。" />
+      <EmptyState v-else-if="!segments.length" title="這段錄音沒有辨識出任何語音" description="可能整段都是靜音或音量太小。可以播放確認，或檢查錄音的聲道設定後重新匯入。" />
       <p class="border-t border-border px-8 py-1.5 text-[11px] text-muted-foreground">
         雙擊段落即可編輯，修改會自動儲存。空白鍵播放／暫停，←／→ 前後 5 秒，Shift+←／→ 上一段／下一段，+／- 調整速度。
       </p>

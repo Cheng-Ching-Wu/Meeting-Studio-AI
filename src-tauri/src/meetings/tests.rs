@@ -3,12 +3,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::pipeline::{Pipeline, TranscribeJob, pick_device};
+use super::pipeline::{Checkpoint, Pipeline, TranscribeJob, commit_transcript, pick_device};
 use super::store::{self, TranscriptFile, save_transcript, speaker_label};
 use super::*;
 use crate::engine::{EngineManager, EngineState, Launch, ProbeReport};
 use crate::jobs::{JobEvent, JobKind, JobQueue};
 use crate::models::{ModelEvent, ModelManager};
+use crate::summaries::{DetailLevel, SummaryOptions, SummaryRequest};
 
 fn db() -> (Db, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -45,6 +46,64 @@ fn sample() -> TranscriptFile {
 fn speaker_labels_run_past_z() {
     let labels: Vec<String> = [0, 1, 25, 26, 27, 51, 52, 701, 702].into_iter().map(speaker_label).collect();
     assert_eq!(labels, ["A", "B", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"]);
+}
+
+#[test]
+fn auto_summary_and_transcription_checkpoint_commit_together() {
+    let (db, _dir) = db();
+    add_meeting(&db, "with-summary");
+    let db = Arc::new(db);
+    let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
+    let options = SummaryOptions { model_id: "summary-qwen3-4b".into(), detail_level: DetailLevel::Brief };
+    let settings = json!({ "language": { "requested": "zh" } });
+    let job = queue.enqueue(JobKind::Transcribe, Some("with-summary"), None, &settings).unwrap();
+
+    db.with(|c| {
+        // Force the successor insert to fail, then verify that nothing was published.
+        let mut checkpoint = Checkpoint::default();
+        let error = commit_transcript(c, &job.id, "with-summary", &sample(), &settings, &mut checkpoint, Some(&options))
+            .unwrap_err();
+        assert_eq!(error.code(), "DB_ERROR");
+        assert_eq!(c.query_row("SELECT count(*) FROM transcript_versions", [], |r| r.get::<_, i64>(0))?, 0);
+        assert!(c.query_row(
+            "SELECT checkpoint_json IS NULL FROM processing_jobs WHERE id = ?1", [&job.id], |r| r.get::<_, bool>(0),
+        )?);
+
+        c.execute(
+            "INSERT INTO models(id, kind, name, provider, source) VALUES (?1, 'summary', 'Qwen3 4B', 'ollama', 'qwen3:4b')",
+            [&options.model_id],
+        )?;
+        let (version, summary_job) = commit_transcript(c, &job.id, "with-summary", &sample(), &settings, &mut checkpoint, Some(&options))?;
+        let summary_job = summary_job.unwrap();
+        assert_eq!(summary_job.kind, JobKind::Summarize);
+        assert_eq!(summary_job.status, "queued");
+        let request: String = c.query_row("SELECT params_json FROM processing_jobs WHERE id = ?1", [&summary_job.id], |r| r.get(0))?;
+        let request: SummaryRequest = serde_json::from_str(&request).unwrap();
+        assert_eq!(request.meeting_id, "with-summary");
+        assert_eq!(request.version_id, version);
+        assert_eq!(request.options, options);
+        let saved_checkpoint: String = c.query_row("SELECT checkpoint_json FROM processing_jobs WHERE id = ?1", [&job.id], |r| r.get(0))?;
+        assert!(serde_json::from_str::<Checkpoint>(&saved_checkpoint).unwrap().done.iter().any(|stage| stage == "save"));
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn no_auto_summary_for_opt_out_or_empty_transcript() {
+    let (db, _dir) = db();
+    add_meeting(&db, "manual");
+    add_meeting(&db, "silence");
+    let db = Arc::new(db);
+    let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
+    let options = SummaryOptions { model_id: "summary-qwen3-4b".into(), detail_level: DetailLevel::Standard };
+    let settings = json!({ "language": "zh" });
+    let silence = transcript(json!({ "segments": [], "speakers": [] }));
+    for (id, file, options) in [("manual", sample(), None), ("silence", silence, Some(&options))] {
+        let job = queue.enqueue(JobKind::Transcribe, Some(id), None, &settings).unwrap();
+        let (_, successor) = db.with(|c| commit_transcript(c, &job.id, id, &file, &settings, &mut Checkpoint::default(), options)).unwrap();
+        assert!(successor.is_none());
+    }
+    assert!(queue.list().unwrap().iter().all(|job| job.kind == JobKind::Transcribe));
 }
 
 #[test]
@@ -266,6 +325,16 @@ fn wait_for(queue: &JobQueue, id: &str, limit: Duration, done: impl Fn(&crate::j
 #[test]
 #[ignore = "needs engine/.venv, downloaded models, FFmpeg and MEETING_STUDIO_E2E_AUDIO"]
 fn e2e_transcribe() {
+    run_import_e2e(false);
+}
+
+#[test]
+#[ignore = "needs local transcription models, FFmpeg, Ollama qwen3:4b and MEETING_STUDIO_E2E_AUDIO"]
+fn e2e_auto_summary_after_import() {
+    run_import_e2e(true);
+}
+
+fn run_import_e2e(auto_summary: bool) {
     // Engine and pipeline logs (ids, stages, error codes; never text).
     let _ = tracing_subscriber::fmt().with_test_writer().with_env_filter("info").try_init();
     let audio = std::env::var("MEETING_STUDIO_E2E_AUDIO").expect("set MEETING_STUDIO_E2E_AUDIO");
@@ -285,6 +354,9 @@ fn e2e_transcribe() {
     let queue = JobQueue::new(db.clone(), Box::new(|_: &JobEvent| {})).unwrap();
     let pipeline = Arc::new(Pipeline { db: db.clone(), paths: paths.clone(), engine: engine.clone(), models, resource_dir: None });
     queue.register(JobKind::Transcribe, Arc::new(TranscribeJob(pipeline)));
+    if auto_summary {
+        queue.register(JobKind::Summarize, Arc::new(crate::summaries::SummaryJob(db.clone())));
+    }
     queue.start();
 
     let ffmpeg = crate::ffmpeg::require(None).unwrap();
@@ -292,6 +364,9 @@ fn e2e_transcribe() {
         language: env("MEETING_STUDIO_E2E_LANGUAGE").unwrap_or_else(|| "zh".into()),
         channel: env("MEETING_STUDIO_E2E_CHANNEL").map(|c| c.parse().unwrap()),
         device: env("MEETING_STUDIO_E2E_DEVICE"),
+        auto_summary: auto_summary.then(|| SummaryOptions {
+            model_id: "summary-qwen3-4b".into(), detail_level: DetailLevel::Brief,
+        }),
         ..Default::default()
     };
     let req = ImportRequest { path: audio, title: None, meeting_date: None, tags: vec![], options: options.clone() };
@@ -299,19 +374,21 @@ fn e2e_transcribe() {
     let meeting = import(&paths, &ffmpeg, &db, &req).unwrap();
     let job = queue.enqueue(JobKind::Transcribe, Some(&meeting), None, &serde_json::to_value(&options).unwrap()).unwrap();
 
-    // Cancel a quarter of the way into recognition, then resume.
     let hour = Duration::from_secs(3600);
-    let mid = wait_for(&queue, &job.id, hour, |j| {
-        !matches!(j.status.as_str(), "queued" | "running")
-            || (j.stage.as_deref() == Some("transcribe") && j.progress.unwrap_or(0.0) > 0.2)
-    });
-    assert_eq!(mid.status, "running", "{:?}: {:?}", mid.error_code, mid.error_message);
-    queue.cancel(&job.id).unwrap();
-    let cancelled = wait_for(&queue, &job.id, Duration::from_secs(120), |j| j.status != "running");
-    assert_eq!(cancelled.status, "cancelled");
-    queue.retry(&job.id).unwrap();
+    if !auto_summary {
+        // Cancel a quarter of the way into recognition, then resume.
+        let mid = wait_for(&queue, &job.id, hour, |j| {
+            !matches!(j.status.as_str(), "queued" | "running")
+                || (j.stage.as_deref() == Some("transcribe") && j.progress.unwrap_or(0.0) > 0.2)
+        });
+        assert_eq!(mid.status, "running", "{:?}", mid.error_code);
+        queue.cancel(&job.id).unwrap();
+        let cancelled = wait_for(&queue, &job.id, Duration::from_secs(120), |j| j.status != "running");
+        assert_eq!(cancelled.status, "cancelled");
+        queue.retry(&job.id).unwrap();
+    }
     let end = wait_for(&queue, &job.id, 3 * hour, |j| !matches!(j.status.as_str(), "queued" | "running"));
-    assert_eq!(end.status, "succeeded", "{:?}: {:?}", end.error_code, end.error_message);
+    assert_eq!(end.status, "succeeded", "{:?}", end.error_code);
     let wall = started.elapsed().as_secs_f64();
 
     let summary = db
@@ -339,8 +416,26 @@ fn e2e_transcribe() {
     println!("E2E {}", serde_json::to_string_pretty(&summary).unwrap());
     assert!(summary["segments"].as_i64().unwrap() > 0);
     assert_eq!(summary["noNormalized"], 0);
-    // The retry continued inside recognition instead of starting over.
-    assert!(summary["settings"]["stages"]["transcribe"]["resumedChunks"].as_u64().unwrap() > 0);
+    if auto_summary {
+        let successor = queue.list().unwrap().into_iter().find(|candidate| {
+            candidate.kind == JobKind::Summarize && candidate.meeting_id.as_deref() == Some(&meeting)
+        }).expect("auto summary must be queued when transcription is saved");
+        let result = wait_for(&queue, &successor.id, Duration::from_secs(190), |j| !matches!(j.status.as_str(), "queued" | "running"));
+        assert_eq!(result.status, "succeeded", "{:?}", result.error_code);
+        let counts = db.with(|c| Ok(c.query_row(
+            "SELECT count(*), EXISTS(SELECT 1 FROM summaries s
+               JOIN transcript_versions v ON v.id = s.transcript_version_id
+               WHERE s.id = ?1 AND s.detail_level = 'brief' AND v.is_current = 1)
+             FROM summary_sources WHERE summary_id = ?1",
+            [&successor.id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+        )?)).unwrap();
+        assert!(counts.0 > 0 && counts.1);
+        println!("E2E auto summary citations: {}", counts.0);
+    } else {
+        // The retry continued inside recognition instead of starting over.
+        assert!(summary["settings"]["stages"]["transcribe"]["resumedChunks"].as_u64().unwrap() > 0);
+    }
     queue.shutdown();
     engine.stop();
 }

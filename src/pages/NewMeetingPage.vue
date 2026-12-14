@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { formatBytes, formatClock } from "@/lib/format";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import {
@@ -23,12 +24,13 @@ import {
   parseTags,
   speakerHint,
   speakerProblem,
+  SUMMARY_DETAIL_LABEL,
   titleFromFile,
   today,
   type SpeakerMode,
 } from "@/lib/meetings";
 import { useModelsStore } from "@/stores/models";
-import type { AudioInspection, MeetingLanguage } from "@/types/backend";
+import type { AudioInspection, MeetingLanguage, SummaryDetailLevel } from "@/types/backend";
 
 const router = useRouter();
 const models = useModelsStore();
@@ -126,6 +128,12 @@ const speakerMax = ref<number | undefined>();
 const speakerFields = () => [speakerCount.value ?? null, speakerMin.value ?? null, speakerMax.value ?? null] as const;
 const tagsText = ref("");
 const device = ref<"default" | "cuda" | "cpu">("default");
+const automaticSummary = ref(false);
+const summaryModel = ref("");
+const summaryDetail = ref<SummaryDetailLevel>("standard");
+const chosenSummary = computed(() =>
+  models.summaryModels.some((model) => model.id === summaryModel.value) ? summaryModel.value : models.defaultSummaryId,
+);
 
 const asrModels = computed(() => models.models.filter((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
 const asrModel = ref<string>("");
@@ -140,6 +148,7 @@ const busy = ref(false);
 const blocker = computed(() => {
   if (!asrModels.value.length) return "還沒有可用的語音辨識模型";
   if (speakerError.value) return speakerError.value;
+  if (automaticSummary.value && !chosenSummary.value) return "自動摘要需要可用的本機 Ollama 模型";
   if (!ready.value.length) return files.value.length ? "等待檔案檢查完成" : "請先加入音訊檔";
   return null;
 });
@@ -148,6 +157,7 @@ async function start() {
   if (blocker.value || busy.value) return;
   busy.value = true;
   const tags = parseTags(tagsText.value);
+  const autoSummary = automaticSummary.value ? { modelId: chosenSummary.value, detailLevel: summaryDetail.value } : undefined;
   const created: string[] = [];
   for (const f of [...ready.value]) {
     f.state = "importing";
@@ -162,6 +172,7 @@ async function start() {
         speakers: speakerHint(speakerMode.value, ...speakerFields()),
         channel: f.channel === "mix" ? null : Number(f.channel),
         device: device.value === "default" ? null : device.value,
+        autoSummary,
       });
       created.push(r.meetingId);
       remove(f);
@@ -173,7 +184,7 @@ async function start() {
   busy.value = false;
   if (!created.length) return;
   toast.success(created.length === 1 ? "已加入辨識佇列" : `已加入 ${created.length} 場會議到辨識佇列`, {
-    description: "辨識在背景進行，完成時會通知。",
+    description: autoSummary ? "辨識完成後會自動排入摘要作業。" : "辨識在背景進行，完成時會通知。",
   });
   if (!files.value.length) {
     await router.push(created.length === 1 ? { name: "meeting", params: { id: created[0] } } : { name: "history" });
@@ -336,6 +347,40 @@ function describe(i: AudioInspection): string {
             <Label for="tags" class="text-xs">標籤</Label>
             <Input id="tags" v-model="tagsText" placeholder="以逗號或頓號分隔，例如：週會、產品" />
           </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="auto-summary-title" class="flex flex-col gap-3 border-t border-border pt-4">
+        <div class="flex items-start gap-3">
+          <Switch id="auto-summary" v-model="automaticSummary" :disabled="busy" aria-describedby="auto-summary-description" />
+          <div>
+            <Label id="auto-summary-title" for="auto-summary">辨識完成後自動產生摘要</Label>
+            <p id="auto-summary-description" class="mt-1 text-xs text-muted-foreground">使用本機 Ollama，套用到這次匯入的所有音訊。</p>
+          </div>
+        </div>
+        <div v-if="automaticSummary && models.summaryModels.length" class="grid grid-cols-2 gap-4">
+          <div class="flex flex-col gap-1.5">
+            <Label for="auto-summary-model" class="text-xs">摘要模型</Label>
+            <Select :model-value="chosenSummary" :disabled="busy" @update:model-value="summaryModel = String($event)">
+              <SelectTrigger id="auto-summary-model" class="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="model in models.summaryModels" :key="model.id" :value="model.id">{{ model.name }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <Label for="auto-summary-detail" class="text-xs">詳細程度</Label>
+            <Select v-model="summaryDetail" :disabled="busy">
+              <SelectTrigger id="auto-summary-detail" class="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="(label, level) in SUMMARY_DETAIL_LABEL" :key="level" :value="level">{{ label }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div v-else-if="automaticSummary" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>請啟動 Ollama，並在模型管理確認已安裝摘要模型。</span>
+          <Button variant="outline" size="sm" :disabled="models.loading" @click="models.refresh()">重新檢查</Button>
         </div>
       </section>
 

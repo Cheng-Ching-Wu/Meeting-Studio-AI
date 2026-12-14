@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatClockPrecise } from "@/lib/format";
 import { ipc, IpcError } from "@/lib/ipc";
 import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
+import { SUMMARY_DETAIL_LABEL } from "@/lib/meetings";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
 import type { SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryVersion, SummaryView } from "@/types/backend";
@@ -29,14 +30,10 @@ const editing = ref<(SummarySectionEdit & { title: string }) | null>(null);
 const saving = ref(false);
 const editError = ref<string | null>(null);
 
-const DETAIL_LABEL: Record<SummaryDetailLevel, string> = { brief: "精簡", standard: "標準", detailed: "詳細" };
-
-const installed = computed(() => models.models.filter((model) =>
-  model.kind === "summary" && model.provider === "ollama" && model.status === "ready",
-));
+const installed = computed(() => models.summaryModels);
 watch(installed, (list) => {
   if (!list.some((model) => model.id === modelId.value)) {
-    modelId.value = (list.find((model) => model.isDefault) ?? list[0])?.id ?? "";
+    modelId.value = models.defaultSummaryId;
   }
 }, { immediate: true });
 
@@ -159,7 +156,7 @@ async function saveEdit() {
         <label v-if="installed.length" class="flex flex-col gap-1 text-xs text-muted-foreground">
           詳細程度
           <select v-model="detailLevel" :disabled="active || starting" class="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground">
-            <option v-for="(label, level) in DETAIL_LABEL" :key="level" :value="level">{{ label }}</option>
+            <option v-for="(label, level) in SUMMARY_DETAIL_LABEL" :key="level" :value="level">{{ label }}</option>
           </select>
         </label>
         <Button v-if="installed.length" size="sm" :disabled="active || starting || models.loading" @click="generate">
@@ -197,7 +194,7 @@ async function saveEdit() {
         <header class="flex flex-col gap-1 border-b border-border pb-3">
           <p class="text-sm font-medium">{{ title }} · {{ date }}</p>
           <p class="text-xs text-muted-foreground">
-            摘要第 {{ summary.versionNo }} 版 · {{ summary.modelName }} · {{ DETAIL_LABEL[summary.detailLevel] }}
+            摘要第 {{ summary.versionNo }} 版 · {{ summary.modelName }} · {{ SUMMARY_DETAIL_LABEL[summary.detailLevel] }}
             <span v-if="summary.transcriptVersionNo !== null"> · 來源逐字稿第 {{ summary.transcriptVersionNo }} 版</span>
             · {{ new Date(summary.createdAt).toLocaleString("zh-TW") }} · 分 {{ summary.stats.chunks }} 批處理
           </p>

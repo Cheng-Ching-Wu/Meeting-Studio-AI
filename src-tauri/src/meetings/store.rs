@@ -54,12 +54,7 @@ fn ms(seconds: f64) -> i64 {
     (seconds.max(0.0) * 1000.0).round() as i64
 }
 
-/// Save `t` as the meeting's new current version. Returns the version id.
-///
-/// Speakers: each recognition run gets its own speaker rows (labels continue
-/// after the meeting's existing ones). Diarization labels from different
-/// runs do not name the same person, so reusing them would attach a name
-/// the user gave in one version to someone else in another.
+#[cfg(test)]
 pub fn save_transcript(
     c: &mut Connection,
     meeting_id: &str,
@@ -68,6 +63,24 @@ pub fn save_transcript(
     settings: &Value,
 ) -> AppResult<String> {
     let tx = c.transaction()?;
+    let version = write_transcript(&tx, meeting_id, t, model_id, settings)?;
+    tx.commit()?;
+    Ok(version)
+}
+
+/// Write `t` as the meeting's new current version. Returns the version id.
+///
+/// Speakers: each recognition run gets its own speaker rows (labels continue
+/// after the meeting's existing ones). Diarization labels from different
+/// runs do not name the same person, so reusing them would attach a name
+/// the user gave in one version to someone else in another.
+pub(super) fn write_transcript(
+    tx: &rusqlite::Transaction<'_>,
+    meeting_id: &str,
+    t: &TranscriptFile,
+    model_id: Option<&str>,
+    settings: &Value,
+) -> AppResult<String> {
     let exists: Option<String> =
         tx.query_row("SELECT id FROM meetings WHERE id = ?1", [meeting_id], |r| r.get(0)).optional()?;
     if exists.is_none() {
@@ -156,7 +169,6 @@ pub fn save_transcript(
            summary_status = CASE WHEN summary_status = 'done' THEN 'stale' ELSE summary_status END WHERE id = ?1",
         [meeting_id],
     )?;
-    tx.commit()?;
     Ok(version_id)
 }
 

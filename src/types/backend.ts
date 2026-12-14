@@ -287,6 +287,7 @@ export interface TranscribeOptions {
   channel?: number | null;
   /** Overrides the compute strategy setting. */
   device?: "cuda" | "cpu" | null;
+  autoSummary?: SummaryOptions;
 }
 
 export interface ImportRequest extends TranscribeOptions {
@@ -319,11 +320,14 @@ export interface MeetingSummary {
 
 export type SummaryDetailLevel = "brief" | "standard" | "detailed";
 
-export interface SummaryRequest {
-  meetingId: string;
-  versionId: string;
+export interface SummaryOptions {
   modelId: string;
   detailLevel: SummaryDetailLevel;
+}
+
+export interface SummaryRequest extends SummaryOptions {
+  meetingId: string;
+  versionId: string;
 }
 
 export interface SummaryCitation {

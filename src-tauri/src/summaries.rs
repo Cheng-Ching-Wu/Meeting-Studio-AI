@@ -51,7 +51,7 @@ const SECTIONS: [(SectionKind, &str, &str); 8] = [
     (SectionKind::FollowUp, "follow_up", "後續討論方向"),
 ];
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DetailLevel {
     Brief,
@@ -118,14 +118,21 @@ struct SourceRow {
     text: String,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryOptions {
+    pub model_id: String,
+    #[serde(default)]
+    pub detail_level: DetailLevel,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryRequest {
     pub meeting_id: String,
     pub version_id: String,
-    pub model_id: String,
-    #[serde(default)]
-    pub detail_level: DetailLevel,
+    #[serde(flatten)]
+    pub options: SummaryOptions,
 }
 
 fn stale_transcript() -> AppError {
@@ -459,7 +466,7 @@ fn save(
         })
         .collect();
     let text = content_text(&text_json);
-    let template = json!({"name": "一般會議", "instructions": format!("{SYSTEM}\n{}", request.detail_level.instruction()),
+    let template = json!({"name": "一般會議", "instructions": format!("{SYSTEM}\n{}", request.options.detail_level.instruction()),
         "sections": SECTIONS.map(|(_, key, title)| json!({"key": key, "title": title}))});
     tx.execute(
         "UPDATE summaries SET is_current = 0, is_stale = CASE
@@ -478,7 +485,7 @@ fn save(
             request.version_id,
             template.to_string(),
             model,
-            request.detail_level.as_db(),
+            request.options.detail_level.as_db(),
             json!(text_json).to_string(),
             text,
             json!(summary.stats).to_string()
@@ -646,10 +653,10 @@ impl JobHandler for SummaryJob {
         }
         let request: SummaryRequest = serde_json::from_value(ctx.params.clone())
             .map_err(|_| AppError::InvalidInput("摘要作業缺少來源逐字稿版本".into()))?;
-        if ctx.meeting_id.as_deref() != Some(&request.meeting_id) || ctx.model_id.as_deref() != Some(&request.model_id) {
+        if ctx.meeting_id.as_deref() != Some(&request.meeting_id) || ctx.model_id.as_deref() != Some(&request.options.model_id) {
             return Err(AppError::InvalidInput("摘要作業的會議或模型設定不符".into()));
         }
-        let model = ollama::summary_model(&request.model_id)?;
+        let model = ollama::summary_model(&request.options.model_id)?;
         let exists = self.0.with(|c| {
             Ok(
                 c.query_row("SELECT EXISTS(SELECT 1 FROM summaries WHERE id = ?1)", [&ctx.id], |r| {
@@ -661,7 +668,7 @@ impl JobHandler for SummaryJob {
             return Ok(());
         }
         let rows = self.0.with(|c| source_rows(c, &request))?;
-        let summary = generate(&rows, model.source, request.detail_level, ctx)?;
+        let summary = generate(&rows, model.source, request.options.detail_level, ctx)?;
         ctx.progress("summary_save", Some(0.99));
         self.0.with(|c| {
             ctx.check_cancelled()?;
@@ -685,8 +692,7 @@ mod tests {
         let request = SummaryRequest {
             meeting_id: "m".into(),
             version_id: "v".into(),
-            model_id: "summary-qwen3-4b".into(),
-            detail_level: DETAIL,
+            options: SummaryOptions { model_id: "summary-qwen3-4b".into(), detail_level: DETAIL },
         };
         db.with(|c| {
             c.execute_batch(
@@ -830,7 +836,7 @@ mod tests {
             edit.text = "試圖覆寫新的文字".into();
             assert_eq!(edit_section(c, &edit).unwrap_err().code(), "SUMMARY_SECTION_CHANGED");
 
-            request.detail_level = DetailLevel::Brief;
+            request.options.detail_level = DetailLevel::Brief;
             save(c, "second", &request, "qwen3:4b", &rows, &result)?;
             let history = versions(c, "m")?;
             assert_eq!(history.len(), 2);
@@ -850,7 +856,7 @@ mod tests {
     #[ignore = "requires local Ollama with the installed qwen3:4b model"]
     fn e2e_summarize_synthetic_meeting() {
         let (db, mut request) = fixture();
-        request.detail_level = DetailLevel::Detailed;
+        request.options.detail_level = DetailLevel::Detailed;
         db.with(|c| {
             let mut stmt = c.prepare(
                 "INSERT INTO transcript_segments (id, version_id, seq, start_ms, end_ms, raw_text)
@@ -869,7 +875,7 @@ mod tests {
         queue.register(JobKind::Summarize, Arc::new(SummaryJob(db.clone())));
         queue.start();
         let job = queue
-            .enqueue(JobKind::Summarize, Some("m"), Some(&request.model_id), &json!(request))
+            .enqueue(JobKind::Summarize, Some("m"), Some(&request.options.model_id), &json!(request))
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(190);
         loop {

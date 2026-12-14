@@ -222,14 +222,21 @@ impl JobContext {
 
     /// Persist resumable state; a retry receives it as `checkpoint`.
     pub fn save_checkpoint(&self, checkpoint: &Value) -> AppResult<()> {
-        self.queue.db.with(|c| {
-            c.execute(
-                "UPDATE processing_jobs SET checkpoint_json = ?2 WHERE id = ?1",
-                params![self.id, checkpoint.to_string()],
-            )?;
-            Ok(())
-        })
+        self.queue.db.with(|c| write_checkpoint(c, &self.id, checkpoint))
     }
+
+    /// Announce a successor only after the transaction that queued it has committed.
+    pub(crate) fn announce_queued(&self, job: &JobView) {
+        self.queue.announce_queued(job);
+    }
+}
+
+pub(crate) fn write_checkpoint(c: &Connection, id: &str, checkpoint: &Value) -> AppResult<()> {
+    c.execute(
+        "UPDATE processing_jobs SET checkpoint_json = ?2 WHERE id = ?1",
+        params![id, checkpoint.to_string()],
+    )?;
+    Ok(())
 }
 
 pub fn cancelled() -> AppError {
@@ -305,27 +312,40 @@ impl JobQueue {
         model_id: Option<&str>,
         params: &Value,
     ) -> AppResult<JobView> {
-        let id = db::new_id();
-        self.db.with(|c| {
-            c.execute(
-                "INSERT INTO processing_jobs (id, kind, meeting_id, model_id, params_json) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, kind.as_db(), meeting_id, model_id, params.to_string()],
-            )?;
-            Ok(())
-        })?;
-        tracing::info!(job = %id, kind = kind.as_db(), "job queued");
-        let job = self.get(&id)?;
-        (self.emit)(&JobEvent::Changed { job: job.clone() });
-        self.wake.notify_all();
+        let job = self.db.with(|c| Self::insert_queued(c, kind, meeting_id, model_id, params))?;
+        self.announce_queued(&job);
         Ok(job)
     }
 
+    pub(crate) fn insert_queued(
+        c: &Connection,
+        kind: JobKind,
+        meeting_id: Option<&str>,
+        model_id: Option<&str>,
+        params: &Value,
+    ) -> AppResult<JobView> {
+        let id = db::new_id();
+        c.execute(
+            "INSERT INTO processing_jobs (id, kind, meeting_id, model_id, params_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, kind.as_db(), meeting_id, model_id, params.to_string()],
+        )?;
+        Self::get_record(c, &id)
+    }
+
+    fn announce_queued(&self, job: &JobView) {
+        tracing::info!(job = %job.id, kind = job.kind.as_db(), "job queued");
+        (self.emit)(&JobEvent::Changed { job: job.clone() });
+        self.wake.notify_all();
+    }
+
     pub fn get(&self, id: &str) -> AppResult<JobView> {
-        self.db.with(|c| {
-            c.query_row(&format!("SELECT {VIEW_COLUMNS} FROM processing_jobs WHERE id = ?1"), [id], view_from_row)
-                .optional()?
-                .ok_or_else(|| AppError::NotFound("此作業".into()))
-        })
+        self.db.with(|c| Self::get_record(c, id))
+    }
+
+    fn get_record(c: &Connection, id: &str) -> AppResult<JobView> {
+        c.query_row(&format!("SELECT {VIEW_COLUMNS} FROM processing_jobs WHERE id = ?1"), [id], view_from_row)
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("此作業".into()))
     }
 
     /// Models with an unfinished (queued or running) job of `kind`.

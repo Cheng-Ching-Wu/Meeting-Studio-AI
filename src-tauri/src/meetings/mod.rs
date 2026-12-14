@@ -103,6 +103,9 @@ pub struct TranscribeOptions {
     /// the ASR and alignment results in `work/` are reused.
     #[serde(default)]
     pub rediarize: bool,
+    /// Schedule one summary when the imported transcript is committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_summary: Option<crate::summaries::SummaryOptions>,
 }
 
 impl TranscribeOptions {
@@ -122,6 +125,9 @@ impl TranscribeOptions {
         }
         if self.device.as_deref().is_some_and(|d| !matches!(d, "cuda" | "cpu")) {
             return Err(AppError::InvalidInput("不支援的運算裝置".into()));
+        }
+        if let Some(summary) = &self.auto_summary {
+            crate::ollama::summary_model(&summary.model_id)?;
         }
         self.speakers.validate()
     }

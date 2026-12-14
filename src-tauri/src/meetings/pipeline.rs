@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -28,9 +29,10 @@ use crate::db::{Db, settings};
 use crate::engine::{EngineManager, EngineState, ProbeReport};
 use crate::error::{AppError, AppResult};
 use crate::ffmpeg;
-use crate::jobs::{JobContext, JobHandler};
+use crate::jobs::{self, JobContext, JobHandler, JobKind, JobQueue, JobView};
 use crate::models::ModelManager;
 use crate::paths::AppPaths;
+use crate::summaries::{SummaryOptions, SummaryRequest};
 use crate::vocabulary::Dictionary;
 
 /// Share of the whole job each stage takes, from Phase 0 timings on a GPU
@@ -192,6 +194,10 @@ impl JobHandler for TranscribeJob {
         opts.validate(None)?;
         let mut cp: Checkpoint =
             ctx.checkpoint.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        // The transcript and successor were already committed before the worker stopped.
+        if cp.is_done("save") {
+            return Ok(());
+        }
         if opts.rediarize && cp.done.is_empty() {
             cp = self.0.db.with(|c| rediarize_checkpoint(c, meeting_id))?;
         }
@@ -312,7 +318,7 @@ impl Pipeline {
         let (offset, _) = span("save");
         ctx.progress("save", Some(offset));
         let transcript: TranscriptFile = serde_json::from_slice(&std::fs::read(&f.transcript)?).map_err(|e| {
-            tracing::error!("transcript.json has an unexpected shape: {e}");
+            tracing::error!(line = e.line(), column = e.column(), category = ?e.classify(), "transcript.json has an unexpected shape");
             AppError::Internal("逐字稿資料格式不正確，請重新執行辨識".into())
         })?;
         let settings = json!({
@@ -327,7 +333,15 @@ impl Pipeline {
             "warnings": cp.warnings,
             "stages": cp.stages,
         });
-        let version = self.db.with(|c| store::save_transcript(c, meeting_id, &transcript, Some(&asr_id), &settings))?;
+        cp.asr_model = Some(asr_id);
+        let auto_summary = if opts.rediarize { None } else { opts.auto_summary.as_ref() };
+        let (version, summary) = self.db.with(|c| {
+            ctx.check_cancelled()?;
+            commit_transcript(c, &ctx.id, meeting_id, &transcript, &settings, cp, auto_summary)
+        })?;
+        if let Some(job) = summary.as_ref() {
+            ctx.announce_queued(job);
+        }
         tracing::info!(
             meeting = %meeting_id, version = %version, segments = transcript.segments.len(),
             speakers = transcript.speakers.len(), warnings = cp.warnings.len(), "transcript saved"
@@ -623,10 +637,39 @@ impl Pipeline {
             channel: settings.get("channel").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
             device: None,
             rediarize: true,
+            auto_summary: None,
         };
         opts.validate(None)?;
         Ok(opts)
     }
+}
+
+pub(super) fn commit_transcript(
+    c: &mut Connection,
+    job_id: &str,
+    meeting_id: &str,
+    transcript: &TranscriptFile,
+    settings: &Value,
+    checkpoint: &mut Checkpoint,
+    auto_summary: Option<&SummaryOptions>,
+) -> AppResult<(String, Option<JobView>)> {
+    let tx = c.transaction()?;
+    let version_id = store::write_transcript(&tx, meeting_id, transcript, checkpoint.asr_model.as_deref(), settings)?;
+    let has_text = transcript.segments.iter().any(|row| {
+        let effective_text = if row.normalized_text.is_empty() { &row.raw_text } else { &row.normalized_text };
+        !effective_text.trim().is_empty()
+    });
+    let summary = if let Some(options) = auto_summary.filter(|_| has_text) {
+        let request = SummaryRequest { meeting_id: meeting_id.into(), version_id: version_id.clone(), options: options.clone() };
+        Some(JobQueue::insert_queued(&tx, JobKind::Summarize, Some(meeting_id), Some(&options.model_id), &json!(request))?)
+    } else {
+        None
+    };
+    // Commit the checkpoint with the outputs so resuming cannot enqueue them again.
+    checkpoint.done.push("save".into());
+    jobs::write_checkpoint(&tx, job_id, &json!(checkpoint))?;
+    tx.commit()?;
+    Ok((version_id, summary))
 }
 
 fn rediarize_files_missing() -> AppError {

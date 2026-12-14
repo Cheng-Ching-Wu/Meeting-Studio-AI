@@ -1,6 +1,6 @@
 // Meeting import and list helpers (F-03).
 
-import type { MeetingLanguage, SpeakerHint, TranscriptStatus } from "@/types/backend";
+import type { MeetingLanguage, SpeakerHint, SummaryDetailLevel, TranscriptStatus } from "@/types/backend";
 
 /** Same list as SUPPORTED_EXTENSIONS in src-tauri/src/meetings/mod.rs. */
 export const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "webm", "mp4"];
@@ -11,6 +11,10 @@ export const MEETING_STATUS_LABEL: Record<TranscriptStatus, string> = {
   processing: "辨識中",
   done: "已完成",
   failed: "辨識失敗",
+};
+
+export const SUMMARY_DETAIL_LABEL: Record<SummaryDetailLevel, string> = {
+  brief: "精簡", standard: "標準", detailed: "詳細",
 };
 
 export const LANGUAGE_OPTIONS: { value: MeetingLanguage; label: string; hint: string }[] = [

@@ -121,6 +121,13 @@ export const useModelsStore = defineStore("models", () => {
     }),
   );
 
+  const summaryModels = computed(() => models.value.filter((model) =>
+    model.kind === "summary" && model.provider === "ollama" && model.status === "ready",
+  ));
+  const defaultSummaryId = computed(() =>
+    (summaryModels.value.find((model) => model.isDefault) ?? summaryModels.value[0])?.id ?? "",
+  );
+
   return {
     models,
     loading,
@@ -130,6 +137,8 @@ export const useModelsStore = defineStore("models", () => {
     tokenConfigured,
     freeVram,
     recommendations,
+    summaryModels,
+    defaultSummaryId,
     start,
     refresh,
     download,

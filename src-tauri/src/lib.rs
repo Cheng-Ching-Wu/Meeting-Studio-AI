@@ -153,6 +153,7 @@ pub fn run() {
             commands::dictionary_apply,
             commands::segment_retranscribe,
             commands::segment_retranscribe_apply,
+            commands::meeting_rediarize,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

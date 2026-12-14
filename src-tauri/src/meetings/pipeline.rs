@@ -124,16 +124,19 @@ pub struct Warning {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Checkpoint {
+pub(super) struct Checkpoint {
     #[serde(default)]
-    done: Vec<String>,
+    pub(super) done: Vec<String>,
     #[serde(default)]
-    warnings: Vec<Warning>,
+    pub(super) warnings: Vec<Warning>,
     /// What each engine stage reported (counts, timings, memory).
     #[serde(default)]
-    stages: Map<String, Value>,
+    pub(super) stages: Map<String, Value>,
     #[serde(default)]
-    duration_ms: Option<u64>,
+    pub(super) duration_ms: Option<u64>,
+    /// The ASR model `transcribe` ran with.
+    #[serde(default)]
+    pub(super) asr_model: Option<String>,
 }
 
 impl Checkpoint {
@@ -189,6 +192,9 @@ impl JobHandler for TranscribeJob {
         opts.validate(None)?;
         let mut cp: Checkpoint =
             ctx.checkpoint.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        if opts.rediarize && cp.done.is_empty() {
+            cp = self.0.db.with(|c| rediarize_checkpoint(c, meeting_id))?;
+        }
         self.0.db.with(|c| store::set_status(c, meeting_id, "processing"))?;
         self.0.run(ctx, meeting_id, &opts, &mut cp)
     }
@@ -214,6 +220,9 @@ impl Pipeline {
         let save = |cp: &Checkpoint| ctx.save_checkpoint(&serde_json::to_value(cp).unwrap_or(Value::Null));
 
         // Everything downstream is derived from the input file.
+        if opts.rediarize && !(f.input.is_file() && f.asr.is_file()) {
+            return Err(rediarize_files_missing());
+        }
         if !f.input.is_file() {
             cp.done.clear();
         }
@@ -229,10 +238,11 @@ impl Pipeline {
 
         self.ensure_engine(ctx)?;
         let device = self.choose_device(opts.device.as_deref(), &|| ctx.progress("probe", Some(span("transcribe").0)))?;
-        let (asr_id, asr_dir) = self.pick_asr(opts, &device)?;
         let dev = json!({ "device": device.kind, "deviceIndex": device.index });
 
         if !(cp.is_done("transcribe") && f.asr.is_file()) {
+            let (asr_id, asr_dir) = self.pick_asr(opts, &device)?;
+            cp.asr_model = Some(asr_id.to_string());
             let (prompt, _) = self.db.with(|c| Dictionary::load(c))?.prompt();
             let result = self.engine_stage(
                 ctx,
@@ -253,6 +263,11 @@ impl Pipeline {
             cp.done.push("transcribe".into());
             save(cp)?;
         }
+        // Checkpoints from before the model was recorded fall back to the pick.
+        let asr_id = match cp.asr_model.clone() {
+            Some(id) => id,
+            None => self.pick_asr(opts, &device)?.0.to_string(),
+        };
         let detected = cp.stages.get("transcribe").and_then(|t| t.get("language")).and_then(Value::as_str).map(str::to_string);
 
         if !cp.is_done("align") {
@@ -308,10 +323,11 @@ impl Pipeline {
             "speakers": opts.speakers,
             "channel": opts.channel,
             "durationMs": cp.duration_ms,
+            "mode": if opts.rediarize { "rediarize" } else { "full" },
             "warnings": cp.warnings,
             "stages": cp.stages,
         });
-        let version = self.db.with(|c| store::save_transcript(c, meeting_id, &transcript, Some(asr_id), &settings))?;
+        let version = self.db.with(|c| store::save_transcript(c, meeting_id, &transcript, Some(&asr_id), &settings))?;
         tracing::info!(
             meeting = %meeting_id, version = %version, segments = transcript.segments.len(),
             speakers = transcript.speakers.len(), warnings = cp.warnings.len(), "transcript saved"
@@ -567,6 +583,85 @@ impl Pipeline {
         }
         Err(AppError::coded("NO_ASR_MODEL", "尚未下載語音辨識模型，請到「模型管理」下載"))
     }
+}
+
+impl Pipeline {
+    /// Options for re-running speaker diarization on a meeting (F-06): the
+    /// current version's recognition settings with a new speaker hint.
+    pub fn rediarize_options(&self, meeting_id: &str, speakers: SpeakerHint) -> AppResult<TranscribeOptions> {
+        speakers.validate()?;
+        if self.models.ready_dir("diarization-community-1").is_err() {
+            return Err(AppError::coded("NO_DIARIZATION_MODEL", "尚未下載講者分離模型，請到「模型管理」下載"));
+        }
+        let (busy, settings): (i64, Option<String>) = self.db.with(|c| {
+            let busy = c.query_row(
+                "SELECT count(*) FROM processing_jobs
+                 WHERE meeting_id = ?1 AND kind = 'transcribe' AND status IN ('queued','running','paused','interrupted')",
+                [meeting_id],
+                |r| r.get(0),
+            )?;
+            let settings = rusqlite::OptionalExtension::optional(c.query_row(
+                "SELECT settings_json FROM transcript_versions WHERE meeting_id = ?1 AND is_current = 1",
+                [meeting_id],
+                |r| r.get::<_, Option<String>>(0),
+            ))?
+            .ok_or_else(|| AppError::NotFound("這場會議的逐字稿".into()))?;
+            Ok((busy, settings))
+        })?;
+        if busy > 0 {
+            return Err(AppError::coded("BUSY", "這場會議已有辨識作業，請等它結束"));
+        }
+        let f = Files::new(&super::work_dir(&self.paths, meeting_id));
+        if !(f.input.is_file() && f.asr.is_file()) {
+            return Err(rediarize_files_missing());
+        }
+        let settings: Value = settings.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+        let opts = TranscribeOptions {
+            language: settings.pointer("/language/requested").and_then(Value::as_str).unwrap_or("auto").to_string(),
+            asr_model: settings.get("asrModel").and_then(Value::as_str).map(str::to_string),
+            speakers,
+            channel: settings.get("channel").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
+            device: None,
+            rediarize: true,
+        };
+        opts.validate(None)?;
+        Ok(opts)
+    }
+}
+
+fn rediarize_files_missing() -> AppError {
+    AppError::coded("REDIARIZE_UNAVAILABLE", "這場會議的辨識中間檔已不存在，無法只重跑講者分離，請重新辨識整場")
+}
+
+/// The starting point of a diarization re-run: recognition and alignment
+/// count as done, with what the current version recorded about them.
+pub(super) fn rediarize_checkpoint(c: &rusqlite::Connection, meeting_id: &str) -> AppResult<Checkpoint> {
+    let settings: Option<String> = rusqlite::OptionalExtension::optional(c.query_row(
+        "SELECT settings_json FROM transcript_versions WHERE meeting_id = ?1 AND is_current = 1",
+        [meeting_id],
+        |r| r.get(0),
+    ))?
+    .flatten();
+    let settings: Value = settings.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+    let Some(transcribe) = settings.pointer("/stages/transcribe").cloned() else {
+        return Err(rediarize_files_missing());
+    };
+    let mut cp = Checkpoint {
+        done: vec!["prepare".into(), "transcribe".into(), "align".into()],
+        duration_ms: settings.get("durationMs").and_then(Value::as_u64),
+        asr_model: settings.get("asrModel").and_then(Value::as_str).map(str::to_string),
+        ..Default::default()
+    };
+    cp.stages.insert("transcribe".into(), transcribe);
+    if let Some(align) = settings.pointer("/stages/align") {
+        cp.stages.insert("align".into(), align.clone());
+    }
+    // Warnings about recognition still hold; diarization and assembly
+    // make their own again.
+    if let Some(ws) = settings.get("warnings").and_then(|w| serde_json::from_value::<Vec<Warning>>(w.clone()).ok()) {
+        cp.warnings = ws.into_iter().filter(|w| !matches!(w.code.as_str(), "DIARIZATION_SKIPPED" | "POSSIBLE_MISSED")).collect();
+    }
+    Ok(cp)
 }
 
 fn clock(ms: u64) -> String {

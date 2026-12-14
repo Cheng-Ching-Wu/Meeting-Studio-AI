@@ -67,5 +67,5 @@ export const useJobsStore = defineStore("jobs", () => {
     return "";
   }
 
-  return { jobs, active, attention, start, refresh, cancel, retry, dismiss, titleSuffix };
+  return { jobs, active, attention, start, refresh, upsert, cancel, retry, dismiss, titleSuffix };
 });

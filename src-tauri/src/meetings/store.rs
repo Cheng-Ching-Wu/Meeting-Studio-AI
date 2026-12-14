@@ -102,7 +102,11 @@ pub fn save_transcript(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let version_id = db::new_id();
-    tx.execute("UPDATE transcript_versions SET is_current = 0 WHERE meeting_id = ?1 AND is_current = 1", [meeting_id])?;
+    let rediarize = settings.get("mode").and_then(Value::as_str) == Some("rediarize");
+    tx.execute(
+        "UPDATE transcript_versions SET is_current = 0, note = COALESCE(note, ?2) WHERE meeting_id = ?1 AND is_current = 1",
+        params![meeting_id, rediarize.then_some("重跑講者分離前")],
+    )?;
     tx.execute(
         "INSERT INTO transcript_versions (id, meeting_id, version_no, source, parent_version_id, model_id, settings_json, is_current)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
@@ -110,7 +114,11 @@ pub fn save_transcript(
             version_id,
             meeting_id,
             version_no,
-            if version_no == 1 { "asr" } else { "reprocess" },
+            match (version_no, rediarize) {
+                (1, _) => "asr",
+                (_, true) => "rediarize",
+                _ => "reprocess",
+            },
             parent,
             model_id,
             settings.to_string()

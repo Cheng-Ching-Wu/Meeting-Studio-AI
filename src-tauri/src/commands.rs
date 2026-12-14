@@ -17,7 +17,7 @@ use crate::meetings::retranscribe::{self, RetranscribeApply, RetranscribePreview
 use crate::meetings::speakers::{self, SegmentSpeaker, SpeakerMerge, SpeakerUpdate};
 use crate::meetings::versions::{self, DictionaryApply, DictionaryPreview, VersionSummary};
 use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentEdit, SpeakerView, TranscriptView};
-use crate::meetings::{self, AudioInspection, ImportRequest};
+use crate::meetings::{self, AudioInspection, ImportRequest, SpeakerHint};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::state::AppState;
@@ -620,4 +620,17 @@ pub async fn segment_retranscribe(
 pub async fn segment_retranscribe_apply(state: State<'_, AppState>, apply: RetranscribeApply) -> AppResult<String> {
     let db = state.db.clone();
     blocking("套用重新辨識", move || db.with(|c| retranscribe::apply(c, &apply))).await
+}
+
+/// Run speaker diarization again with a new speaker hint, reusing the
+/// recognition already done (F-06). The result is a new version.
+#[tauri::command]
+pub async fn meeting_rediarize(state: State<'_, AppState>, meeting_id: String, speakers: SpeakerHint) -> AppResult<JobView> {
+    let (pipeline, jobs) = (state.pipeline.clone(), state.jobs.clone());
+    blocking("重跑講者分離", move || {
+        let opts = pipeline.rediarize_options(&meeting_id, speakers)?;
+        let params = serde_json::to_value(&opts).map_err(|e| AppError::Internal(e.to_string()))?;
+        jobs.enqueue(JobKind::Transcribe, Some(&meeting_id), None, &params)
+    })
+    .await
 }

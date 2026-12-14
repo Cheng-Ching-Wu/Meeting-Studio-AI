@@ -640,3 +640,28 @@ fn a_retranscribed_segment_is_replaced_in_a_new_version() {
     let empty = retranscribe::RetranscribeApply { segments: vec![], ..fill };
     assert_eq!(db.with(|c| retranscribe::apply(c, &empty)).unwrap_err().code(), "INVALID_INPUT");
 }
+
+#[test]
+fn rediarize_starts_after_alignment_and_saves_its_own_source() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    let settings = json!({
+        "language": {"requested": "auto", "detected": "zh"}, "asrModel": "asr-large-v3", "durationMs": 9000,
+        "stages": {"transcribe": {"segments": 3}, "align": {"skipped": "language"}, "diarize": {"speakers": 2}},
+        "warnings": [{"code": "NO_ALIGN_MODEL", "message": "a"}, {"code": "POSSIBLE_MISSED", "message": "b"}],
+    });
+    let v1 = db.with(|c| save_transcript(c, "m1", &sample(), None, &settings)).unwrap();
+    let cp = db.with(|c| pipeline::rediarize_checkpoint(c, "m1")).unwrap();
+    assert_eq!(cp.done, ["prepare", "transcribe", "align"]);
+    assert_eq!((cp.duration_ms, cp.asr_model.as_deref()), (Some(9000), Some("asr-large-v3")));
+    assert!(cp.stages.contains_key("align") && !cp.stages.contains_key("diarize"));
+    assert_eq!(cp.warnings.iter().map(|w| w.code.as_str()).collect::<Vec<_>>(), ["NO_ALIGN_MODEL"]);
+
+    let again = json!({ "mode": "rediarize" });
+    db.with(|c| save_transcript(c, "m1", &sample(), None, &again)).unwrap();
+    let list = db.with(|c| versions::list(c, "m1")).unwrap();
+    assert_eq!((list[0].source.as_str(), list[1].id.as_str(), list[1].note.as_deref()), ("rediarize", v1.as_str(), Some("重跑講者分離前")));
+
+    add_meeting(&db, "none");
+    assert!(db.with(|c| pipeline::rediarize_checkpoint(c, "none")).is_err());
+}

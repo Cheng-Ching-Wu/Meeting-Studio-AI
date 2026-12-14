@@ -5,12 +5,13 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import { useRoute, useRouter } from "vue-router";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { AlertTriangle, ArrowLeft, BookA, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, XCircle } from "@lucide/vue";
+import { AlertTriangle, ArrowLeft, BookA, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, Users, X, XCircle } from "@lucide/vue";
 import AudioPlayer, { type PlayerSpan } from "@/components/meeting/AudioPlayer.vue";
 import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
 import VersionsDialog from "@/components/meeting/VersionsDialog.vue";
 import ApplyDictionaryDialog from "@/components/meeting/ApplyDictionaryDialog.vue";
 import RetranscribeDialog from "@/components/meeting/RetranscribeDialog.vue";
+import RediarizeDialog from "@/components/meeting/RediarizeDialog.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
@@ -251,6 +252,12 @@ async function confirmMerge() {
 const versionDialog = ref(false);
 const historyDialog = ref(false);
 const dictionaryDialog = ref(false);
+const rediarizeDialog = ref(false);
+/** A job running (or failed) for a meeting that already has a transcript: a re-run. */
+const rerunJob = computed(() => (transcript.value && job.value && job.value.status !== "succeeded" && job.value.status !== "cancelled" ? job.value : null));
+const hasChanges = computed(
+  () => segments.value.some((s) => s.isEdited) || (transcript.value?.speakers ?? []).some((s) => s.displayName),
+);
 const retranscribeDialog = ref(false);
 const retranscribeTarget = ref<Segment | null>(null);
 
@@ -369,6 +376,9 @@ const runInfo = computed(() => {
         <Skeleton v-else-if="loading" class="h-7 w-64" />
       </div>
       <div v-if="transcript" class="flex shrink-0 items-center gap-1">
+        <Button variant="ghost" size="sm" :disabled="!!(job && isActive(job))" @click="rediarizeDialog = true">
+          <Users class="size-4" aria-hidden="true" />重跑講者
+        </Button>
         <Button variant="ghost" size="sm" @click="dictionaryDialog = true">
           <BookA class="size-4" aria-hidden="true" />套用字典
         </Button>
@@ -424,6 +434,30 @@ const runInfo = computed(() => {
     </section>
 
     <template v-else-if="meeting && transcript">
+      <div
+        v-if="rerunJob"
+        class="flex flex-col gap-2 border-b border-border bg-muted/40 px-8 py-3"
+        :role="rerunJob.status === 'failed' ? 'alert' : 'status'"
+      >
+        <template v-if="isActive(rerunJob)">
+          <div class="flex items-center gap-3 text-sm">
+            <Loader2 class="size-4 animate-spin text-primary" aria-hidden="true" />
+            <span class="font-medium">重新處理中</span>
+            <span class="text-xs text-muted-foreground">
+              {{ rerunJob.status === "queued" ? "等待其他作業完成" : stageLabel(rerunJob.stage) }}
+              <template v-if="rerunJob.status === 'running' && rerunJob.progress !== null">· {{ Math.floor(rerunJob.progress * 100) }}%</template>
+            </span>
+            <Button variant="ghost" size="sm" class="ml-auto" @click="jobs.cancel(rerunJob)">取消</Button>
+          </div>
+          <p class="text-xs text-muted-foreground">完成後會產生新版本並自動切換；這段期間在目前版本做的修改不會帶到新版本。</p>
+        </template>
+        <div v-else class="flex items-center gap-3 text-sm">
+          <XCircle class="size-4 shrink-0 text-destructive" aria-hidden="true" />
+          <span class="min-w-0 flex-1">重新處理{{ STATUS_LABEL[rerunJob.status] }}<template v-if="rerunJob.errorMessage">：{{ rerunJob.errorMessage }}</template></span>
+          <Button variant="outline" size="sm" @click="jobs.retry(rerunJob)"><RotateCcw class="size-3.5" aria-hidden="true" />重試</Button>
+          <Button variant="ghost" size="icon" class="size-8" aria-label="關閉" @click="jobs.dismiss(rerunJob)"><X class="size-4" aria-hidden="true" /></Button>
+        </div>
+      </div>
       <div class="flex flex-col gap-3 border-b border-border px-8 py-4">
         <AudioPlayer
           v-if="meeting.audio"
@@ -497,6 +531,14 @@ const runInfo = computed(() => {
     <VersionsDialog v-if="liveTranscript" v-model:open="historyDialog" :meeting-id="id" :current="liveTranscript" @restored="reloadTranscript" />
 
     <ApplyDictionaryDialog v-if="transcript" v-model:open="dictionaryDialog" :meeting-id="id" @applied="reloadTranscript" />
+
+    <RediarizeDialog
+      v-if="transcript"
+      v-model:open="rediarizeDialog"
+      :meeting-id="id"
+      :speaker-count="new Set(segments.map((s) => s.speakerId).filter(Boolean)).size"
+      :has-changes="hasChanges"
+    />
 
     <RetranscribeDialog
       v-model:open="retranscribeDialog"

@@ -98,6 +98,10 @@ pub struct TranscribeOptions {
     /// "cuda" or "cpu": overrides the compute strategy setting.
     #[serde(default)]
     pub device: Option<String>,
+    /// Run speaker diarization again on the recognition already done (F-06):
+    /// the ASR and alignment results in `work/` are reused.
+    #[serde(default)]
+    pub rediarize: bool,
 }
 
 impl TranscribeOptions {

@@ -26,6 +26,7 @@ import type {
   SegmentEdit,
   SegmentSpeaker,
   Speaker,
+  SpeakerHint,
   SpeakerMerge,
   SpeakerUpdate,
   VersionSummary,
@@ -137,5 +138,7 @@ export const ipc = {
     call<RetranscribePreview>("segment_retranscribe", { meetingId, segmentId, language }),
   /** Replaces the segment in a new version; returns its id. */
   segmentRetranscribeApply: (apply: RetranscribeApply) => call<string>("segment_retranscribe_apply", { apply }),
+  /** Queue speaker diarization again on the recognition already done (F-06). */
+  meetingRediarize: (meetingId: string, speakers: SpeakerHint) => call<JobView>("meeting_rediarize", { meetingId, speakers }),
   transcriptCreateVersion: (meetingId: string, note: string | null) => call<string>("transcript_create_version", { meetingId, note }),
 };

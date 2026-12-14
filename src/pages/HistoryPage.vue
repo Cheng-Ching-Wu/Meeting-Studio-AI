@@ -10,6 +10,7 @@ import {
   ArchiveRestore,
   AudioLines,
   Copy,
+  Download,
   FileText,
   Filter as FilterIcon,
   LayoutGrid,
@@ -29,6 +30,7 @@ import PageHeader from "@/components/patterns/PageHeader.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import MeetingDeleteDialog from "@/components/history/MeetingDeleteDialog.vue";
 import MeetingEditDialog from "@/components/history/MeetingEditDialog.vue";
+import ExportDialog from "@/components/export/ExportDialog.vue";
 import TagsAddDialog from "@/components/history/TagsAddDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -199,6 +201,7 @@ function duplicate(m: LibraryItem) {
 }
 
 const editing = ref<LibraryItem | null>(null);
+const exportId = ref<string | null>(null);
 const deleteIds = ref<string[]>([]);
 const tagIds = ref<string[]>([]);
 function onSaved() {
@@ -457,6 +460,7 @@ const nothingAtAll = computed(() => items.value?.length === 0 && !searching.valu
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem @select="editing = m"><Pencil class="size-4" aria-hidden="true" />編輯資訊</DropdownMenuItem>
+                  <DropdownMenuItem @select="exportId = m.id"><Download class="size-4" aria-hidden="true" />匯出…</DropdownMenuItem>
                   <DropdownMenuItem :disabled="busy" @select="duplicate(m)"><Copy class="size-4" aria-hidden="true" />建立副本</DropdownMenuItem>
                   <DropdownMenuItem :disabled="busy" @select="archiveOne(m)">
                     <component :is="m.isArchived ? ArchiveRestore : Archive" class="size-4" aria-hidden="true" />{{ m.isArchived ? "取消封存" : "封存" }}
@@ -506,6 +510,7 @@ const nothingAtAll = computed(() => items.value?.length === 0 && !searching.valu
         </section>
       </template>
     </div>
+    <ExportDialog :meeting-id="exportId" @close="exportId = null" />
     <MeetingEditDialog :meeting="editing" @saved="onSaved" @close="editing = null" />
     <TagsAddDialog :ids="tagIds" @saved="onSaved" @close="tagIds = []" />
     <MeetingDeleteDialog :ids="deleteIds" @deleted="onDeleted" @close="deleteIds = []" />

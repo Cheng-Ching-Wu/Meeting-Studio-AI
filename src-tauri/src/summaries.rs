@@ -631,6 +631,90 @@ pub fn get(c: &Connection, meeting_id: &str, summary_id: Option<&str>) -> AppRes
     Ok(Some(SummaryView { version, stats, sections, speaker_names: speaker_names(c, meeting_id)? }))
 }
 
+/// The current summary as plain data for export: names instead of speaker
+/// ids, citation times instead of segment ids.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSummary {
+    pub template_name: String,
+    pub model_name: String,
+    pub created_at: String,
+    /// The transcript changed after this summary was made.
+    pub stale: bool,
+    pub is_edited: bool,
+    pub sections: Vec<ExportSection>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSection {
+    pub title: String,
+    pub items: Vec<ExportItem>,
+    /// Set when the section was rewritten by hand; `items` is then empty.
+    pub edited_text: Option<String>,
+    /// Source speakers of a rewritten section.
+    pub speakers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportItem {
+    pub text: String,
+    pub speakers: Vec<String>,
+    /// Start times of the cited segments, ascending.
+    pub cited_ms: Vec<i64>,
+}
+
+pub fn for_export(c: &Connection, meeting_id: &str) -> AppResult<Option<ExportSummary>> {
+    let Some(view) = get(c, meeting_id, None)? else {
+        return Ok(None);
+    };
+    let names = &view.speaker_names;
+    let named = |ids: &[String]| -> Vec<String> { ids.iter().filter_map(|id| names.get(id).cloned()).collect() };
+    let sections = view
+        .sections
+        .iter()
+        .map(|section| match &section.edited_text {
+            Some(text) => ExportSection {
+                title: section.title.clone(),
+                items: vec![],
+                edited_text: Some(text.clone()),
+                speakers: match section.selected_speaker_ids() {
+                    Some(ids) => named(&ids),
+                    None => section.edited_speaker_label.iter().filter(|l| !l.is_empty()).cloned().collect(),
+                },
+            },
+            None => ExportSection {
+                title: section.title.clone(),
+                edited_text: None,
+                speakers: vec![],
+                items: section
+                    .items
+                    .iter()
+                    .map(|item| {
+                        let ids = item.speaker_ids.clone().unwrap_or_else(|| {
+                            distinct_speaker_ids(item.citations.iter().filter_map(|c| c.speaker_id.as_ref()))
+                        });
+                        let mut cited: Vec<i64> = item.citations.iter().map(|c| c.start_ms).collect();
+                        cited.sort_unstable();
+                        cited.dedup();
+                        ExportItem { text: item.text.clone(), speakers: named(&ids), cited_ms: cited }
+                    })
+                    .collect(),
+            },
+        })
+        .collect();
+    let v = view.version;
+    Ok(Some(ExportSummary {
+        template_name: v.template_name,
+        model_name: v.model_name,
+        created_at: v.created_at,
+        stale: v.stale,
+        is_edited: v.is_edited,
+        sections,
+    }))
+}
+
 fn hydrate_sources(c: &Connection, summary_id: &str, sections: &mut [SectionView]) -> AppResult<()> {
     let mut stmt = c.prepare(
         "SELECT r.section_key, r.item_index, t.id, t.start_ms, t.end_ms, t.speaker_id FROM summary_sources r

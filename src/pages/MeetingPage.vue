@@ -5,7 +5,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { useRoute, useRouter } from "vue-router";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { AlertTriangle, ArrowLeft, BookA, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, Users, X, XCircle } from "@lucide/vue";
+import { AlertTriangle, ArrowLeft, BookA, Download, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, Users, X, XCircle } from "@lucide/vue";
 import AudioPlayer, { type PlayerSpan } from "@/components/meeting/AudioPlayer.vue";
 import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
 import VersionsDialog from "@/components/meeting/VersionsDialog.vue";
@@ -16,6 +16,7 @@ import TranscriptList from "@/components/meeting/TranscriptList.vue";
 import TranscriptToolbar from "@/components/meeting/TranscriptToolbar.vue";
 import SegmentTimeDialog from "@/components/meeting/SegmentTimeDialog.vue";
 import SummaryPanel from "@/components/meeting/SummaryPanel.vue";
+import ExportDialog from "@/components/export/ExportDialog.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,7 @@ const router = useRouter();
 const jobs = useJobsStore();
 const id = computed(() => String(route.params.id));
 const workspaceView = ref<WorkspaceTab>("transcript");
+const exportOpen = ref(false);
 const activeCitation = shallowRef<SummaryCitation | null>(null);
 watch(workspaceView, (tab) => {
   activeCitation.value = null;
@@ -570,6 +572,9 @@ const runInfo = computed(() => {
           <Redo2 class="size-4" aria-hidden="true" />
         </Button>
       </div>
+      <Button v-if="meeting" variant="outline" size="sm" class="shrink-0" @click="exportOpen = true">
+        <Download class="size-4" aria-hidden="true" />匯出
+      </Button>
     </header>
 
     <p v-if="loadError" role="alert" class="px-8 py-6 text-sm text-destructive">{{ loadError }}</p>
@@ -751,6 +756,7 @@ const runInfo = computed(() => {
       </DialogContent>
     </Dialog>
 
+    <ExportDialog :meeting-id="exportOpen ? id : null" @close="exportOpen = false" />
     <VersionsDialog v-if="liveTranscript" v-model:open="historyDialog" :meeting-id="id" :current="liveTranscript" @restored="reloadTranscript" />
 
     <ApplyDictionaryDialog v-if="transcript" v-model:open="dictionaryDialog" :meeting-id="id" @applied="reloadTranscript" />

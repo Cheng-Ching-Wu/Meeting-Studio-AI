@@ -3,6 +3,7 @@ mod credentials;
 mod db;
 mod engine;
 mod error;
+mod export;
 mod ffmpeg;
 mod hardware;
 mod jobs;
@@ -97,6 +98,7 @@ pub fn run() {
             )
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
+            jobs.register(jobs::JobKind::Export, Arc::new(export::ExportJob(db.clone())));
             let summary_previews = Arc::new(summaries::PreviewCache::default());
             jobs.register(jobs::JobKind::Summarize, Arc::new(summaries::SummaryJob(db.clone(), summary_previews.clone())));
             let pipeline = Arc::new(meetings::pipeline::Pipeline {
@@ -152,6 +154,9 @@ pub fn run() {
             commands::meeting_duplicate,
             commands::meetings_delete_preview,
             commands::meetings_delete,
+            commands::export_preview,
+            commands::export_start,
+            commands::export_reveal,
             commands::meeting_get,
             commands::transcript_get,
             commands::summary_generate,

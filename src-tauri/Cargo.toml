@@ -35,6 +35,8 @@ hex = "0.4.3"
 keyring = { version = "3", features = ["windows-native"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
+docx-rs = { version = "0.4.22", default-features = false }
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 wmi = "0.18"

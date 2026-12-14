@@ -11,6 +11,7 @@ use crate::db::{self, settings};
 use crate::engine::{EngineInfo, EngineState, ProbeReport};
 use crate::ffmpeg::{self, FfmpegStatus};
 use crate::error::{AppError, AppResult};
+use crate::export::{self, ExportOptions, ExportPreview, ExportRequest};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
 use crate::meetings::library::{self, LibraryPage, LibraryQuery, TagCount};
@@ -448,6 +449,54 @@ pub async fn meetings_delete_preview(state: State<'_, AppState>, ids: Vec<String
 pub async fn meetings_delete(state: State<'_, AppState>, ids: Vec<String>) -> AppResult<DeleteReport> {
     let (db, paths) = (state.db.clone(), state.paths.clone());
     blocking("刪除會議", move || manage::delete(&paths, &db, &ids)).await
+}
+
+/// What the export will contain, with the suggested file name (F-11).
+#[tauri::command]
+pub async fn export_preview(state: State<'_, AppState>, meeting_id: String, options: ExportOptions) -> AppResult<ExportPreview> {
+    let db = state.db.clone();
+    blocking("匯出預覽", move || db.with(|c| export::preview(c, &meeting_id, &options))).await
+}
+
+/// Queues the export; the path comes from the save dialog.
+#[tauri::command]
+pub async fn export_start(state: State<'_, AppState>, request: ExportRequest) -> AppResult<JobView> {
+    let jobs = state.jobs.clone();
+    blocking("匯出", move || {
+        request.validate()?;
+        let params = serde_json::to_value(&request).map_err(|e| AppError::Internal(e.to_string()))?;
+        jobs.enqueue(JobKind::Export, Some(&request.meeting_id), None, &params)
+    })
+    .await
+}
+
+/// Shows a finished export in Explorer. Takes the job, not a path, so only
+/// files this app wrote can be revealed.
+#[tauri::command]
+pub async fn export_reveal(app: AppHandle, state: State<'_, AppState>, job_id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    let path = blocking("匯出檔案位置", move || {
+        db.with(|c| {
+            let params: Option<String> = c
+                .query_row(
+                    "SELECT params_json FROM processing_jobs WHERE id = ?1 AND kind = 'export' AND status = 'succeeded'",
+                    [&job_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| AppError::NotFound("匯出作業".into()))?;
+            let request: ExportRequest = serde_json::from_str(params.as_deref().unwrap_or_default())
+                .map_err(|_| AppError::NotFound("匯出作業".into()))?;
+            Ok(request.path)
+        })
+    })
+    .await?;
+    if !std::path::Path::new(&path).exists() {
+        return Err(AppError::NotFound("匯出的檔案（可能已被移動或刪除）".into()));
+    }
+    app.opener().reveal_item_in_dir(&path).map_err(|e| {
+        tracing::warn!("reveal failed: {e}");
+        AppError::Internal("無法開啟檔案所在的資料夾".into())
+    })
 }
 
 #[tauri::command]

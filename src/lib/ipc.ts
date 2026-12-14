@@ -12,6 +12,9 @@ import type {
   DictionaryApply,
   DictionaryPreview,
   EngineInfo,
+  ExportOptions,
+  ExportPreview,
+  ExportRequest,
   EngineStatus,
   FfmpegStatus,
   HardwareReport,
@@ -131,6 +134,10 @@ export const ipc = {
   meetingDuplicate: (id: string) => call<string>("meeting_duplicate", { id }),
   meetingsDeletePreview: (ids: string[]) => call<DeletePlan>("meetings_delete_preview", { ids }),
   meetingsDelete: (ids: string[]) => call<DeleteReport>("meetings_delete", { ids }),
+  exportPreview: (meetingId: string, options: ExportOptions) => call<ExportPreview>("export_preview", { meetingId, options }),
+  exportStart: (request: ExportRequest) => call<JobView>("export_start", { request }),
+  /** Shows a finished export job's file in Explorer. */
+  exportReveal: (jobId: string) => call<void>("export_reveal", { jobId }),
   meetingGet: (id: string) => call<MeetingDetail>("meeting_get", { id }),
   /** The current transcript version; null while there is none. */
   transcriptGet: (meetingId: string) => call<Transcript | null>("transcript_get", { meetingId }),

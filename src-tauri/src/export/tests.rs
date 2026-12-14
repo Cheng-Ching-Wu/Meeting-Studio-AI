@@ -1,0 +1,217 @@
+use std::io::Read;
+
+use rusqlite::params;
+
+use super::*;
+use crate::summaries::{ExportItem, ExportSection};
+
+fn doc() -> Doc {
+    Doc {
+        title: "產品週會".into(),
+        meeting_date: "2026-12-14".into(),
+        duration_ms: Some(3_900_000),
+        tags: vec!["產品".into(), "週會".into()],
+        notes: Some("第一行\n第二行".into()),
+        speakers: vec![("a".into(), "王小明".into()), ("b".into(), "B".into())],
+        lines: vec![
+            Line { start_ms: 1_500, end_ms: 4_000, speaker_id: Some("a".into()), speaker: Some("王小明".into()), text: "大家好，開始開會".into() },
+            Line { start_ms: 3_725_250, end_ms: 3_730_000, speaker_id: None, speaker: None, text: "# 不是標題".into() },
+        ],
+        summary: Some(ExportSummary {
+            template_name: "一般會議".into(),
+            model_name: "qwen3:8b".into(),
+            created_at: "2026-12-14T03:00:00Z".into(),
+            stale: true,
+            is_edited: false,
+            sections: vec![
+                ExportSection {
+                    title: "決議".into(),
+                    items: vec![ExportItem { text: "延後一週".into(), speakers: vec!["王小明".into()], cited_ms: vec![1_500, 62_000] }],
+                    edited_text: None,
+                    speakers: vec![],
+                },
+                ExportSection { title: "待辦".into(), items: vec![], edited_text: Some("通知客戶".into()), speakers: vec!["B".into()] },
+            ],
+        }),
+    }
+}
+
+fn opts(format: Format) -> ExportOptions {
+    ExportOptions { format, ..Default::default() }
+}
+
+#[test]
+fn times_and_file_names() {
+    assert_eq!(clock(3_725_250), "01:02:05");
+    assert_eq!(srt_time(3_725_250), "01:02:05,250");
+    assert_eq!(srt_time(-5), "00:00:00,000");
+    assert_eq!(file_name("週會: Q4/規劃?", "2026-12-14", Format::Docx), "2026-12-14 週會_ Q4_規劃_.docx");
+    assert_eq!(file_name("報告...", "2026-12-14", Format::Md), "2026-12-14 報告.md");
+    assert_eq!(file_name("x", "", Format::Txt), "x.txt");
+    assert_eq!(file_name("", "", Format::Txt), "會議_.txt");
+    assert_eq!(file_name("con", "", Format::Txt), "會議_con.txt");
+    assert_eq!(file_name("COM1", "", Format::Srt), "會議_COM1.srt");
+    assert_eq!(file_name("COMMIT", "", Format::Srt), "COMMIT.srt");
+    assert!(file_name(&"長".repeat(300), "2026-01-01", Format::Json).chars().count() <= 125);
+}
+
+#[test]
+fn markdown_has_every_part_and_escapes_markup() {
+    let md = markdown(&doc(), &ExportOptions { citations: true, ..opts(Format::Md) });
+    for want in [
+        "# 產品週會\n",
+        "- 長度：1 小時 5 分\n",
+        "- 講者：王小明、B\n",
+        "## 備註\n\n第一行  \n第二行",
+        "> 注意：摘要產生後",
+        "### 決議\n\n- 延後一週（講者：王小明；00:00:01、00:01:02）\n",
+        "### 待辦\n\n通知客戶  \n（來源講者：B）",
+        "**[00:00:01] 王小明**：大家好，開始開會",
+        "**[01:02:05] 未指定講者**：\\# 不是標題",
+    ] {
+        assert!(md.contains(want), "missing {want:?} in\n{md}");
+    }
+    let bare = markdown(&doc(), &ExportOptions { include_info: false, include_summary: false, timestamps: false, speakers: false, ..opts(Format::Md) });
+    assert_eq!(bare, "# 產品週會\n\n## 逐字稿\n\n大家好，開始開會\n\n\\# 不是標題\n");
+}
+
+#[test]
+fn plain_text_uses_crlf() {
+    let t = plain_text(&doc(), &opts(Format::Txt));
+    assert!(t.starts_with("產品週會\r\n日期：2026-12-14\r\n"));
+    assert!(t.contains("【摘要】\r\n"));
+    assert!(t.contains("・延後一週（講者：王小明）\r\n"), "citations are off by default");
+    assert!(t.contains("[00:00:01] 王小明：大家好，開始開會\r\n"));
+    assert!(!t.replace("\r\n", "").contains('\n'));
+}
+
+#[test]
+fn srt_splits_long_lines_and_keeps_times_inside_the_segment() {
+    let mut d = doc();
+    d.lines = vec![Line {
+        start_ms: 10_000,
+        end_ms: 20_000,
+        speaker_id: None,
+        speaker: Some("A".into()),
+        text: "第一句話比較長一點，第二句話也不短喔。第三句話接著說下去，最後一句結束了".into(),
+    }];
+    let o = ExportOptions { srt_line_chars: 10, ..opts(Format::Srt) };
+    let s = srt(&d, &o);
+    let cues: Vec<&str> = s.split("\r\n\r\n").filter(|c| !c.is_empty()).collect();
+    assert!(cues.len() >= 2, "{s}");
+    assert!(cues[0].starts_with("1\r\n00:00:10,000 --> "));
+    assert!(cues.last().unwrap().contains(" --> 00:00:20,000\r\n"));
+    let mut last_end = 10_000;
+    for cue in &cues {
+        let lines: Vec<&str> = cue.split("\r\n").collect();
+        let (a, b) = lines[1].split_once(" --> ").unwrap();
+        let ms = |t: &str| {
+            let (hms, milli) = t.split_once(',').unwrap();
+            let p: Vec<i64> = hms.split(':').map(|x| x.parse().unwrap()).collect();
+            ((p[0] * 60 + p[1]) * 60 + p[2]) * 1000 + milli.parse::<i64>().unwrap()
+        };
+        assert_eq!(ms(a), last_end, "cues follow each other");
+        assert!(ms(b) >= ms(a));
+        last_end = ms(b);
+        assert!(lines.len() - 2 <= 2, "at most two text lines: {cue}");
+        for text in &lines[2..] {
+            assert!(text.chars().count() <= 10, "line too long: {text}");
+        }
+    }
+    assert!(cues[0].contains("A："));
+    assert!(!cues[1].contains("A："), "speaker only on the first cue");
+    // Nothing is lost.
+    let joined: String = cues.iter().flat_map(|c| c.split("\r\n").skip(2)).collect();
+    assert_eq!(joined.replace("A：", ""), d.lines[0].text.replace(' ', ""));
+}
+
+#[test]
+fn json_follows_the_options() {
+    let v = json_value(&doc(), &opts(Format::Json));
+    assert_eq!(v["schemaVersion"], 1);
+    assert_eq!(v["meeting"]["durationMs"], 3_900_000);
+    assert_eq!(v["transcript"][0]["startMs"], 1500);
+    assert_eq!(v["transcript"][0]["speakerId"], "a");
+    assert_eq!(v["speakers"][0]["name"], "王小明");
+    assert_eq!(v["summary"]["sections"][0]["items"][0]["citedMs"][1], 62_000);
+    let lean = json_value(&doc(), &ExportOptions { include_summary: false, timestamps: false, speakers: false, include_info: false, ..opts(Format::Json) });
+    assert!(lean.get("summary").is_none() && lean.get("speakers").is_none());
+    assert!(lean["transcript"][0].get("startMs").is_none());
+    assert!(lean["meeting"].get("notes").is_none());
+}
+
+#[test]
+fn docx_is_a_word_package_with_the_text() {
+    let bytes = docx(&doc(), &opts(Format::Docx)).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+    for want in ["產品週會", "延後一週", "大家好，開始開會", "第二行", "Heading1"] {
+        assert!(xml.contains(want), "missing {want}");
+    }
+    let mut styles = String::new();
+    zip.by_name("word/styles.xml").unwrap().read_to_string(&mut styles).unwrap();
+    assert!(styles.contains("heading 1") && styles.contains(CJK_FONT));
+}
+
+#[test]
+fn options_and_requests_are_checked() {
+    let none = ExportOptions { include_info: false, include_summary: false, include_transcript: false, ..opts(Format::Md) };
+    assert!(none.validate().is_err());
+    assert!(ExportOptions { srt_line_chars: 3, ..opts(Format::Srt) }.validate().is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let ok = dir.path().join("a.md").display().to_string();
+    let req = |path: String, format| ExportRequest { meeting_id: "m".into(), options: opts(format), path };
+    assert!(req(ok.clone(), Format::Md).validate().is_ok());
+    assert!(req(ok, Format::Docx).validate().is_err(), "extension must match");
+    assert!(req("a.md".into(), Format::Md).validate().is_err(), "relative");
+    assert!(req(dir.path().join("missing/a.md").display().to_string(), Format::Md).validate().is_err());
+}
+
+#[test]
+fn write_file_replaces_without_leftovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.txt");
+    std::fs::write(&path, "old").unwrap();
+    write_file(&path, b"new").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn loads_current_version_with_names_and_previews() {
+    let db = Db::open_in_memory().unwrap();
+    db.with(|c| {
+        c.execute("INSERT INTO meetings(id, title, meeting_date, duration_ms) VALUES ('m', '週會', '2026-12-14', 60000)", [])?;
+        c.execute("INSERT INTO speakers(id, meeting_id, label, display_name) VALUES ('sa', 'm', 'A', '王小明'), ('sb', 'm', 'B', NULL), ('sc', 'm', 'C', NULL)", [])?;
+        c.execute("INSERT INTO transcript_versions(id, meeting_id, version_no, source) VALUES ('v1', 'm', 1, 'asr')", [])?;
+        c.execute("INSERT INTO transcript_versions(id, meeting_id, version_no, source, is_current) VALUES ('v2', 'm', 2, 'manual', 1)", [])?;
+        for (id, v, seq, sp, raw, edited) in [
+            ("s0", "v1", 0, "sa", "舊的", None),
+            ("s1", "v2", 0, "sa", "原文", Some("改過的")),
+            ("s2", "v2", 1, "sb", "第二段", None),
+            ("s3", "v2", 2, "sb", "  ", None),
+        ] {
+            c.execute(
+                "INSERT INTO transcript_segments(id, version_id, seq, speaker_id, start_ms, end_ms, raw_text, edited_text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, v, seq, sp, seq * 1000, seq * 1000 + 900, raw, edited],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.with(|c| {
+        let d = load(c, "m")?;
+        assert_eq!(d.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["改過的", "第二段"]);
+        assert_eq!(d.speakers.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["王小明", "講者 B"], "C has no lines");
+        assert!(d.summary.is_none());
+        let p = preview(c, "m", &opts(Format::Docx))?;
+        assert_eq!(p.file_name, "2026-12-14 週會.docx");
+        assert!(p.text.contains("**[00:00:00] 王小明**：改過的"));
+        assert!(p.notes.iter().any(|n| n.contains("還沒有摘要")));
+        assert!(!p.has_summary && p.has_transcript);
+        assert!(matches!(load(c, "nope"), Err(AppError::NotFound(_))));
+        Ok(())
+    })
+    .unwrap();
+}

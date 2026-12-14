@@ -731,3 +731,36 @@ export interface Peaks {
 }
 
 export type ThemePreference = "dark" | "light" | "system";
+
+export type ExportFormat = "docx" | "md" | "txt" | "srt" | "json";
+
+export interface ExportOptions {
+  format: ExportFormat;
+  /** Title, date, length, speakers, tags and notes. */
+  includeInfo: boolean;
+  includeSummary: boolean;
+  includeTranscript: boolean;
+  timestamps: boolean;
+  speakers: boolean;
+  /** Cited times after each summary item. */
+  citations: boolean;
+  /** SRT: characters per line; a cue holds two lines. */
+  srtLineChars: number;
+}
+
+export interface ExportPreview {
+  /** For Word, the same content shown as Markdown. */
+  text: string;
+  truncated: boolean;
+  fileName: string;
+  notes: string[];
+  hasSummary: boolean;
+  hasTranscript: boolean;
+}
+
+export interface ExportRequest {
+  meetingId: string;
+  options: ExportOptions;
+  /** From the save dialog. */
+  path: string;
+}

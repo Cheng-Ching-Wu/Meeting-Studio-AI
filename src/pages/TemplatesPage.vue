@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ipc, IpcError } from "@/lib/ipc";
 import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { SUMMARY_DETAIL_LABEL } from "@/lib/meetings";
+import { sourceSpeakerLabel } from "@/lib/summaries";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
 import type { MeetingSummary, SummaryPreview, SummaryTemplate, SummaryTemplateInput } from "@/types/backend";
@@ -332,7 +333,12 @@ async function runPreview() {
             <p class="text-xs text-muted-foreground">預覽結果 · {{ previewTitle }}</p>
             <div v-for="section in preview.sections" :key="section.key">
               <p class="text-sm font-medium">{{ section.title }}</p>
-              <ul class="selectable list-disc pl-5 text-sm text-muted-foreground"><li v-for="(item, index) in section.items" :key="index">{{ item.text }}</li></ul>
+              <ul class="selectable list-disc pl-5 text-sm text-muted-foreground">
+                <li v-for="(item, index) in section.items" :key="index">
+                  {{ item.text }}
+                  <span v-if="sourceSpeakerLabel(item, preview.speakerNames)" class="block text-xs">{{ sourceSpeakerLabel(item, preview.speakerNames) }}</span>
+                </li>
+              </ul>
             </div>
           </div>
         </section>

@@ -646,6 +646,7 @@ const runInfo = computed(() => {
         :title="meeting.title"
         :date="meeting.meetingDate"
         :has-audio="!!meeting.audio"
+        :speakers="transcript.speakers"
         @seek="(source) => (activeCitation = { ...source })"
         @clear-citation="activeCitation = null"
       />

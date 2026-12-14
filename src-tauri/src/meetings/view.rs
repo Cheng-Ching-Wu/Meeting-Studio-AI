@@ -233,21 +233,8 @@ pub fn transcript(c: &Connection, meeting_id: &str) -> AppResult<Option<Transcri
     transcript_version(c, meeting_id, version_id)
 }
 
-/// Any version of a meeting's transcript (for comparing versions).
-pub fn transcript_version(c: &Connection, meeting_id: &str, version_id: String) -> AppResult<Option<TranscriptView>> {
-    let found: Option<String> = c
-        .query_row(
-            "SELECT id FROM transcript_versions WHERE id = ?1 AND meeting_id = ?2",
-            params![version_id, meeting_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if found.is_none() {
-        return Err(AppError::NotFound("逐字稿版本".into()));
-    }
-
-    // Speakers this version uses, plus ones added by hand and not used yet
-    // (speakers only older versions use stay with those versions).
+/// Speakers this version uses, plus manually added speakers still unassigned.
+pub(crate) fn version_speakers(c: &Connection, meeting_id: &str, version_id: &str) -> AppResult<Vec<SpeakerView>> {
     let mut s = c.prepare(
         "SELECT id, label, display_name, color_index FROM speakers
          WHERE meeting_id = ?2 AND (
@@ -261,6 +248,22 @@ pub fn transcript_version(c: &Connection, meeting_id: &str, version_id: String) 
             Ok(SpeakerView { id: r.get(0)?, label: r.get(1)?, display_name: r.get(2)?, color_index: r.get(3)? })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    Ok(speakers)
+}
+
+/// Any version of a meeting's transcript (for comparing versions).
+pub fn transcript_version(c: &Connection, meeting_id: &str, version_id: String) -> AppResult<Option<TranscriptView>> {
+    let found: Option<String> = c
+        .query_row(
+            "SELECT id FROM transcript_versions WHERE id = ?1 AND meeting_id = ?2",
+            params![version_id, meeting_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if found.is_none() {
+        return Err(AppError::NotFound("逐字稿版本".into()));
+    }
+    let speakers = version_speakers(c, meeting_id, &version_id)?;
 
     let mut s = c.prepare(
         "SELECT id, seq, speaker_id, start_ms, end_ms, raw_text, normalized_text, edited_text,

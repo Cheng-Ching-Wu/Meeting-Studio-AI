@@ -1,20 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { Copy, Pencil } from "@lucide/vue";
+import { ChevronDown, Copy, Pencil } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import { formatClockPrecise } from "@/lib/format";
 import { ipc, IpcError } from "@/lib/ipc";
 import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { SUMMARY_DETAIL_LABEL } from "@/lib/meetings";
+import { displaySpeakerNames, editedSpeakerNamesChanged, sectionSpeakerIds, sectionSpeakerLabel, sectionText, sourceSpeakerLabel } from "@/lib/summaries";
+import { speakerName } from "@/lib/transcript";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
-import type { SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryTemplate, SummaryVersion, SummaryView } from "@/types/backend";
+import type { Speaker, SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryTemplate, SummaryVersion, SummaryView } from "@/types/backend";
 
-const props = defineProps<{ meetingId: string; versionId: string; title: string; date: string; hasAudio: boolean }>();
+const props = defineProps<{ meetingId: string; versionId: string; title: string; date: string; hasAudio: boolean; speakers: Speaker[] }>();
 const emit = defineEmits<{ seek: [citation: SummaryCitation]; clearCitation: [] }>();
 const jobs = useJobsStore();
 const models = useModelsStore();
@@ -28,10 +32,23 @@ const detailLevel = ref<SummaryDetailLevel>("standard");
 const loading = ref(true);
 const starting = ref(false);
 const error = ref<string | null>(null);
-const editing = ref<(SummarySectionEdit & { title: string }) | null>(null);
+const editing = ref<(SummarySectionEdit & { title: string; legacySpeakerLabel?: string }) | null>(null);
 const saving = ref(false);
 const editError = ref<string | null>(null);
 const templateError = ref<string | null>(null);
+const canSaveEdit = computed(() => {
+  const draft = editing.value;
+  return !!draft && !saving.value && !!draft.text.trim() && (
+    draft.text.trim() !== draft.expectedText || JSON.stringify(draft.speakerIds) !== JSON.stringify(draft.expectedSpeakerIds)
+  );
+});
+const selectedSpeakerLabel = computed(() => {
+  const draft = editing.value;
+  if (!draft) return "";
+  if (draft.speakerIds === null) return draft.legacySpeakerLabel ?? "";
+  const names = { ...summary.value?.speakerNames, ...Object.fromEntries(props.speakers.map((speaker) => [speaker.id, speakerName(speaker)])) };
+  return displaySpeakerNames(draft.speakerIds, names);
+});
 
 const installed = computed(() => models.summaryModels);
 watch(installed, (list) => {
@@ -108,16 +125,12 @@ async function generate() {
   }
 }
 
-function sectionText(section: SummarySection) {
-  return section.editedText ?? section.items.map((item) => item.text).join("\n");
-}
-
 async function copy(section?: SummarySection) {
   const current = summary.value;
   if (!current) return;
   const text = section
-    ? `${section.title}\n${sectionText(section)}`
-    : [`${props.title} · ${props.date}`, ...current.sections.map((item) => `${item.title}\n${sectionText(item)}`)].join("\n\n");
+    ? `${section.title}\n${sectionText(section, current.speakerNames)}`
+    : [`${props.title} · ${props.date}`, ...current.sections.map((item) => `${item.title}\n${sectionText(item, current.speakerNames)}`)].join("\n\n");
   try {
     await navigator.clipboard.writeText(text);
     toast.success(section ? "已複製區塊" : "已複製摘要");
@@ -128,23 +141,35 @@ async function copy(section?: SummarySection) {
 
 function editSection(section: SummarySection) {
   if (!summary.value?.isCurrent) return;
-  const text = sectionText(section);
+  const text = section.editedText ?? section.items.map((item) => item.text).join("\n");
+  const speakerIds = sectionSpeakerIds(section);
   editError.value = null;
   editing.value = {
     meetingId: props.meetingId, summaryId: summary.value.id, sectionKey: section.key,
-    expectedText: text, text, title: section.title,
+    expectedText: text, expectedSpeakerIds: speakerIds, text, speakerIds,
+    title: section.title, legacySpeakerLabel: section.editedSpeakerLabel,
   };
+}
+
+function selectSpeaker(id: string, checked: boolean) {
+  const draft = editing.value;
+  if (!draft) return;
+  const ids = new Set(draft.speakerIds ?? []);
+  if (checked) ids.add(id);
+  else ids.delete(id);
+  draft.speakerIds = props.speakers.filter((speaker) => ids.has(speaker.id)).map((speaker) => speaker.id);
 }
 
 async function saveEdit() {
   const draft = editing.value;
-  if (!draft || saving.value) return;
+  if (!draft || !canSaveEdit.value) return;
   saving.value = true;
   editError.value = null;
   try {
     await ipc.summarySectionEdit({
       meetingId: draft.meetingId, summaryId: draft.summaryId, sectionKey: draft.sectionKey,
-      expectedText: draft.expectedText, text: draft.text,
+      expectedText: draft.expectedText, expectedSpeakerIds: draft.expectedSpeakerIds,
+      text: draft.text, speakerIds: draft.speakerIds,
     });
     editing.value = null;
     emit("clearCitation");
@@ -231,7 +256,15 @@ async function saveEdit() {
             <Button v-if="summary.isCurrent" size="sm" variant="ghost" :aria-label="`編輯${section.title}`" @click="editSection(section)"><Pencil class="size-4" aria-hidden="true" />編輯</Button>
             <Button size="sm" variant="ghost" :aria-label="`複製${section.title}`" @click="copy(section)"><Copy class="size-4" aria-hidden="true" />複製</Button>
           </div>
-          <p v-if="section.editedText !== undefined" class="selectable whitespace-pre-wrap text-sm leading-relaxed">{{ section.editedText }}</p>
+          <template v-if="section.editedText !== undefined">
+            <p class="selectable whitespace-pre-wrap text-sm leading-relaxed">{{ section.editedText }}</p>
+            <p v-if="sectionSpeakerLabel(section, summary.speakerNames)" class="selectable text-xs text-muted-foreground">
+              來源講者：{{ sectionSpeakerLabel(section, summary.speakerNames) }}
+            </p>
+            <p v-if="editedSpeakerNamesChanged(section, summary.speakerNames)" class="text-xs text-warning" role="status">
+              來源講者的名稱已變更，請檢查這段人工編輯的文字。
+            </p>
+          </template>
           <ul v-else class="list-disc space-y-2 pl-5 text-sm">
             <li v-for="(item, index) in section.items" :key="index" class="leading-relaxed">
               <span class="selectable whitespace-pre-wrap">{{ item.text }}</span>
@@ -241,6 +274,9 @@ async function saveEdit() {
                 </Button>
                 <span v-else class="ml-1 font-mono text-xs text-muted-foreground">{{ formatClockPrecise(source.startMs) }}</span>
               </template>
+              <span v-if="sourceSpeakerLabel(item, summary.speakerNames)" class="selectable block text-xs text-muted-foreground">
+                {{ sourceSpeakerLabel(item, summary.speakerNames) }}
+              </span>
             </li>
           </ul>
         </section>
@@ -253,11 +289,37 @@ async function saveEdit() {
         <DialogTitle>編輯{{ editing.title }}</DialogTitle>
         <DialogDescription>這個區塊會以你輸入的純文字呈現。</DialogDescription>
       </DialogHeader>
-      <Textarea v-model="editing.text" :aria-label="editing.title" :disabled="saving" class="min-h-40 max-h-[50vh]" />
+      <div class="flex flex-col gap-1.5">
+        <Label for="summary-edit-text">摘要正文</Label>
+        <Textarea id="summary-edit-text" v-model="editing.text" :disabled="saving" class="min-h-40 max-h-[50vh]" />
+      </div>
+      <div class="flex flex-col gap-1.5">
+        <Label for="summary-edit-speakers">來源講者名稱</Label>
+        <DropdownMenu :modal="false">
+          <DropdownMenuTrigger as-child>
+            <Button id="summary-edit-speakers" type="button" variant="outline" class="w-full justify-between" :disabled="saving">
+              <span class="min-w-0 truncate" :class="selectedSpeakerLabel ? '' : 'text-muted-foreground'">{{ selectedSpeakerLabel || "選擇逐字稿講者" }}</span>
+              <ChevronDown class="size-4 shrink-0" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" class="max-h-64 w-[var(--reka-dropdown-menu-trigger-width)] overflow-y-auto">
+            <DropdownMenuCheckboxItem v-for="speaker in speakers" :key="speaker.id"
+              :model-value="editing.speakerIds?.includes(speaker.id) ?? false"
+              @select.prevent @update:model-value="selectSpeaker(speaker.id, $event === true)">
+              {{ speakerName(speaker) }}
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuItem v-if="!speakers.length" disabled>逐字稿目前沒有講者</DropdownMenuItem>
+            <template v-if="selectedSpeakerLabel || editing.speakerIds?.length">
+              <DropdownMenuSeparator />
+              <DropdownMenuItem @select="editing.speakerIds = []">清除選取</DropdownMenuItem>
+            </template>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
       <p v-if="editError" class="text-sm text-destructive" role="alert">{{ editError }}</p>
       <DialogFooter>
         <Button variant="outline" :disabled="saving" @click="editing = null">取消</Button>
-        <Button :disabled="saving || !editing.text.trim() || editing.text.trim() === editing.expectedText" @click="saveEdit">儲存</Button>
+        <Button :disabled="!canSaveEdit" @click="saveEdit">儲存</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

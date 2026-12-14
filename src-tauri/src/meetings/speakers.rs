@@ -25,7 +25,7 @@ fn not_found(what: &str) -> impl Fn(rusqlite::Error) -> AppError + '_ {
 }
 
 fn touch(tx: &Transaction<'_>, meeting_id: &str) -> AppResult<()> {
-    // Speaker names feed the summary; a summary from before may not match.
+    // Changing the speaker assignment changes the transcript used by a summary.
     tx.execute(
         &format!(
             "UPDATE meetings SET updated_at = {NOW},
@@ -35,6 +35,11 @@ fn touch(tx: &Transaction<'_>, meeting_id: &str) -> AppResult<()> {
         [meeting_id],
     )?;
     Ok(())
+}
+
+pub(crate) fn display_name(label: &str, name: Option<&str>) -> String {
+    name.map(str::trim).filter(|text| !text.is_empty())
+        .map_or_else(|| format!("講者 {label}"), str::to_owned)
 }
 
 fn current_version(c: &Connection, meeting_id: &str) -> AppResult<String> {
@@ -63,16 +68,22 @@ pub struct SpeakerUpdate {
 }
 
 pub fn update(c: &mut Connection, u: &SpeakerUpdate) -> AppResult<()> {
-    let name = u.display_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(|n| {
+    let name = u.display_name.as_deref().map(str::trim).map(|n| {
         n.chars().filter(|c| !c.is_control()).take(MAX_NAME_CHARS).collect::<String>()
-    });
+    }).filter(|n| !n.is_empty());
     if let Some(i) = u.color_index {
         if !(0..SPEAKER_COLORS).contains(&i) {
             return Err(AppError::InvalidInput("講者顏色不正確".into()));
         }
     }
     let tx = c.transaction()?;
-    let meeting_id = speaker_meeting(&tx, &u.speaker_id)?;
+    let (meeting_id, label, previous_name): (String, String, Option<String>) = tx.query_row(
+        "SELECT meeting_id, label, display_name FROM speakers WHERE id = ?1",
+        [&u.speaker_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).map_err(not_found("講者"))?;
+    if display_name(&label, previous_name.as_deref()) != display_name(&label, name.as_deref()) {
+        crate::summaries::snapshot_legacy_speaker_names(&tx, &meeting_id, &u.speaker_id)?;
+    }
     tx.execute(
         &format!(
             "UPDATE speakers SET display_name = ?2, color_index = COALESCE(?3, color_index), updated_at = {NOW}
@@ -80,7 +91,7 @@ pub fn update(c: &mut Connection, u: &SpeakerUpdate) -> AppResult<()> {
         ),
         params![u.speaker_id, name, u.color_index],
     )?;
-    touch(&tx, &meeting_id)?;
+    tx.execute(&format!("UPDATE meetings SET updated_at = {NOW} WHERE id = ?1"), [&meeting_id])?;
     tx.commit()?;
     Ok(())
 }

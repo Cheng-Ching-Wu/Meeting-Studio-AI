@@ -372,6 +372,15 @@ struct Citation {
     segment_id: String,
     start_ms: i64,
     end_ms: i64,
+    #[serde(skip)]
+    speaker_id: Option<String>,
+}
+
+type SpeakerNames = BTreeMap<String, String>;
+
+fn distinct_speaker_ids<'a>(speakers: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    speakers.filter(|id| seen.insert(*id)).cloned().collect()
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -379,6 +388,9 @@ struct ItemView {
     text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     citations: Vec<Citation>,
+    /// None identifies older summaries whose speaker IDs come from their citations.
+    #[serde(default, rename = "speakerIds", skip_serializing_if = "Option::is_none")]
+    speaker_ids: Option<Vec<String>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -388,6 +400,14 @@ struct SectionView {
     items: Vec<ItemView>,
     #[serde(default, rename = "editedText", skip_serializing_if = "Option::is_none")]
     edited_text: Option<String>,
+    #[serde(default, rename = "editedSpeakerLabel", skip_serializing_if = "Option::is_none")]
+    edited_speaker_label: Option<String>,
+    #[serde(default, rename = "editedSpeakerIds", skip_serializing_if = "Option::is_none")]
+    edited_speaker_ids: Option<Vec<String>>,
+    #[serde(default, rename = "syncSpeakers")]
+    sync_speakers: bool,
+    #[serde(default, rename = "editedSpeakerNames", skip_serializing_if = "Option::is_none")]
+    edited_speaker_names: Option<SpeakerNames>,
 }
 
 impl SectionView {
@@ -400,12 +420,36 @@ impl SectionView {
                 .join("\n")
         })
     }
+
+    fn speaker_ids(&self) -> Vec<String> {
+        distinct_speaker_ids(self.items.iter().flat_map(|item| item.speaker_ids.iter().flatten()))
+    }
+
+    fn uses_transcript_speakers(&self) -> bool {
+        self.edited_text.is_none() || self.sync_speakers
+    }
+
+    fn selected_speaker_ids(&self) -> Option<Vec<String>> {
+        self.edited_speaker_ids.clone().or_else(|| self.uses_transcript_speakers().then(|| self.speaker_ids()))
+    }
+
+    fn speaker_snapshot(&self, names: &SpeakerNames) -> SpeakerNames {
+        self.selected_speaker_ids().unwrap_or_else(|| self.speaker_ids()).into_iter()
+            .filter_map(|id| names.get(&id).map(|name| (id, name.clone())))
+            .collect()
+    }
 }
 
 fn content_text(sections: &[SectionView]) -> String {
     sections
         .iter()
-        .map(|section| format!("{}\n{}", section.title, section.text()))
+        .map(|section| {
+            let text = format!("{}\n{}", section.title, section.text());
+            match section.edited_speaker_label.as_deref().filter(|label| !label.is_empty()) {
+                Some(label) => format!("{text}\n來源講者：{label}"),
+                None => text,
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -432,14 +476,19 @@ pub struct SummaryView {
     version: SummaryVersion,
     stats: Stats,
     sections: Vec<SectionView>,
+    speaker_names: SpeakerNames,
 }
 
-fn sections_view(summary: &Combined, template: &TemplateInput) -> Vec<SectionView> {
+fn sections_view(summary: &Combined, template: &TemplateInput, rows: &[SourceRow]) -> Vec<SectionView> {
     template.sections.iter().filter_map(|section| {
         let items = summary.sections.get(&section.key)?;
         Some(SectionView {
             key: section.key.clone(), title: section.title.clone(), edited_text: None,
-            items: items.iter().map(|item| ItemView { text: item.text.clone(), citations: vec![] }).collect(),
+            edited_speaker_label: None, edited_speaker_ids: None, edited_speaker_names: None, sync_speakers: true,
+            items: items.iter().map(|item| {
+                let speakers = item.refs.iter().filter_map(|reference| rows[*reference as usize - 1].speaker.as_ref());
+                ItemView { text: item.text.clone(), citations: vec![], speaker_ids: Some(distinct_speaker_ids(speakers)) }
+            }).collect(),
         })
     }).collect()
 }
@@ -462,7 +511,7 @@ fn save(
         [&request.meeting_id],
         |row| row.get(0),
     )?;
-    let text_json = sections_view(summary, &template.definition);
+    let text_json = sections_view(summary, &template.definition, rows);
     let text = content_text(&text_json);
     tx.execute(
         "UPDATE summaries SET is_current = 0, is_stale = CASE
@@ -544,6 +593,16 @@ fn parse_sections(content: &str) -> AppResult<Vec<SectionView>> {
     serde_json::from_str(content).map_err(|_| AppError::Internal("已儲存的摘要無法讀取".into()))
 }
 
+fn speaker_names(c: &Connection, meeting_id: &str) -> AppResult<SpeakerNames> {
+    let mut stmt = c.prepare("SELECT id, label, display_name FROM speakers WHERE meeting_id = ?1")?;
+    let rows = stmt.query_map([meeting_id], |row| {
+        let label: String = row.get(1)?;
+        let name: Option<String> = row.get(2)?;
+        Ok((row.get(0)?, crate::meetings::speakers::display_name(&label, name.as_deref())))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub fn get(c: &Connection, meeting_id: &str, summary_id: Option<&str>) -> AppResult<Option<SummaryView>> {
     let row = c
         .query_row(
@@ -559,12 +618,18 @@ pub fn get(c: &Connection, meeting_id: &str, summary_id: Option<&str>) -> AppRes
         return Ok(None);
     };
     let mut sections = parse_sections(&content)?;
+    hydrate_sources(c, &version.id, &mut sections)?;
+    let stats = stats.and_then(|value| serde_json::from_str(&value).ok()).unwrap_or_default();
+    Ok(Some(SummaryView { version, stats, sections, speaker_names: speaker_names(c, meeting_id)? }))
+}
+
+fn hydrate_sources(c: &Connection, summary_id: &str, sections: &mut [SectionView]) -> AppResult<()> {
     let mut stmt = c.prepare(
-        "SELECT r.section_key, r.item_index, t.id, t.start_ms, t.end_ms FROM summary_sources r
+        "SELECT r.section_key, r.item_index, t.id, t.start_ms, t.end_ms, t.speaker_id FROM summary_sources r
          JOIN transcript_segments t ON t.id = r.segment_id JOIN summaries s ON s.id = r.summary_id
          WHERE r.summary_id = ?1 AND t.version_id = s.transcript_version_id ORDER BY t.seq",
     )?;
-    let citations = stmt.query_map([&version.id], |r| {
+    let citations = stmt.query_map([summary_id], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)? as usize,
@@ -572,6 +637,7 @@ pub fn get(c: &Connection, meeting_id: &str, summary_id: Option<&str>) -> AppRes
                 segment_id: r.get(2)?,
                 start_ms: r.get(3)?,
                 end_ms: r.get(4)?,
+                speaker_id: r.get(5)?,
             },
         ))
     })?;
@@ -579,18 +645,65 @@ pub fn get(c: &Connection, meeting_id: &str, summary_id: Option<&str>) -> AppRes
         let (key, index, reference) = citation?;
         if let Some(item) = sections
             .iter_mut()
-            .find(|section| section.key == key && section.edited_text.is_none())
+            .find(|section| section.key == key)
             .and_then(|section| section.items.get_mut(index))
         {
             item.citations.push(reference);
         }
     }
-    let stats = stats.and_then(|value| serde_json::from_str(&value).ok()).unwrap_or_default();
-    Ok(Some(SummaryView {
-        version,
-        stats,
-        sections,
-    }))
+    for section in sections {
+        for item in &mut section.items {
+            if item.speaker_ids.is_none() {
+                item.speaker_ids = Some(distinct_speaker_ids(item.citations.iter().filter_map(|source| source.speaker_id.as_ref())));
+            }
+            if section.edited_text.is_some() {
+                item.citations.clear();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn clear_citations(sections: &mut [SectionView]) {
+    for item in sections.iter_mut().flat_map(|section| &mut section.items) {
+        item.citations.clear();
+    }
+}
+
+/// Older edited summaries have no recorded names. Capture their current source
+/// labels before the first relevant rename so they can display the same hint.
+pub(crate) fn snapshot_legacy_speaker_names(c: &Connection, meeting_id: &str, speaker_id: &str) -> AppResult<()> {
+    let mut stmt = c.prepare(
+        "SELECT s.id, s.content_json FROM summaries s WHERE s.meeting_id = ?1 AND s.is_edited = 1
+         AND EXISTS(SELECT 1 FROM summary_sources r JOIN transcript_segments t ON t.id = r.segment_id
+                    WHERE r.summary_id = s.id AND t.speaker_id = ?2)",
+    )?;
+    let edited = stmt.query_map(params![meeting_id, speaker_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?.collect::<Result<Vec<_>, _>>()?;
+    if edited.is_empty() { return Ok(()); }
+
+    let names = speaker_names(c, meeting_id)?;
+    for (summary_id, content) in edited {
+        let Ok(mut sections) = parse_sections(&content) else { continue; };
+        if !sections.iter().any(|section| section.edited_text.is_some() && section.edited_speaker_names.is_none()) {
+            continue;
+        }
+        hydrate_sources(c, &summary_id, &mut sections)?;
+        let mut changed = false;
+        for section in sections.iter_mut().filter(|section| section.edited_text.is_some() && section.edited_speaker_names.is_none()) {
+            let snapshot = section.speaker_snapshot(&names);
+            if snapshot.contains_key(speaker_id) {
+                section.edited_speaker_names = Some(snapshot);
+                changed = true;
+            }
+        }
+        if changed {
+            clear_citations(&mut sections);
+            c.execute("UPDATE summaries SET content_json = ?2 WHERE id = ?1", params![summary_id, json!(sections).to_string()])?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -600,7 +713,9 @@ pub struct SectionEdit {
     summary_id: String,
     section_key: String,
     expected_text: String,
+    expected_speaker_ids: Option<Vec<String>>,
     text: String,
+    speaker_ids: Option<Vec<String>>,
 }
 
 pub fn edit_section(c: &mut Connection, edit: &SectionEdit) -> AppResult<()> {
@@ -618,21 +733,45 @@ pub fn edit_section(c: &mut Connection, edit: &SectionEdit) -> AppResult<()> {
         .optional()?
         .ok_or_else(|| AppError::coded("SUMMARY_NOT_CURRENT", "只能編輯目前的摘要版本"))?;
     let mut sections = parse_sections(&content)?;
+    hydrate_sources(&tx, &edit.summary_id, &mut sections)?;
+    let names = speaker_names(&tx, &edit.meeting_id)?;
     let section = sections
         .iter_mut()
         .find(|section| section.key == edit.section_key)
         .ok_or_else(|| AppError::NotFound("摘要區塊".into()))?;
     let existing = section.text();
-    if text == existing {
+    let previous_speakers = section.selected_speaker_ids();
+    if text == existing && previous_speakers == edit.speaker_ids {
         return Ok(());
     }
-    if existing != edit.expected_text {
+    if existing != edit.expected_text || previous_speakers != edit.expected_speaker_ids {
         return Err(AppError::coded(
             "SUMMARY_SECTION_CHANGED",
             "此摘要區塊已變更，請重新載入後再編輯",
         ));
     }
+    if previous_speakers != edit.speaker_ids {
+        let selected = edit.speaker_ids.as_deref().ok_or_else(|| AppError::InvalidInput("請從逐字稿的講者清單選擇".into()))?;
+        if !selected.is_empty() {
+            let current_version: String = tx.query_row(
+                "SELECT id FROM transcript_versions WHERE meeting_id = ?1 AND is_current = 1",
+                [&edit.meeting_id], |row| row.get(0),
+            )?;
+            let choices = crate::meetings::view::version_speakers(&tx, &edit.meeting_id, &current_version)?;
+            let ids: HashSet<_> = selected.iter().collect();
+            if ids.len() != selected.len() || !ids.iter().all(|id| choices.iter().any(|speaker| &speaker.id == *id)) {
+                return Err(AppError::InvalidInput("選取的來源講者已不在目前的逐字稿清單".into()));
+            }
+        }
+    }
     section.edited_text = Some(text.to_owned());
+    if let Some(ids) = &edit.speaker_ids {
+        section.edited_speaker_ids = Some(ids.clone());
+        section.edited_speaker_label = None;
+        section.sync_speakers = false;
+    }
+    section.edited_speaker_names = Some(section.speaker_snapshot(&names));
+    clear_citations(&mut sections);
     tx.execute(
         "UPDATE summaries SET content_json = ?2, content_text = ?3, is_edited = 1,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
@@ -653,6 +792,8 @@ pub struct PreviewRequest {
 #[derive(Clone, Serialize)]
 pub struct PreviewView {
     sections: Vec<SectionView>,
+    #[serde(rename = "speakerNames")]
+    speaker_names: SpeakerNames,
 }
 
 #[derive(Default)]
@@ -685,24 +826,27 @@ impl SummaryJob {
     fn preview(&self, ctx: &JobContext, preview: PreviewRequest) -> AppResult<()> {
         let model = ollama::summary_model(&preview.model_id)?;
         let template = templates::validate(preview.input)?;
-        let rows = if let Some(meeting_id) = preview.meeting_id {
+        let (rows, names) = if let Some(meeting_id) = preview.meeting_id {
             self.0.with(|c| {
                 let version_id = c.query_row(
                     "SELECT id FROM transcript_versions WHERE meeting_id = ?1 AND is_current = 1",
                     [&meeting_id], |row| row.get::<_, String>(0),
                 ).optional()?.ok_or_else(|| AppError::NotFound("會議逐字稿".into()))?;
-                source_rows(c, &SummaryRequest { meeting_id, version_id, options: SummaryOptions::default() })
+                let names = speaker_names(c, &meeting_id)?;
+                let rows = source_rows(c, &SummaryRequest { meeting_id, version_id, options: SummaryOptions::default() })?;
+                Ok((rows, names))
             })?
         } else {
-            ["我們要整理展示進度，目前示範頁面已完成。", "大家同意將產品展示改到週五，地點維持原場地。",
+            let rows = ["我們要整理展示進度，目前示範頁面已完成。", "大家同意將產品展示改到週五，地點維持原場地。",
                 "仍需確認投影設備是否可用，場地容量可能不足。"]
                 .into_iter().enumerate().map(|(i, text)| SourceRow {
                     id: i.to_string(), speaker: None, start_ms: i as i64 * 5000, end_ms: (i as i64 + 1) * 5000, text: text.into(),
-                }).collect()
+                }).collect();
+            (rows, SpeakerNames::new())
         };
         let result = generate(&rows, model.source, &template, template.detail_level, ctx)?;
         ctx.check_cancelled()?;
-        self.1.store(&ctx.id, PreviewView { sections: sections_view(&result, &template) })
+        self.1.store(&ctx.id, PreviewView { sections: sections_view(&result, &template, &rows), speaker_names: names })
     }
 }
 
@@ -880,6 +1024,9 @@ mod tests {
     fn edited_sections_are_plain_text_and_prior_versions_stay_read_only() {
         let (db, mut request) = fixture();
         db.with(|c| {
+            c.execute("INSERT INTO speakers(id, meeting_id, label, display_name) VALUES ('q','m','B','報告者')", [])?;
+            c.execute_batch("INSERT INTO meetings(id, title, meeting_date) VALUES ('other-meeting','Other','2026-12-14');
+                INSERT INTO speakers(id, meeting_id, label) VALUES ('foreign','other-meeting','A');")?;
             let rows = source_rows(c, &request)?;
             let template = templates::get(c, Some("general"))?;
             let output = parse(
@@ -896,19 +1043,41 @@ mod tests {
                 summary_id: "first".into(),
                 section_key: "decision".into(),
                 expected_text: "展示改到週五".into(),
+                expected_speaker_ids: Some(vec!["p".into()]),
                 text: "週五展示\n沿用原場地".into(),
+                speaker_ids: Some(vec!["foreign".into()]),
             };
+            assert_eq!(edit_section(c, &edit).unwrap_err().code(), "INVALID_INPUT");
+            edit.speaker_ids = Some(vec!["q".into()]);
             edit_section(c, &edit)?;
             let edited = get(c, "m", None)?.unwrap();
             assert!(edited.version.is_edited);
             assert_eq!(edited.sections[0].text(), edit.text);
+            assert_eq!(edited.sections[0].selected_speaker_ids().unwrap(), ["q"]);
+            assert_eq!(edited.speaker_names["p"], "講者 A");
             assert!(edited.sections[0].items[0].citations.is_empty());
             assert_eq!(edited.sections[1].items[0].citations[0].segment_id, "b");
+            assert_eq!(edited.sections[0].edited_speaker_names.as_ref().unwrap()["q"], "報告者");
             let indexed: String = c.query_row("SELECT content_text FROM summaries WHERE id = 'first'", [], |row| row.get(0))?;
             assert!(indexed.contains(&edit.text));
             assert!(!indexed.contains(&edit.expected_text));
+            edit.expected_text = edit.text.clone();
+            edit.expected_speaker_ids = edit.speaker_ids.clone();
+            edit.speaker_ids = Some(vec!["p".into(), "q".into()]);
+            edit_section(c, &edit)?;
+            let label_only_edit = get(c, "m", None)?.unwrap();
+            assert_eq!(label_only_edit.sections[0].selected_speaker_ids().unwrap(), ["p", "q"]);
+            assert_eq!(label_only_edit.sections[0].text(), edit.text);
             edit.text = "試圖覆寫新的文字".into();
             assert_eq!(edit_section(c, &edit).unwrap_err().code(), "SUMMARY_SECTION_CHANGED");
+
+            crate::meetings::speakers::update(c, &crate::meetings::speakers::SpeakerUpdate {
+                speaker_id: "q".into(), display_name: Some("新稱呼".into()), color_index: None,
+            })?;
+            let synced = get(c, "m", None)?.unwrap();
+            assert_eq!(synced.sections[0].selected_speaker_ids().unwrap(), ["p", "q"]);
+            assert_eq!(synced.speaker_names["q"], "新稱呼");
+            assert_eq!(synced.sections[0].text(), "週五展示\n沿用原場地");
 
             request.options.detail_level = DetailLevel::Brief;
             save(c, "second", &request, "qwen3:4b", &rows, &result, &template)?;
@@ -954,6 +1123,41 @@ mod tests {
             assert_eq!(saved.version.template_name, "展示計畫");
             assert_eq!(saved.sections[0].title, "展示日期");
             assert_eq!(saved.sections[0].items[0].citations[0].segment_id, "a");
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn renaming_a_speaker_updates_generated_labels_and_preserves_legacy_edit_text() {
+        use crate::meetings::speakers::{SpeakerUpdate, update};
+
+        let (db, _) = fixture();
+        db.with(|c| {
+            c.execute("UPDATE speakers SET display_name = '原名稱' WHERE id = 'p'", [])?;
+            let old_content = json!([
+                {"key":"decision", "title":"決議", "editedText":"原名稱確認安排", "items":[{"text":"安排已確認"}]},
+                {"key":"question", "title":"未解問題", "items":[{"text":"設備待確認"}]}
+            ]);
+            c.execute(
+                "INSERT INTO summaries (id, meeting_id, version_no, transcript_version_id, template_snapshot_json,
+                 model_name, content_json, is_current, is_edited) VALUES ('legacy','m',1,'v','{}','qwen3:4b',?1,1,1)",
+                [old_content.to_string()],
+            )?;
+            c.execute_batch(
+                "INSERT INTO summary_sources VALUES ('legacy','decision',0,'a'), ('legacy','question',0,'b');
+                 UPDATE meetings SET summary_status = 'done' WHERE id = 'm';",
+            )?;
+            update(c, &SpeakerUpdate { speaker_id: "p".into(), display_name: Some("新名稱".into()), color_index: None })?;
+            let result = get(c, "m", None)?.unwrap();
+            assert_eq!(result.speaker_names["p"], "新名稱");
+            assert_eq!(result.sections[0].edited_text.as_deref(), Some("原名稱確認安排"));
+            assert!(!result.sections[0].uses_transcript_speakers());
+            assert_eq!(result.sections[0].edited_speaker_names.as_ref().unwrap()["p"], "原名稱");
+            assert!(result.sections[0].items[0].citations.is_empty());
+            let generated = &result.sections[1].items[0];
+            assert_eq!(generated.speaker_ids.as_deref().unwrap(), ["p"]);
+            assert_eq!(result.sections[1].selected_speaker_ids().unwrap(), ["p"]);
+            assert!(!result.version.stale);
             Ok(())
         }).unwrap();
     }

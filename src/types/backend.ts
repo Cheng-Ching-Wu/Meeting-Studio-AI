@@ -354,6 +354,7 @@ export interface SummaryPreviewRequest {
 
 export interface SummaryPreview {
   sections: SummarySection[];
+  speakerNames: Record<string, string>;
 }
 
 export interface SummaryRequest extends SummaryOptions {
@@ -384,12 +385,23 @@ export interface SummarySection {
   key: string;
   title: string;
   editedText?: string;
-  items: { text: string; citations?: SummaryCitation[] }[];
+  editedSpeakerLabel?: string;
+  editedSpeakerIds?: string[];
+  syncSpeakers?: boolean;
+  editedSpeakerNames?: Record<string, string>;
+  items: SummaryItem[];
+}
+
+export interface SummaryItem {
+  text: string;
+  citations?: SummaryCitation[];
+  speakerIds?: string[];
 }
 
 export interface SummaryView extends SummaryVersion {
   stats: { chunks: number; retries: number; discardedReferences: number; discardedItems: number };
   sections: SummarySection[];
+  speakerNames: Record<string, string>;
 }
 
 export interface SummarySectionEdit {
@@ -397,7 +409,9 @@ export interface SummarySectionEdit {
   summaryId: string;
   sectionKey: string;
   expectedText: string;
+  expectedSpeakerIds: string[] | null;
   text: string;
+  speakerIds: string[] | null;
 }
 
 export interface MeetingAudio {

@@ -157,12 +157,27 @@ pub fn set_segment_speaker(c: &mut Connection, s: &SegmentSpeaker) -> AppResult<
 /// describes the frozen version (「合併講者前」). Returns the new version's id.
 pub fn snapshot(tx: &Transaction<'_>, meeting_id: &str, source: &str, note: Option<&str>) -> AppResult<String> {
     let current = current_version(tx, meeting_id)?;
-    let (version_no, model_id, settings): (i64, Option<String>, Option<String>) = tx.query_row(
-        "SELECT (SELECT MAX(version_no) FROM transcript_versions WHERE meeting_id = ?1) + 1, model_id, settings_json
-         FROM transcript_versions WHERE id = ?2",
-        params![meeting_id, current],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    copy_version(tx, meeting_id, &current, source, note)
+}
+
+/// Copy version `from` of a meeting into a new current version. The version
+/// that was current is kept as it is, with `note` (if given) describing it.
+pub fn copy_version(
+    tx: &Transaction<'_>,
+    meeting_id: &str,
+    from: &str,
+    source: &str,
+    note: Option<&str>,
+) -> AppResult<String> {
+    let current = current_version(tx, meeting_id)?;
+    let (version_no, model_id, settings): (i64, Option<String>, Option<String>) = tx
+        .query_row(
+            "SELECT (SELECT MAX(version_no) FROM transcript_versions WHERE meeting_id = ?1) + 1, model_id, settings_json
+             FROM transcript_versions WHERE id = ?2 AND meeting_id = ?1",
+            params![meeting_id, from],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(not_found("逐字稿版本"))?;
     let id = db::new_id();
     tx.execute(
         "UPDATE transcript_versions SET is_current = 0, note = COALESCE(?2, note) WHERE id = ?1",
@@ -171,11 +186,11 @@ pub fn snapshot(tx: &Transaction<'_>, meeting_id: &str, source: &str, note: Opti
     tx.execute(
         "INSERT INTO transcript_versions (id, meeting_id, version_no, source, parent_version_id, model_id, settings_json, is_current)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
-        params![id, meeting_id, version_no, source, current, model_id, settings],
+        params![id, meeting_id, version_no, source, from, model_id, settings],
     )?;
     // New segment ids: rows belong to one version.
     let mut s = tx.prepare("SELECT id FROM transcript_segments WHERE version_id = ?1")?;
-    let old: Vec<String> = s.query_map([&current], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let old: Vec<String> = s.query_map([from], |r| r.get(0))?.collect::<Result<_, _>>()?;
     for seg in old {
         tx.execute(
             "INSERT INTO transcript_segments (id, version_id, seq, speaker_id, start_ms, end_ms, raw_text, normalized_text,

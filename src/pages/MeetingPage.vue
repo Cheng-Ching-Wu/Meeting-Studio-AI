@@ -5,9 +5,10 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import { useRoute, useRouter } from "vue-router";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { AlertTriangle, ArrowLeft, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, XCircle } from "@lucide/vue";
+import { AlertTriangle, ArrowLeft, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, XCircle } from "@lucide/vue";
 import AudioPlayer, { type PlayerSpan } from "@/components/meeting/AudioPlayer.vue";
 import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
+import VersionsDialog from "@/components/meeting/VersionsDialog.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
@@ -245,6 +246,9 @@ async function confirmMerge() {
 }
 
 const versionDialog = ref(false);
+const historyDialog = ref(false);
+/** The current version as edited on screen, for comparing. */
+const liveTranscript = computed(() => (transcript.value ? { ...transcript.value, segments: segments.value } : null));
 const versionNote = ref("");
 
 async function createVersion() {
@@ -354,6 +358,9 @@ const runInfo = computed(() => {
         <Skeleton v-else-if="loading" class="h-7 w-64" />
       </div>
       <div v-if="transcript" class="flex shrink-0 items-center gap-1">
+        <Button variant="ghost" size="sm" @click="historyDialog = true">
+          <GitCompare class="size-4" aria-hidden="true" />版本記錄
+        </Button>
         <Button variant="outline" size="sm" class="mr-2" @click="versionDialog = true">
           <HistoryIcon class="size-4" aria-hidden="true" />建立版本
         </Button>
@@ -471,6 +478,8 @@ const runInfo = computed(() => {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <VersionsDialog v-if="liveTranscript" v-model:open="historyDialog" :meeting-id="id" :current="liveTranscript" @restored="reloadTranscript" />
 
     <Dialog v-model:open="versionDialog">
       <DialogContent class="sm:max-w-md">

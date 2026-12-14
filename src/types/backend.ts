@@ -401,6 +401,19 @@ export interface SegmentEdit {
   text: string | null;
 }
 
+export interface VersionSummary {
+  id: string;
+  versionNo: number;
+  source: TranscriptVersion["source"];
+  /** Says what the version was kept for (「合併講者前」). */
+  note: string | null;
+  createdAt: string;
+  isCurrent: boolean;
+  parentVersionId: string | null;
+  segments: number;
+  edited: number;
+}
+
 export interface SpeakerUpdate {
   speakerId: string;
   /** Empty or null shows 「講者 A」 again. */

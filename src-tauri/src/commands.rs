@@ -14,6 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
 use crate::meetings::speakers::{self, SegmentSpeaker, SpeakerMerge, SpeakerUpdate};
+use crate::meetings::versions::{self, VersionSummary};
 use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentEdit, SpeakerView, TranscriptView};
 use crate::meetings::{self, AudioInspection, ImportRequest};
 use crate::models::ModelView;
@@ -424,4 +425,27 @@ pub async fn speakers_merge(state: State<'_, AppState>, merge: SpeakerMerge) -> 
 pub async fn transcript_create_version(state: State<'_, AppState>, meeting_id: String, note: Option<String>) -> AppResult<String> {
     let db = state.db.clone();
     blocking("建立版本", move || db.with(|c| speakers::create_version(c, &meeting_id, note.as_deref()))).await
+}
+
+#[tauri::command]
+pub async fn versions_list(state: State<'_, AppState>, meeting_id: String) -> AppResult<Vec<VersionSummary>> {
+    let db = state.db.clone();
+    blocking("版本記錄讀取", move || db.with(|c| versions::list(c, &meeting_id))).await
+}
+
+#[tauri::command]
+pub async fn transcript_get_version(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    version_id: String,
+) -> AppResult<Option<TranscriptView>> {
+    let db = state.db.clone();
+    blocking("逐字稿讀取", move || db.with(|c| view::transcript_version(c, &meeting_id, version_id))).await
+}
+
+/// Returns the new current version; the one it replaces is kept.
+#[tauri::command]
+pub async fn version_restore(state: State<'_, AppState>, meeting_id: String, version_id: String) -> AppResult<String> {
+    let db = state.db.clone();
+    blocking("還原版本", move || db.with(|c| versions::restore(c, &meeting_id, &version_id))).await
 }

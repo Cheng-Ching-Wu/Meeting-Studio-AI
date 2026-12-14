@@ -8,6 +8,7 @@
 pub mod pipeline;
 pub mod speakers;
 pub mod store;
+pub mod versions;
 pub mod view;
 
 use std::fs;

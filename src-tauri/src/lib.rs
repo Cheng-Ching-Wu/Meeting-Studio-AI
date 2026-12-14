@@ -139,6 +139,9 @@ pub fn run() {
             commands::segment_set_speaker,
             commands::speakers_merge,
             commands::transcript_create_version,
+            commands::versions_list,
+            commands::transcript_get_version,
+            commands::version_restore,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

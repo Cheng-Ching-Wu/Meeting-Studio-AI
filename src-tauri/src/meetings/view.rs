@@ -230,6 +230,21 @@ pub fn transcript(c: &Connection, meeting_id: &str) -> AppResult<Option<Transcri
     else {
         return Ok(None);
     };
+    transcript_version(c, meeting_id, version_id)
+}
+
+/// Any version of a meeting's transcript (for comparing versions).
+pub fn transcript_version(c: &Connection, meeting_id: &str, version_id: String) -> AppResult<Option<TranscriptView>> {
+    let found: Option<String> = c
+        .query_row(
+            "SELECT id FROM transcript_versions WHERE id = ?1 AND meeting_id = ?2",
+            params![version_id, meeting_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if found.is_none() {
+        return Err(AppError::NotFound("逐字稿版本".into()));
+    }
 
     // Speakers this version uses, plus ones added by hand and not used yet
     // (speakers only older versions use stay with those versions).

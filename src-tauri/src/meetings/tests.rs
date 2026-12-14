@@ -520,3 +520,35 @@ fn speakers_are_renamed_reassigned_added_and_merged() {
     let v3 = db.with(|c| speakers::create_version(c, "m1", Some("定稿"))).unwrap();
     assert_eq!(db.with(|c| view::transcript(c, "m1")).unwrap().unwrap().version_id, v3);
 }
+
+#[test]
+fn versions_are_listed_read_and_restored() {
+    let (db, _dir) = db();
+    add_meeting(&db, "m1");
+    let v1 = db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({}))).unwrap();
+    let seg = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap().segments[0].id.clone();
+    db.with(|c| view::edit_segment(c, &view::SegmentEdit { segment_id: seg, text: Some("早安".into()) })).unwrap();
+    let v2 = db.with(|c| speakers::create_version(c, "m1", Some("校對完"))).unwrap();
+
+    let list = db.with(|c| versions::list(c, "m1")).unwrap();
+    assert_eq!(list.iter().map(|v| (v.version_no, v.is_current)).collect::<Vec<_>>(), [(2, true), (1, false)]);
+    assert_eq!((list[1].note.as_deref(), list[1].edited, list[1].segments), (Some("校對完"), 1, 3));
+    assert_eq!(list[0].parent_version_id.as_deref(), Some(v1.as_str()));
+
+    // Edit v2, then go back to v1: v3 is a copy of v1, v2 keeps its edit.
+    let seg = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap().segments[0].id.clone();
+    db.with(|c| view::edit_segment(c, &view::SegmentEdit { segment_id: seg, text: Some("午安".into()) })).unwrap();
+    let v3 = db.with(|c| versions::restore(c, "m1", &v1)).unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!((t.version_id.as_str(), t.segments[0].edited_text.as_deref()), (v3.as_str(), Some("早安")));
+    let old = db.with(|c| view::transcript_version(c, "m1", v2.clone())).unwrap().unwrap();
+    assert_eq!(old.segments[0].edited_text.as_deref(), Some("午安"));
+    let list = db.with(|c| versions::list(c, "m1")).unwrap();
+    assert_eq!(list[1].note.as_deref(), Some("還原第 1 版前"));
+    assert_eq!(list[0].parent_version_id.as_deref(), Some(v1.as_str()));
+
+    assert_eq!(db.with(|c| versions::restore(c, "m1", &v3)).unwrap_err().code(), "INVALID_INPUT");
+    add_meeting(&db, "m2");
+    assert_eq!(db.with(|c| versions::restore(c, "m2", &v1)).unwrap_err().code(), "NOT_FOUND");
+    assert_eq!(db.with(|c| view::transcript_version(c, "m2", v1.clone())).unwrap_err().code(), "NOT_FOUND");
+}

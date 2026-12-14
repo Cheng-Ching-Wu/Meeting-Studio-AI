@@ -23,6 +23,7 @@ import type {
   Speaker,
   SpeakerMerge,
   SpeakerUpdate,
+  VersionSummary,
   Transcript,
   ModelView,
   OllamaStatus,
@@ -104,5 +105,10 @@ export const ipc = {
   /** Returns the new current version; the one before the merge is kept. */
   speakersMerge: (merge: SpeakerMerge) => call<string>("speakers_merge", { merge }),
   /** Keeps the current state as a version; editing continues in a new one. */
+  versionsList: (meetingId: string) => call<VersionSummary[]>("versions_list", { meetingId }),
+  transcriptGetVersion: (meetingId: string, versionId: string) =>
+    call<Transcript | null>("transcript_get_version", { meetingId, versionId }),
+  /** Copies an older version into a new current one; returns its id. */
+  versionRestore: (meetingId: string, versionId: string) => call<string>("version_restore", { meetingId, versionId }),
   transcriptCreateVersion: (meetingId: string, note: string | null) => call<string>("transcript_create_version", { meetingId, note }),
 };

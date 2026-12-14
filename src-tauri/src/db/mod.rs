@@ -15,6 +15,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_init", include_str!("../../migrations/0001_init.sql")),
     ("0002_model_errors", include_str!("../../migrations/0002_model_errors.sql")),
     ("0003_summary_templates", include_str!("../../migrations/0003_summary_templates.sql")),
+    ("0004_recording", include_str!("../../migrations/0004_recording.sql")),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

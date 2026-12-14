@@ -14,6 +14,8 @@ mod models;
 mod ollama;
 mod overview;
 mod paths;
+#[doc(hidden)]
+pub mod recording;
 mod state;
 mod summaries;
 mod templates;
@@ -55,6 +57,13 @@ pub fn run() {
                 tracing::error!(code = e.code(), "database open failed: {e:?}");
                 Box::<dyn std::error::Error>::from(e.to_string())
             })?);
+            // A recording still running when the app last stopped (crash,
+            // power cut) waits for the user to recover or discard it.
+            match db.with(|c| recording::store::interrupt_unfinished(c)) {
+                Ok(0) => {}
+                Ok(n) => tracing::warn!(sessions = n, "unfinished recordings marked interrupted"),
+                Err(e) => tracing::warn!(code = e.code(), "recording startup scan failed: {e}"),
+            }
             // Files an earlier delete could not remove (locked at the time).
             let (retry_paths, retry_db) = (paths.clone(), db.clone());
             std::thread::spawn(move || match meetings::manage::retry_pending_deletions(&retry_paths, &retry_db) {

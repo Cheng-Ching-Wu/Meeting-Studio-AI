@@ -13,6 +13,7 @@ use crate::ffmpeg::{self, FfmpegStatus};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
+use crate::meetings::library::{self, LibraryPage, LibraryQuery, TagCount};
 use crate::meetings::retranscribe::{self, RetranscribeApply, RetranscribePreview};
 use crate::meetings::segments::{self, SegmentsReplace};
 use crate::meetings::speakers::{self, SegmentSpeaker, SpeakerMerge, SpeakerUpdate};
@@ -385,6 +386,25 @@ pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, mut requ
 pub async fn meetings_list(state: State<'_, AppState>, limit: Option<u32>) -> AppResult<Vec<MeetingSummary>> {
     let db = state.db.clone();
     blocking("會議清單讀取", move || db.with(|c| view::list(c, limit.unwrap_or(50)))).await
+}
+
+/// The history page: filters, sorting and full-text search (F-10).
+#[tauri::command]
+pub async fn meetings_search(state: State<'_, AppState>, query: LibraryQuery) -> AppResult<LibraryPage> {
+    let db = state.db.clone();
+    blocking("會議搜尋", move || db.with(|c| library::search(c, &query))).await
+}
+
+#[tauri::command]
+pub async fn tags_list(state: State<'_, AppState>) -> AppResult<Vec<TagCount>> {
+    let db = state.db.clone();
+    blocking("標籤讀取", move || db.with(|c| library::tags(c))).await
+}
+
+#[tauri::command]
+pub async fn meeting_set_last_tab(state: State<'_, AppState>, meeting_id: String, tab: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("會議分頁記錄", move || db.with(|c| library::set_last_tab(c, &meeting_id, &tab))).await
 }
 
 #[tauri::command]

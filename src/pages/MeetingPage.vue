@@ -26,6 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatDurationLong } from "@/lib/format";
 import { ipc, IpcError } from "@/lib/ipc";
 import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
+import { routeTab } from "@/lib/library";
 import { MEETING_STATUS_LABEL } from "@/lib/meetings";
 import {
   displayText,
@@ -42,15 +43,25 @@ import {
 import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/lib/segments";
 import { filterSegments, findMatches, matchesBySegment, NO_FILTER, replaceText, type Filter } from "@/lib/search";
 import { useJobsStore } from "@/stores/jobs";
-import type { MeetingDetail, Peaks, Segment, Speaker, SummaryCitation, Transcript } from "@/types/backend";
+import type { MeetingDetail, Peaks, Segment, Speaker, SummaryCitation, Transcript, WorkspaceTab } from "@/types/backend";
 
 const route = useRoute();
 const router = useRouter();
 const jobs = useJobsStore();
 const id = computed(() => String(route.params.id));
-const workspaceView = ref<"transcript" | "summary">("transcript");
+const workspaceView = ref<WorkspaceTab>("transcript");
 const activeCitation = shallowRef<SummaryCitation | null>(null);
-watch(workspaceView, () => { activeCitation.value = null; });
+watch(workspaceView, (tab) => {
+  activeCitation.value = null;
+  // Remembered so the history page reopens the same tab.
+  const m = meeting.value;
+  if (m && m.lastTab !== tab) {
+    m.lastTab = tab;
+    ipc.meetingSetLastTab(m.id, tab).catch(() => {});
+  }
+});
+/** The meeting whose opening request (?tab, ?q, ?seg) has been applied. */
+let openedId: string | null = null;
 
 const meeting = ref<MeetingDetail | null>(null);
 const transcript = shallowRef<Transcript | null>(null);
@@ -64,6 +75,12 @@ async function load() {
   try {
     const m = await ipc.meetingGet(id.value);
     meeting.value = m;
+    const opening = openedId !== m.id;
+    if (opening) {
+      openedId = m.id;
+      workspaceView.value = routeTab(route.query.tab, m.lastTab);
+      if (typeof route.query.q === "string") query.value = route.query.q;
+    }
     if (m.transcriptStatus === "done" || m.version) {
       const [t, p] = await Promise.all([ipc.transcriptGet(id.value), ipc.meetingPeaks(id.value)]);
       transcript.value = t;
@@ -71,6 +88,7 @@ async function load() {
       peaks.value = p;
       history.clear();
       syncHistoryFlags();
+      if (opening && typeof route.query.seg === "string") void openAtSegment(route.query.seg);
     }
   } catch (e) {
     loadError.value = e instanceof IpcError ? e.message : "無法讀取這場會議";
@@ -81,7 +99,7 @@ async function load() {
 
 onMounted(load);
 watch(id, () => {
-  workspaceView.value = "transcript";
+  openedId = null;
   loading.value = true;
   meeting.value = null;
   transcript.value = null;
@@ -432,6 +450,16 @@ async function createVersion() {
 
 function revealSegment(segmentId: string) {
   list.value?.reveal(visible.value.findIndex((s) => s.id === segmentId));
+}
+
+/** Opened from a search hit: select the match in that segment and cue the audio there. */
+async function openAtSegment(segmentId: string) {
+  await nextTick();
+  const i = matches.value.findIndex((m) => m.segmentId === segmentId);
+  if (i >= 0) goToMatch(i);
+  else revealSegment(segmentId);
+  const s = segments.value.find((x) => x.id === segmentId);
+  if (s) seekTo(s);
 }
 
 // -- keyboard (F-09) ----------------------------------------------------------

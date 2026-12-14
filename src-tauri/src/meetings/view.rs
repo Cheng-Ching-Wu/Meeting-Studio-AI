@@ -35,13 +35,22 @@ pub struct MeetingSummary {
     pub transcript_status: String,
     pub created_at: String,
     pub tags: Vec<String>,
+    pub summary_status: String,
+    pub is_favorite: bool,
+    pub is_archived: bool,
+    /// The workspace tab last open: 'transcript' or 'summary'.
+    pub last_tab: String,
 }
 
-const SUMMARY_COLUMNS: &str = "m.id, m.title, m.meeting_date, m.duration_ms, m.transcript_status, m.created_at,
+/// Columns read by [`summary_from_row`]; anything a caller appends starts at
+/// [`SUMMARY_COLUMN_COUNT`].
+pub(super) const SUMMARY_COLUMNS: &str = "m.id, m.title, m.meeting_date, m.duration_ms, m.transcript_status, m.created_at,
      (SELECT group_concat(t.name, char(31)) FROM meeting_tags mt JOIN tags t ON t.id = mt.tag_id
-       WHERE mt.meeting_id = m.id)";
+       WHERE mt.meeting_id = m.id),
+     m.summary_status, m.is_favorite, m.is_archived, m.last_tab";
+pub(super) const SUMMARY_COLUMN_COUNT: usize = 11;
 
-fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary> {
+pub(super) fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary> {
     let tags: Option<String> = r.get(6)?;
     let mut tags: Vec<String> = tags.map(|t| t.split(TAG_SEP).map(str::to_string).collect()).unwrap_or_default();
     tags.sort();
@@ -53,6 +62,10 @@ fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary> {
         transcript_status: r.get(4)?,
         created_at: r.get(5)?,
         tags,
+        summary_status: r.get(7)?,
+        is_favorite: r.get(8)?,
+        is_archived: r.get(9)?,
+        last_tab: r.get(10)?,
     })
 }
 
@@ -116,7 +129,7 @@ pub fn detail(paths: &AppPaths, c: &Connection, id: &str) -> AppResult<MeetingDe
         .query_row(
             &format!("SELECT {SUMMARY_COLUMNS}, m.language FROM meetings m WHERE m.id = ?1"),
             [id],
-            |r| Ok((summary_from_row(r)?, r.get::<_, Option<String>>(7)?)),
+            |r| Ok((summary_from_row(r)?, r.get::<_, Option<String>>(SUMMARY_COLUMN_COUNT)?)),
         )
         .map_err(not_found)?;
 

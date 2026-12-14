@@ -317,6 +317,57 @@ export interface MeetingSummary {
   transcriptStatus: TranscriptStatus;
   createdAt: string;
   tags: string[];
+  summaryStatus: SummaryStatus;
+  isFavorite: boolean;
+  isArchived: boolean;
+  /** The workspace tab last open. */
+  lastTab: WorkspaceTab;
+}
+
+export type SummaryStatus = "none" | "queued" | "processing" | "done" | "failed" | "stale";
+export type WorkspaceTab = "transcript" | "summary";
+
+export interface LibraryQuery {
+  text?: string;
+  /** Inclusive, YYYY-MM-DD. */
+  dateFrom?: string;
+  dateTo?: string;
+  /** A meeting must carry every tag listed. */
+  tags?: string[];
+  transcriptStatus?: TranscriptStatus[];
+  summaryStatus?: SummaryStatus[];
+  favoriteOnly?: boolean;
+  archived?: "exclude" | "only" | "include";
+  sort?: "dateDesc" | "dateAsc" | "title";
+  limit?: number;
+}
+
+export interface SearchHit {
+  source: "title" | "segment" | "summary";
+  /** Matching rows in the meeting: title, current segments and current summary. */
+  count: number;
+  /** One line around the first match, with … where it was cut. */
+  snippet: string;
+  segmentId: string | null;
+  startMs: number | null;
+}
+
+export interface LibraryItem extends MeetingSummary {
+  /** Speakers with at least one segment in the current version. */
+  speakerCount: number;
+  summaryPreview: string | null;
+  hit: SearchHit | null;
+}
+
+export interface LibraryPage {
+  items: LibraryItem[];
+  /** Matches before the limit. */
+  total: number;
+}
+
+export interface TagCount {
+  name: string;
+  count: number;
 }
 
 export type SummaryDetailLevel = "brief" | "standard" | "detailed";

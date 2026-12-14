@@ -103,6 +103,16 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 - 各階段回報的計數、耗時與顯示記憶體用量存在 `settings_json.stages`。
 - 端到端測試：`MEETING_STUDIO_E2E_AUDIO=<檔案> cargo test --lib e2e_transcribe -- --ignored --nocapture`（使用 App 資料夾中已下載的模型，其餘寫入暫存資料夾；途中取消一次再繼續，驗證 checkpoint；只印出指標）。
 
+## 逐字稿工作區與播放器
+
+- 指令：`meetings_list`、`meeting_get`、`transcript_get`（目前版本）、`segment_edit`、`meeting_peaks`（`meetings/view.rs`）。
+- 編輯直接寫入目前版本的 `edited_text`；`raw_text` / `normalized_text` 不會改動，所以隨時能還原成辨識結果。舊版本不能編輯。編輯後若已有摘要，摘要狀態改為 `stale`。
+- 復原／重做只存在前端（`lib/transcript.ts` 的 `History`），每一步都立即存檔；存檔失敗時畫面和復原堆疊都會回到原狀。
+- 波形：Rust 從 16 kHz 的辨識用 WAV 算出每秒 50 個峰值（0–255），存成 `work/peaks.json`。前端不會解碼整個檔案。
+- 播放：原始檔經 Tauri asset protocol 串流，可讀範圍只開放 `meetings/` 資料夾（啟動時以 `asset_protocol_scope` 設定，設定檔中的 scope 是空的）。原始格式無法播放時，改用辨識用 WAV。
+- 逐字稿用 TanStack Virtual 虛擬列表；播放時自動捲到目前段落，使用者自己捲動後暫停 4 秒。
+- 選檔用 `tauri-plugin-dialog`，權限只開 `dialog:allow-open`。拖曳檔案用視窗內建的 drag-drop 事件。兩者都只把路徑交給 `audio_inspect` / `meeting_import`，前端不讀檔案。
+
 ## AI 引擎
 
 協定與錯誤碼見 [IPC_PROTOCOL.md](IPC_PROTOCOL.md)。重點：

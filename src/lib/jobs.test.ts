@@ -3,7 +3,7 @@ import { elapsedMs, formatElapsed, stageLabel } from "./jobs";
 import type { JobView } from "@/types/backend";
 
 const base: JobView = {
-  id: "j", kind: "model_download", status: "running", stage: "download", progress: 0.5, meetingId: null, modelId: "asr-small",
+  id: "j", kind: "model_download", status: "running", stage: "download", progress: 0.5, meetingId: null, meetingTitle: null, modelId: "asr-small",
   errorCode: null, errorMessage: null, attempts: 1, createdAt: "2026-12-11T08:00:00Z", startedAt: "2026-12-11T08:00:00Z", finishedAt: null,
 };
 

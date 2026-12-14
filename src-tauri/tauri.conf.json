@@ -32,6 +32,10 @@
         "font-src": "'self' data:",
         "media-src": "'self' blob: asset: http://asset.localhost",
         "connect-src": "'self' ipc: http://ipc.localhost"
+      },
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
       }
     }
   },

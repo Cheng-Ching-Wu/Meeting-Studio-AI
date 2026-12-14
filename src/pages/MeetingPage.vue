@@ -1,0 +1,365 @@
+<script setup lang="ts">
+// Transcript workspace (F-08) with its player (F-09). The player lives here,
+// at the workspace level, so it is not rebuilt when tabs are added.
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { useEventListener } from "@vueuse/core";
+import { toast } from "vue-sonner";
+import { AlertTriangle, ArrowLeft, Loader2, Redo2, RotateCcw, Undo2, XCircle } from "@lucide/vue";
+import AudioPlayer, { type PlayerSpan } from "@/components/meeting/AudioPlayer.vue";
+import TranscriptList from "@/components/meeting/TranscriptList.vue";
+import EmptyState from "@/components/patterns/EmptyState.vue";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import { formatClock, formatDurationLong } from "@/lib/format";
+import { ipc, IpcError } from "@/lib/ipc";
+import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
+import { MEETING_STATUS_LABEL } from "@/lib/meetings";
+import {
+  editValue,
+  History,
+  neighbourSegment,
+  segmentAt,
+  speakerColor,
+  speakerName,
+  speakerSpans,
+  type TextChange,
+} from "@/lib/transcript";
+import { useJobsStore } from "@/stores/jobs";
+import type { MeetingDetail, Peaks, Segment, Speaker, Transcript } from "@/types/backend";
+
+const route = useRoute();
+const router = useRouter();
+const jobs = useJobsStore();
+const id = computed(() => String(route.params.id));
+
+const meeting = ref<MeetingDetail | null>(null);
+const transcript = shallowRef<Transcript | null>(null);
+const segments = ref<Segment[]>([]);
+const peaks = shallowRef<Peaks | null>(null);
+const loading = ref(true);
+const loadError = ref<string | null>(null);
+
+async function load() {
+  loadError.value = null;
+  try {
+    const m = await ipc.meetingGet(id.value);
+    meeting.value = m;
+    if (m.transcriptStatus === "done" || m.version) {
+      const [t, p] = await Promise.all([ipc.transcriptGet(id.value), ipc.meetingPeaks(id.value)]);
+      transcript.value = t;
+      segments.value = t?.segments ?? [];
+      peaks.value = p;
+      history.clear();
+      syncHistoryFlags();
+    }
+  } catch (e) {
+    loadError.value = e instanceof IpcError ? e.message : "無法讀取這場會議";
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(load);
+watch(id, () => {
+  loading.value = true;
+  meeting.value = null;
+  transcript.value = null;
+  segments.value = [];
+  void load();
+});
+
+// -- the transcription job -------------------------------------------------
+const job = computed(() =>
+  jobs.jobs
+    .filter((j) => j.meetingId === id.value && j.kind === "transcribe")
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null,
+);
+watch(
+  () => job.value?.status,
+  (now, before) => {
+    if (before && now !== before && !isActive(job.value!)) void load();
+  },
+);
+
+// -- speakers and the player -------------------------------------------------
+const speakers = computed(() => new Map<string, Speaker>((transcript.value?.speakers ?? []).map((s) => [s.id, s])));
+const spans = computed<PlayerSpan[]>(() =>
+  speakerSpans(segments.value).map((s) => ({
+    startMs: s.startMs,
+    endMs: s.endMs,
+    color: speakerColor(speakers.value.get(s.speakerId)?.colorIndex),
+  })),
+);
+const talkTime = computed(() => {
+  const t = new Map<string, number>();
+  for (const s of segments.value) if (s.speakerId) t.set(s.speakerId, (t.get(s.speakerId) ?? 0) + s.endMs - s.startMs);
+  return t;
+});
+
+const player = ref<InstanceType<typeof AudioPlayer> | null>(null);
+const list = ref<InstanceType<typeof TranscriptList> | null>(null);
+const nowMs = ref(0);
+const playing = ref(false);
+const activeIndex = computed(() => segmentAt(segments.value, nowMs.value));
+
+// Follow playback, unless the user scrolled the list in the last few seconds.
+const FOLLOW_PAUSE_MS = 4000;
+let userScrolledAt = 0;
+watch(activeIndex, (i) => {
+  if (playing.value && i >= 0 && Date.now() - userScrolledAt > FOLLOW_PAUSE_MS) list.value?.reveal(i);
+});
+
+function seekTo(s: Segment) {
+  player.value?.seek(s.startMs);
+  nowMs.value = s.startMs;
+}
+
+// -- editing, undo / redo -----------------------------------------------------
+const history = new History();
+const canUndo = ref(false);
+const canRedo = ref(false);
+function syncHistoryFlags() {
+  canUndo.value = history.canUndo;
+  canRedo.value = history.canRedo;
+}
+
+function apply(segmentId: string, edited: string | null) {
+  const i = segments.value.findIndex((s) => s.id === segmentId);
+  const current = segments.value[i];
+  if (!current) return;
+  segments.value[i] = { ...current, editedText: edited, isEdited: edited !== null };
+}
+
+async function save(segmentId: string, edited: string | null, previous: string | null): Promise<boolean> {
+  apply(segmentId, edited);
+  try {
+    await ipc.segmentEdit({ segmentId, text: edited });
+    return true;
+  } catch (e) {
+    apply(segmentId, previous);
+    toast.error("段落沒有儲存", { description: e instanceof IpcError ? e.message : undefined });
+    return false;
+  }
+}
+
+async function commit(s: Segment, typed: string) {
+  const change: TextChange = { segmentId: s.id, before: s.editedText, after: editValue(s, typed) };
+  if (change.before === change.after) return;
+  if (await save(s.id, change.after, change.before)) {
+    history.push(change);
+    syncHistoryFlags();
+  }
+}
+
+async function revert(s: Segment) {
+  const change: TextChange = { segmentId: s.id, before: s.editedText, after: null };
+  if (await save(s.id, null, change.before)) {
+    history.push(change);
+    syncHistoryFlags();
+  }
+}
+
+async function undo() {
+  const c = history.undo();
+  if (!c) return;
+  syncHistoryFlags();
+  if (!(await save(c.segmentId, c.before, c.after))) history.restore(c, true);
+  syncHistoryFlags();
+  revealSegment(c.segmentId);
+}
+
+async function redo() {
+  const c = history.redo();
+  if (!c) return;
+  syncHistoryFlags();
+  if (!(await save(c.segmentId, c.after, c.before))) history.restore(c, false);
+  syncHistoryFlags();
+  revealSegment(c.segmentId);
+}
+
+function revealSegment(segmentId: string) {
+  list.value?.reveal(segments.value.findIndex((s) => s.id === segmentId));
+}
+
+// -- keyboard (F-09) ----------------------------------------------------------
+function typing(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && (target as HTMLInputElement).type !== "button");
+}
+
+useEventListener(window, "keydown", (e: KeyboardEvent) => {
+  if (!player.value || typing(e.target) || e.altKey) return;
+  // Menus and dialogs handle their own keys.
+  if (document.querySelector("[role=dialog],[role=listbox],[role=menu]")) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    void (e.shiftKey ? redo() : undo());
+  } else if (mod && e.key.toLowerCase() === "y") {
+    e.preventDefault();
+    void redo();
+  } else if (mod) {
+    return;
+  } else if (e.key === " " && !(e.target instanceof HTMLButtonElement)) {
+    e.preventDefault();
+    player.value.toggle();
+  } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault();
+    const dir = e.key === "ArrowRight" ? 1 : -1;
+    if (e.shiftKey) {
+      const i = neighbourSegment(segments.value, nowMs.value, dir);
+      const target = segments.value[i];
+      if (target) {
+        seekTo(target);
+        list.value?.reveal(i);
+      }
+    } else player.value.skip(dir * 5);
+  } else if (e.key === "+" || e.key === "=") {
+    player.value.stepRate(1);
+  } else if (e.key === "-") {
+    player.value.stepRate(-1);
+  }
+});
+
+// Saved edits are written as they are made; this only guards an open editor.
+function beforeUnload(e: BeforeUnloadEvent) {
+  if (list.value?.editing) e.preventDefault();
+}
+window.addEventListener("beforeunload", beforeUnload);
+onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
+
+// -- what to show -------------------------------------------------------------
+const settings = computed(() => meeting.value?.version?.settings ?? null);
+const warnings = computed(() => settings.value?.warnings ?? []);
+const LANGUAGE_LABEL: Record<string, string> = { zh: "中文", en: "英文", ja: "日文", ko: "韓文", "zh-en": "中英混合", auto: "自動偵測" };
+const runInfo = computed(() => {
+  const s = settings.value;
+  if (!s) return [];
+  const out: string[] = [];
+  const detected = s.language?.detected ?? s.language?.requested;
+  if (detected) out.push(`語言：${LANGUAGE_LABEL[detected] ?? detected}`);
+  if (s.device?.kind) out.push(s.device.kind === "cuda" ? "GPU 辨識" : "CPU 辨識");
+  if (meeting.value?.version) out.push(`第 ${meeting.value.version.versionNo} 版`);
+  return out;
+});
+</script>
+
+<template>
+  <div class="flex h-full flex-col">
+    <header class="flex items-start gap-3 border-b border-border px-8 py-4">
+      <Button variant="ghost" size="icon" class="-ml-2 mt-0.5" aria-label="返回會議清單" @click="router.push({ name: 'history' })">
+        <ArrowLeft class="size-4" aria-hidden="true" />
+      </Button>
+      <div class="min-w-0 flex-1">
+        <template v-if="meeting">
+          <h1 class="selectable truncate text-lg font-semibold tracking-tight">{{ meeting.title }}</h1>
+          <p class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span>{{ meeting.meetingDate }}</span>
+            <span v-if="meeting.durationMs">{{ formatDurationLong(meeting.durationMs) }}</span>
+            <span v-for="info in runInfo" :key="info">{{ info }}</span>
+            <Badge v-for="t in meeting.tags" :key="t" variant="secondary" class="font-normal">{{ t }}</Badge>
+          </p>
+        </template>
+        <Skeleton v-else-if="loading" class="h-7 w-64" />
+      </div>
+      <div v-if="transcript" class="flex shrink-0 items-center gap-1">
+        <Button variant="ghost" size="icon" :disabled="!canUndo" aria-label="復原（Ctrl+Z）" @click="undo">
+          <Undo2 class="size-4" aria-hidden="true" />
+        </Button>
+        <Button variant="ghost" size="icon" :disabled="!canRedo" aria-label="重做（Ctrl+Y）" @click="redo">
+          <Redo2 class="size-4" aria-hidden="true" />
+        </Button>
+      </div>
+    </header>
+
+    <p v-if="loadError" role="alert" class="px-8 py-6 text-sm text-destructive">{{ loadError }}</p>
+
+    <!-- Not transcribed yet: the job's state, from the background queue. -->
+    <section
+      v-else-if="meeting && !transcript && !loading"
+      aria-labelledby="job-title"
+      class="mx-8 my-6 flex max-w-xl flex-col gap-3 rounded-lg border border-border bg-card px-4 py-4"
+    >
+      <h2 id="job-title" class="flex items-center gap-2 text-sm font-medium">
+        <Loader2 v-if="job && isActive(job)" class="size-4 animate-spin text-primary" aria-hidden="true" />
+        <XCircle v-else-if="job?.status === 'failed'" class="size-4 text-destructive" aria-hidden="true" />
+        語音辨識：{{ job ? STATUS_LABEL[job.status] : MEETING_STATUS_LABEL[meeting.transcriptStatus] }}
+      </h2>
+      <template v-if="job && isActive(job)">
+        <Progress v-if="job.status === 'running' && job.progress !== null" :model-value="job.progress * 100" class="h-1.5" aria-label="語音辨識進度" />
+        <p class="flex gap-3 text-xs text-muted-foreground" role="status">
+          <span>{{ job.status === "queued" ? "等待其他作業完成" : stageLabel(job.stage) }}</span>
+          <span v-if="job.status === 'running' && job.progress !== null">{{ Math.floor(job.progress * 100) }}%</span>
+        </p>
+        <p class="text-xs text-muted-foreground">可以離開這個頁面，辨識會在背景繼續，完成時會通知。</p>
+        <div class="flex justify-end">
+          <Button variant="ghost" size="sm" @click="jobs.cancel(job)">取消辨識</Button>
+        </div>
+      </template>
+      <template v-else-if="job && ['failed', 'cancelled', 'interrupted'].includes(job.status)">
+        <p v-if="job.errorMessage && job.status !== 'cancelled'" role="alert" class="text-sm text-destructive">{{ job.errorMessage }}</p>
+        <p class="text-xs text-muted-foreground">重試時會接續已完成的部分。</p>
+        <div class="flex justify-end">
+          <Button variant="outline" size="sm" @click="jobs.retry(job)">
+            <RotateCcw class="size-3.5" aria-hidden="true" />重試
+          </Button>
+        </div>
+      </template>
+      <p v-else class="text-xs text-muted-foreground">找不到這場會議的辨識作業。</p>
+    </section>
+
+    <template v-else-if="meeting && transcript">
+      <div class="flex flex-col gap-3 border-b border-border px-8 py-4">
+        <AudioPlayer
+          v-if="meeting.audio"
+          ref="player"
+          :path="meeting.audio.path"
+          :fallback-path="meeting.audio.asrInputPath"
+          :peaks="peaks"
+          :duration-ms="meeting.durationMs"
+          :spans="spans"
+          @time="nowMs = $event"
+          @playing="playing = $event"
+        />
+        <ul v-if="transcript.speakers.length" class="flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="講者">
+          <li v-for="s in transcript.speakers" :key="s.id" class="flex items-center gap-1.5">
+            <span class="size-2 rounded-full" :style="{ backgroundColor: speakerColor(s.colorIndex) }" aria-hidden="true" />
+            <span class="font-medium">{{ speakerName(s) }}</span>
+            <span class="text-muted-foreground">{{ formatClock(talkTime.get(s.id) ?? 0) }}</span>
+          </li>
+        </ul>
+        <ul v-if="warnings.length" class="flex flex-col gap-1" aria-label="辨識提醒">
+          <li v-for="w in warnings" :key="w.code" class="flex items-start gap-2 text-xs text-warning">
+            <AlertTriangle class="mt-px size-3.5 shrink-0" aria-hidden="true" />{{ w.message }}
+          </li>
+        </ul>
+      </div>
+      <TranscriptList
+        v-if="segments.length"
+        ref="list"
+        :segments="segments"
+        :speakers="speakers"
+        :active-index="activeIndex"
+        @seek="seekTo"
+        @play-segment="(s) => player?.playRange(s.startMs, s.endMs)"
+        @commit="commit"
+        @revert="revert"
+        @user-scroll="userScrolledAt = Date.now()"
+      />
+      <EmptyState v-else title="這段錄音沒有辨識出任何語音" description="可能整段都是靜音或音量太小。可以播放確認，或檢查錄音的聲道設定後重新匯入。" />
+      <p class="border-t border-border px-8 py-1.5 text-[11px] text-muted-foreground">
+        雙擊段落即可編輯，修改會自動儲存。空白鍵播放／暫停，←／→ 前後 5 秒，Shift+←／→ 上一段／下一段，+／- 調整速度。
+      </p>
+    </template>
+
+    <div v-else-if="loading" class="flex flex-col gap-3 px-8 py-6">
+      <Skeleton class="h-20 w-full" />
+      <Skeleton v-for="i in 6" :key="i" class="h-12 w-full" />
+    </div>
+  </div>
+</template>

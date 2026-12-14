@@ -57,8 +57,9 @@ export const useJobsStore = defineStore("jobs", () => {
   const active = computed(() => jobs.value.filter(isActive));
   const attention = computed(() => jobs.value.filter(needsAttention));
 
-  /** "：Whisper Large-v3" for model jobs (meeting titles come in Phase 2). */
+  /** "：Whisper Large-v3" for model jobs, "：週會" for meeting jobs. */
   function titleSuffix(j: JobView): string {
+    if (j.meetingTitle) return `：${j.meetingTitle}`;
     if (j.modelId) {
       const m = useModelsStore().models.find((x) => x.id === j.modelId);
       return `：${m?.name ?? j.modelId}`;

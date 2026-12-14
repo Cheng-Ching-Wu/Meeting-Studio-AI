@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window. Least privilege: app commands are exposed through generate_handler; no fs/shell plugins. External links open in the system browser, for the model pages that downloads point users to only.",
+  "description": "Main window. Least privilege: app commands are exposed through generate_handler; no fs/shell plugins; the dialog plugin may only open a file picker (the path it returns is read by app commands). External links open in the system browser, for the model pages that downloads point users to only.",
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "dialog:allow-open",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://huggingface.co/*" }, { "url": "https://ollama.com/*" }]

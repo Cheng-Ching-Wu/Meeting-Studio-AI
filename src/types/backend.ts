@@ -239,6 +239,8 @@ export interface JobView {
   /** 0..1, or null when the work cannot be measured. */
   progress: number | null;
   meetingId: string | null;
+  /** The meeting's title, for labelling; null once it is gone. */
+  meetingTitle: string | null;
   modelId: string | null;
   errorCode: string | null;
   errorMessage: string | null;
@@ -299,6 +301,111 @@ export interface ImportRequest extends TranscribeOptions {
 export interface ImportResult {
   meetingId: string;
   job: JobView;
+}
+
+export type TranscriptStatus = "none" | "queued" | "processing" | "done" | "failed";
+
+export interface MeetingSummary {
+  id: string;
+  title: string;
+  /** YYYY-MM-DD */
+  meetingDate: string;
+  /** Decoded length once transcription has started; the header's claim before. */
+  durationMs: number | null;
+  transcriptStatus: TranscriptStatus;
+  createdAt: string;
+  tags: string[];
+}
+
+export interface MeetingAudio {
+  /** Absolute path; played through the asset protocol (meetings folder only). */
+  path: string;
+  fileName: string | null;
+  codec: string | null;
+  channels: number | null;
+  sampleRate: number | null;
+  sizeBytes: number | null;
+  /** 16 kHz WAV made for recognition: a fallback the player can always open. */
+  asrInputPath: string | null;
+}
+
+/** A warning the pipeline recorded with its run (codes in meetings/pipeline.rs). */
+export interface PipelineWarning {
+  code: string;
+  message: string;
+}
+
+export interface TranscriptVersion {
+  id: string;
+  versionNo: number;
+  source: "asr" | "manual" | "reprocess" | "rediarize" | "dictionary";
+  createdAt: string;
+  /** What the run used: language, model, device, per-stage numbers, warnings. */
+  settings: {
+    language?: { requested?: string; detected?: string | null };
+    asrModel?: string;
+    device?: { kind?: string; computeType?: string };
+    warnings?: PipelineWarning[];
+    [key: string]: unknown;
+  } | null;
+}
+
+export interface MeetingDetail extends MeetingSummary {
+  language: MeetingLanguage | null;
+  audio: MeetingAudio | null;
+  version: TranscriptVersion | null;
+}
+
+export interface Speaker {
+  id: string;
+  /** A, B, C … */
+  label: string;
+  displayName: string | null;
+  colorIndex: number;
+}
+
+export interface SegmentFlags {
+  /** Sound with no recognised words: a placeholder to check by ear. */
+  possibleMissed?: boolean;
+  /** Why the text looks like a known recognition artefact. */
+  hallucination?: string;
+  aligned?: string;
+  [key: string]: unknown;
+}
+
+export interface Segment {
+  id: string;
+  seq: number;
+  speakerId: string | null;
+  startMs: number;
+  endMs: number;
+  rawText: string;
+  normalizedText: string | null;
+  editedText: string | null;
+  avgLogprob: number | null;
+  noSpeechProb: number | null;
+  isOverlap: boolean;
+  flags: SegmentFlags | null;
+  isEdited: boolean;
+}
+
+export interface Transcript {
+  versionId: string;
+  speakers: Speaker[];
+  segments: Segment[];
+}
+
+export interface SegmentEdit {
+  segmentId: string;
+  /** null goes back to the recognised text. */
+  text: string | null;
+}
+
+export interface Peaks {
+  perSecond: number;
+  durationMs: number;
+  /** Loudest sample per bucket, 0–255. */
+  data: number[];
 }
 
 export type ThemePreference = "dark" | "light" | "system";

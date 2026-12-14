@@ -7,6 +7,7 @@
 
 pub mod pipeline;
 pub mod store;
+pub mod view;
 
 use std::fs;
 use std::io::Read;

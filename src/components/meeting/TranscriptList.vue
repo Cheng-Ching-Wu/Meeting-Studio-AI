@@ -1,0 +1,193 @@
+<script setup lang="ts">
+// The transcript as a virtual list (F-08): two-hour meetings have
+// 1,000–2,000 segments, so only the rows on screen are rendered.
+import { computed, nextTick, ref } from "vue";
+import { useVirtualizer } from "@tanstack/vue-virtual";
+import { PencilLine, Play, Undo2 } from "@lucide/vue";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { formatClock } from "@/lib/format";
+import { displayText, recognisedText, segmentHint, speakerColor, speakerName } from "@/lib/transcript";
+import type { Segment, Speaker } from "@/types/backend";
+
+const props = defineProps<{
+  segments: Segment[];
+  speakers: Map<string, Speaker>;
+  /** Index of the segment playing, -1 when none. */
+  activeIndex: number;
+}>();
+
+const emit = defineEmits<{
+  seek: [segment: Segment];
+  playSegment: [segment: Segment];
+  commit: [segment: Segment, text: string];
+  revert: [segment: Segment];
+  /** The user scrolled the list themselves: stop following playback for a while. */
+  userScroll: [];
+}>();
+
+const scroller = ref<HTMLElement | null>(null);
+const virtualizer = useVirtualizer(
+  computed(() => ({
+    count: props.segments.length,
+    getScrollElement: () => scroller.value,
+    estimateSize: () => 76,
+    overscan: 10,
+    getItemKey: (i: number) => props.segments[i]?.id ?? i,
+  })),
+);
+const rows = computed(() =>
+  virtualizer.value.getVirtualItems().flatMap((row) => {
+    const s = props.segments[row.index];
+    return s ? [{ row, s }] : [];
+  }),
+);
+const totalSize = computed(() => virtualizer.value.getTotalSize());
+
+function measure(el: unknown) {
+  if (el instanceof Element) virtualizer.value.measureElement(el);
+}
+
+const editingId = ref<string | null>(null);
+const draft = ref("");
+
+async function startEdit(s: Segment) {
+  editingId.value = s.id;
+  draft.value = displayText(s);
+  await nextTick();
+  const el = scroller.value?.querySelector<HTMLTextAreaElement>(`[data-edit="${s.id}"]`);
+  el?.focus();
+  el?.setSelectionRange(el.value.length, el.value.length);
+}
+
+function finishEdit(s: Segment, save: boolean) {
+  if (editingId.value !== s.id) return;
+  editingId.value = null;
+  if (save && draft.value.trim() !== displayText(s).trim()) emit("commit", s, draft.value);
+}
+
+function onEditKey(e: KeyboardEvent, s: Segment) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    finishEdit(s, false);
+  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    finishEdit(s, true);
+  }
+}
+
+/** Keep the playing segment in view (the page decides when). */
+function reveal(index: number) {
+  if (index < 0 || editingId.value) return;
+  virtualizer.value.scrollToIndex(index, { align: "center" });
+}
+
+defineExpose({ reveal, editing: computed(() => editingId.value !== null) });
+</script>
+
+<template>
+  <div
+    ref="scroller"
+    class="min-h-0 flex-1 overflow-auto"
+    role="list"
+    aria-label="逐字稿段落"
+    @wheel.passive="emit('userScroll')"
+    @touchmove.passive="emit('userScroll')"
+  >
+    <div class="relative w-full" :style="{ height: `${totalSize}px` }">
+      <div
+        v-for="{ row, s } in rows"
+        :key="String(row.key)"
+        :ref="measure"
+        :data-index="row.index"
+        role="listitem"
+        class="absolute left-0 top-0 w-full px-8"
+        :style="{ transform: `translateY(${row.start}px)` }"
+      >
+          <article
+            class="group flex gap-4 border-b border-border py-3"
+            :class="row.index === activeIndex ? 'bg-accent/60' : ''"
+            :aria-current="row.index === activeIndex ? 'true' : undefined"
+          >
+            <div class="flex w-28 shrink-0 flex-col items-start gap-1 pt-0.5">
+              <button
+                type="button"
+                class="rounded font-mono text-xs tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                :aria-label="`跳到 ${formatClock(s.startMs)}`"
+                @click="emit('seek', s)"
+              >
+                {{ formatClock(s.startMs) }}
+              </button>
+              <span class="flex items-center gap-1.5 text-xs font-medium">
+                <span
+                  class="size-2 shrink-0 rounded-full"
+                  :style="{ backgroundColor: speakerColor(s.speakerId ? speakers.get(s.speakerId)?.colorIndex : null) }"
+                  aria-hidden="true"
+                />
+                <span class="truncate">{{ s.speakerId ? speakerName(speakers.get(s.speakerId)) : "—" }}</span>
+              </span>
+            </div>
+
+            <div class="min-w-0 flex-1">
+              <Textarea
+                v-if="editingId === s.id"
+                v-model="draft"
+                :data-edit="s.id"
+                class="min-h-0 resize-none text-sm leading-relaxed [field-sizing:content]"
+                aria-label="編輯段落文字（Ctrl+Enter 儲存，Esc 取消）"
+                @keydown="onEditKey($event, s)"
+                @blur="finishEdit(s, true)"
+              />
+              <p
+                v-else
+                class="selectable cursor-text whitespace-pre-wrap text-sm leading-relaxed"
+                :class="s.flags?.possibleMissed && !s.editedText ? 'italic text-muted-foreground' : ''"
+                @dblclick="startEdit(s)"
+              >
+                {{ displayText(s) || (s.flags?.possibleMissed ? "（這段有聲音，但沒有辨識出文字。可播放確認後手動輸入）" : "") }}
+              </p>
+              <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                <Badge
+                  v-if="segmentHint(s)"
+                  variant="outline"
+                  :class="segmentHint(s)!.tone === 'warning' ? 'border-warning/50 text-warning' : 'text-muted-foreground'"
+                >
+                  {{ segmentHint(s)!.label }}
+                </Badge>
+                <Badge v-if="s.isOverlap" variant="outline" class="text-muted-foreground">多人同時說話</Badge>
+                <Tooltip v-if="s.isEdited">
+                  <TooltipTrigger as-child>
+                    <Badge variant="outline" class="text-muted-foreground">已修改</Badge>
+                  </TooltipTrigger>
+                  <TooltipContent class="max-w-sm">
+                    <span class="selectable">辨識結果：{{ recognisedText(s) || "（無）" }}</span>
+                  </TooltipContent>
+                </Tooltip>
+              </div>
+            </div>
+
+            <div class="flex shrink-0 items-start gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+              <Button variant="ghost" size="icon" class="size-7" aria-label="播放這一段" @click="emit('playSegment', s)">
+                <Play class="size-3.5" aria-hidden="true" />
+              </Button>
+              <Button variant="ghost" size="icon" class="size-7" aria-label="編輯這一段" @click="startEdit(s)">
+                <PencilLine class="size-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                v-if="s.isEdited"
+                variant="ghost"
+                size="icon"
+                class="size-7"
+                aria-label="還原為辨識結果"
+                @click="emit('revert', s)"
+              >
+                <Undo2 class="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </article>
+      </div>
+    </div>
+  </div>
+</template>

@@ -245,9 +245,10 @@ pub fn decode_for_asr(
     Ok(())
 }
 
-/// Length of a PCM16 mono WAV in milliseconds, from its data chunk (or the
-/// file size when FFmpeg left the size field unset).
-pub fn wav_duration_ms(path: &Path, sample_rate: u32) -> AppResult<u64> {
+/// Where the samples of a WAV file are: (byte offset, byte length) of its
+/// data chunk. FFmpeg leaves the size unset when it writes to a pipe; the
+/// rest of the file is the data then.
+pub fn wav_data(path: &Path) -> AppResult<(u64, u64)> {
     let bytes_total = std::fs::metadata(path)?.len();
     let mut f = std::fs::File::open(path)?;
     let mut head = [0u8; 12];
@@ -264,12 +265,18 @@ pub fn wav_duration_ms(path: &Path, sample_rate: u32) -> AppResult<u64> {
         if &chunk[0..4] == b"data" {
             let available = bytes_total.saturating_sub(pos);
             let data = if size == 0xFFFF_FFFF { available } else { size.min(available) };
-            return Ok(data / 2 * 1000 / sample_rate as u64);
+            return Ok((pos, data));
         }
         let skip = size + (size & 1);
         std::io::copy(&mut (&mut f).take(skip), &mut std::io::sink())?;
         pos += skip;
     }
+}
+
+/// Length of a PCM16 mono WAV in milliseconds, from its data chunk.
+pub fn wav_duration_ms(path: &Path, sample_rate: u32) -> AppResult<u64> {
+    let (_, data) = wav_data(path)?;
+    Ok(data / 2 * 1000 / sample_rate as u64)
 }
 
 /// Locate FFmpeg and check that both tools actually run.

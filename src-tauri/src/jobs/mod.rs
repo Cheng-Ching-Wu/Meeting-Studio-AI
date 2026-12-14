@@ -101,6 +101,8 @@ pub struct JobView {
     /// 0..1, or None when the work cannot be measured (indeterminate).
     pub progress: Option<f64>,
     pub meeting_id: Option<String>,
+    /// For labelling the job; None once the meeting is gone.
+    pub meeting_title: Option<String>,
     pub model_id: Option<String>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
@@ -111,7 +113,8 @@ pub struct JobView {
 }
 
 const VIEW_COLUMNS: &str = "id, kind, status, stage, progress, meeting_id, model_id, error_code, error_message,
-     attempts, created_at, started_at, finished_at";
+     attempts, created_at, started_at, finished_at,
+     (SELECT title FROM meetings WHERE meetings.id = processing_jobs.meeting_id)";
 
 fn view_from_row(r: &Row<'_>) -> rusqlite::Result<JobView> {
     let kind: String = r.get(1)?;
@@ -129,6 +132,7 @@ fn view_from_row(r: &Row<'_>) -> rusqlite::Result<JobView> {
         created_at: r.get(10)?,
         started_at: r.get(11)?,
         finished_at: r.get(12)?,
+        meeting_title: r.get(13)?,
     })
 }
 

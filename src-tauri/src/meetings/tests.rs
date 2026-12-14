@@ -344,3 +344,110 @@ fn e2e_transcribe() {
     queue.shutdown();
     engine.stop();
 }
+
+#[test]
+fn workspace_reads_and_edits_the_current_version() {
+    let (db, dir) = db();
+    add_meeting(&db, "m1");
+    db.with(|c| {
+        link_tags(c, "m1", &["週會".into(), "產品".into()])?;
+        Ok(())
+    })
+    .unwrap();
+    let v1 = db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({"warnings": [{"code": "X"}]}))).unwrap();
+
+    let listed = db.with(|c| view::list(c, 10)).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].tags, ["產品", "週會"]);
+    assert_eq!(listed[0].transcript_status, "done");
+
+    let paths = AppPaths::new(dir.path().to_path_buf());
+    let d = db.with(|c| view::detail(&paths, c, "m1")).unwrap();
+    assert_eq!(d.version.as_ref().unwrap().id, v1);
+    assert_eq!(d.version.as_ref().unwrap().settings["warnings"][0]["code"], "X");
+    assert!(d.audio.is_none());
+    assert_eq!(db.with(|c| view::detail(&paths, c, "nope")).unwrap_err().code(), "NOT_FOUND");
+
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!(t.segments.len(), 3);
+    assert_eq!(t.speakers.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    assert_eq!(t.segments[2].flags["possibleMissed"], true);
+
+    let seg = t.segments[0].id.clone();
+    db.with(|c| {
+        c.execute("UPDATE meetings SET summary_status = 'done' WHERE id = 'm1'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    db.with(|c| view::edit_segment(c, &view::SegmentEdit { segment_id: seg.clone(), text: Some("  大家早  ".into()) }))
+        .unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!((t.segments[0].edited_text.as_deref(), t.segments[0].is_edited), (Some("大家早"), true));
+    let summary: String =
+        db.with(|c| Ok(c.query_row("SELECT summary_status FROM meetings WHERE id = 'm1'", [], |r| r.get(0))?)).unwrap();
+    assert_eq!(summary, "stale");
+
+    // Back to what was recognised.
+    db.with(|c| view::edit_segment(c, &view::SegmentEdit { segment_id: seg.clone(), text: None })).unwrap();
+    let t = db.with(|c| view::transcript(c, "m1")).unwrap().unwrap();
+    assert_eq!((t.segments[0].edited_text.as_deref(), t.segments[0].is_edited), (None, false));
+
+    // Older versions are history.
+    save_transcript_again(&db);
+    let e = db.with(|c| view::edit_segment(c, &view::SegmentEdit { segment_id: seg, text: Some("x".into()) })).unwrap_err();
+    assert_eq!(e.code(), "INVALID_INPUT");
+}
+
+fn save_transcript_again(db: &Db) {
+    db.with(|c| save_transcript(c, "m1", &sample(), None, &json!({}))).unwrap();
+}
+
+#[test]
+fn peaks_follow_the_loudest_sample_and_are_cached() {
+    let (db, dir) = db();
+    add_meeting(&db, "m1");
+    let paths = AppPaths::new(dir.path().to_path_buf());
+    assert!(db.with(|c| view::peaks(&paths, c, "m1")).unwrap().is_none());
+
+    // 1 s of 16 kHz: silence, then a full-scale half second.
+    let work = work_dir(&paths, "m1");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut samples: Vec<i16> = vec![0; 8000];
+    samples.extend((0..8000).map(|i| if i % 2 == 0 { i16::MAX } else { i16::MIN }));
+    let mut wav = Vec::new();
+    let data_len = (samples.len() * 2) as u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    for v in [1u16, 1] {
+        wav.extend_from_slice(&v.to_le_bytes());
+    }
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    for v in [2u16, 16] {
+        wav.extend_from_slice(&v.to_le_bytes());
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for s in &samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(work.join("asr_input.wav"), wav).unwrap();
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO audio_files(id, meeting_id, kind, path, sample_rate) VALUES ('a', 'm1', 'asr_input', 'meetings/m1/work/asr_input.wav', 16000)",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let p = db.with(|c| view::peaks(&paths, c, "m1")).unwrap().unwrap();
+    assert_eq!((p.per_second, p.duration_ms, p.data.len()), (view::PEAKS_PER_SECOND, 1000, 50));
+    assert!(p.data[..25].iter().all(|&v| v == 0));
+    assert!(p.data[25..].iter().all(|&v| v == 255));
+    assert!(work.join("peaks.json").exists());
+    let again = db.with(|c| view::peaks(&paths, c, "m1")).unwrap().unwrap();
+    assert_eq!(again.data, p.data);
+}

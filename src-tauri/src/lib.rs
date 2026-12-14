@@ -25,10 +25,14 @@ use crate::state::AppState;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
             let paths = AppPaths::new(data_dir);
             paths.ensure()?;
+            // The player streams meeting audio through the asset protocol;
+            // nothing outside the meetings folder is reachable that way.
+            app.asset_protocol_scope().allow_directory(&paths.meetings_dir, true)?;
 
             // Keep the guard alive for the whole process so buffered logs are flushed.
             if let Some(guard) = logging::init(&paths.logs_dir) {
@@ -125,6 +129,11 @@ pub fn run() {
             commands::job_dismiss,
             commands::audio_inspect,
             commands::meeting_import,
+            commands::meetings_list,
+            commands::meeting_get,
+            commands::transcript_get,
+            commands::segment_edit,
+            commands::meeting_peaks,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

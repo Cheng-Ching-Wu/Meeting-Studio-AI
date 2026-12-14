@@ -15,6 +15,11 @@ import type {
   ImportResult,
   JobView,
   LoadTestResult,
+  MeetingDetail,
+  MeetingSummary,
+  Peaks,
+  SegmentEdit,
+  Transcript,
   ModelView,
   OllamaStatus,
   OverviewStats,
@@ -82,4 +87,11 @@ export const ipc = {
   audioInspect: (path: string) => call<AudioInspection>("audio_inspect", { path }),
   /** Copies the file into a new meeting and queues its transcription. */
   meetingImport: (request: ImportRequest) => call<ImportResult>("meeting_import", { request }),
+  meetingsList: (limit?: number) => call<MeetingSummary[]>("meetings_list", { limit }),
+  meetingGet: (id: string) => call<MeetingDetail>("meeting_get", { id }),
+  /** The current transcript version; null while there is none. */
+  transcriptGet: (meetingId: string) => call<Transcript | null>("transcript_get", { meetingId }),
+  segmentEdit: (edit: SegmentEdit) => call<void>("segment_edit", { edit }),
+  /** Waveform outline; null until the audio has been decoded. */
+  meetingPeaks: (meetingId: string) => call<Peaks | null>("meeting_peaks", { meetingId }),
 };

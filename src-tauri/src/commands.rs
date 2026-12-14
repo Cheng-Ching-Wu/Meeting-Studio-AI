@@ -13,6 +13,7 @@ use crate::ffmpeg::{self, FfmpegStatus};
 use crate::error::{AppError, AppResult};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
+use crate::meetings::view::{self, MeetingDetail, MeetingSummary, Peaks, SegmentEdit, TranscriptView};
 use crate::meetings::{self, AudioInspection, ImportRequest};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
@@ -358,4 +359,36 @@ pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, request:
         }
     })
     .await
+}
+
+#[tauri::command]
+pub async fn meetings_list(state: State<'_, AppState>, limit: Option<u32>) -> AppResult<Vec<MeetingSummary>> {
+    let db = state.db.clone();
+    blocking("會議清單讀取", move || db.with(|c| view::list(c, limit.unwrap_or(50)))).await
+}
+
+#[tauri::command]
+pub async fn meeting_get(state: State<'_, AppState>, id: String) -> AppResult<MeetingDetail> {
+    let (db, paths) = (state.db.clone(), state.paths.clone());
+    blocking("會議讀取", move || db.with(|c| view::detail(&paths, c, &id))).await
+}
+
+/// The current transcript version, or null while there is none.
+#[tauri::command]
+pub async fn transcript_get(state: State<'_, AppState>, meeting_id: String) -> AppResult<Option<TranscriptView>> {
+    let db = state.db.clone();
+    blocking("逐字稿讀取", move || db.with(|c| view::transcript(c, &meeting_id))).await
+}
+
+#[tauri::command]
+pub async fn segment_edit(state: State<'_, AppState>, edit: SegmentEdit) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("逐字稿儲存", move || db.with(|c| view::edit_segment(c, &edit))).await
+}
+
+/// Waveform outline for the player; null until the audio has been decoded.
+#[tauri::command]
+pub async fn meeting_peaks(state: State<'_, AppState>, meeting_id: String) -> AppResult<Option<Peaks>> {
+    let (db, paths) = (state.db.clone(), state.paths.clone());
+    blocking("波形讀取", move || db.with(|c| view::peaks(&paths, c, &meeting_id))).await
 }

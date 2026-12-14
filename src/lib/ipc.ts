@@ -24,6 +24,10 @@ import type {
   SpeakerMerge,
   SpeakerUpdate,
   VersionSummary,
+  VocabularyEntry,
+  VocabularyImportReport,
+  VocabularyInput,
+  VocabularyPreview,
   Transcript,
   ModelView,
   OllamaStatus,
@@ -110,5 +114,14 @@ export const ipc = {
     call<Transcript | null>("transcript_get_version", { meetingId, versionId }),
   /** Copies an older version into a new current one; returns its id. */
   versionRestore: (meetingId: string, versionId: string) => call<string>("version_restore", { meetingId, versionId }),
+  vocabularyList: () => call<VocabularyEntry[]>("vocabulary_list"),
+  vocabularySave: (entry: VocabularyInput) => call<VocabularyEntry>("vocabulary_save", { entry }),
+  vocabularyDelete: (ids: string[]) => call<number>("vocabulary_delete", { ids }),
+  /** `path` from the open-file dialog (.csv or .json). */
+  vocabularyImport: (path: string) => call<VocabularyImportReport>("vocabulary_import", { path }),
+  /** `path` from the save-file dialog (.csv or .json); returns the number of entries. */
+  vocabularyExport: (path: string) => call<number>("vocabulary_export", { path }),
+  /** The enabled dictionary applied to `text`, as a transcription would. */
+  vocabularyPreview: (text: string) => call<VocabularyPreview>("vocabulary_preview", { text }),
   transcriptCreateVersion: (meetingId: string, note: string | null) => call<string>("transcript_create_version", { meetingId, note }),
 };

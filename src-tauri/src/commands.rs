@@ -20,6 +20,7 @@ use crate::meetings::{self, AudioInspection, ImportRequest};
 use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::state::AppState;
+use crate::vocabulary::{self, Dictionary, EntryInput, ImportReport};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -448,4 +449,96 @@ pub async fn transcript_get_version(
 pub async fn version_restore(state: State<'_, AppState>, meeting_id: String, version_id: String) -> AppResult<String> {
     let db = state.db.clone();
     blocking("還原版本", move || db.with(|c| versions::restore(c, &meeting_id, &version_id))).await
+}
+
+#[tauri::command]
+pub async fn vocabulary_list(state: State<'_, AppState>) -> AppResult<Vec<vocabulary::Entry>> {
+    let db = state.db.clone();
+    blocking("專有名詞讀取", move || db.with(|c| vocabulary::list(c))).await
+}
+
+#[tauri::command]
+pub async fn vocabulary_save(state: State<'_, AppState>, entry: EntryInput) -> AppResult<vocabulary::Entry> {
+    let db = state.db.clone();
+    blocking("專有名詞儲存", move || db.with(|c| vocabulary::save(c, &entry))).await
+}
+
+#[tauri::command]
+pub async fn vocabulary_delete(state: State<'_, AppState>, ids: Vec<String>) -> AppResult<usize> {
+    let db = state.db.clone();
+    blocking("專有名詞刪除", move || db.with(|c| vocabulary::delete(c, &ids))).await
+}
+
+/// `path` comes from the open-file dialog.
+#[tauri::command]
+pub async fn vocabulary_import(state: State<'_, AppState>, path: String) -> AppResult<ImportReport> {
+    let db = state.db.clone();
+    blocking("專有名詞匯入", move || db.with(|c| vocabulary::import(c, std::path::Path::new(&path)))).await
+}
+
+/// `path` comes from the save-file dialog; .csv or .json.
+#[tauri::command]
+pub async fn vocabulary_export(state: State<'_, AppState>, path: String) -> AppResult<usize> {
+    let db = state.db.clone();
+    blocking("專有名詞匯出", move || db.with(|c| vocabulary::export(c, std::path::Path::new(&path)))).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VocabularyPreview {
+    /// The text after conversion and the enabled rules.
+    pub text: String,
+    /// What recognition gets as its prompt.
+    pub prompt: Option<String>,
+    pub prompt_terms: usize,
+    pub prompt_used: usize,
+}
+
+const PREVIEW_MAX_CHARS: usize = 5_000;
+
+/// Run the enabled dictionary over `text` the way a transcription would.
+#[tauri::command]
+pub async fn vocabulary_preview(state: State<'_, AppState>, text: String) -> AppResult<VocabularyPreview> {
+    if text.chars().count() > PREVIEW_MAX_CHARS {
+        return Err(AppError::InvalidInput(format!("預覽文字最多 {PREVIEW_MAX_CHARS} 字")));
+    }
+    let (db, engine) = (state.db.clone(), state.engine.clone());
+    blocking("預覽", move || {
+        let dict = db.with(|c| Dictionary::load(c))?;
+        let (prompt, used) = dict.prompt();
+        let mut out = VocabularyPreview { text: String::new(), prompt, prompt_terms: dict.prompt_terms.len(), prompt_used: used };
+        if text.trim().is_empty() {
+            return Ok(out);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut started = false;
+        loop {
+            match engine.state() {
+                EngineState::Ready { .. } => break,
+                EngineState::NotInstalled { message } => return Err(AppError::coded("ENGINE_NOT_INSTALLED", message)),
+                EngineState::Stopped | EngineState::Failed { .. } if !started => {
+                    started = true;
+                    engine.start()?;
+                }
+                EngineState::Stopped | EngineState::Failed { .. } => {
+                    return Err(AppError::coded("ENGINE_NOT_RUNNING", "AI 引擎無法啟動，請到「模型管理」查看"));
+                }
+                EngineState::Starting if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(200))
+                }
+                EngineState::Starting => {
+                    return Err(AppError::coded("ENGINE_NOT_RUNNING", "AI 引擎啟動逾時，請到「模型管理」重新啟動"));
+                }
+            }
+        }
+        let r = engine.request(
+            "normalize",
+            serde_json::json!({ "texts": [text], "dictionary": dict.rules }),
+            std::time::Duration::from_secs(15),
+            &mut |_, _| {},
+        )?;
+        out.text = r.get("texts").and_then(|t| t.get(0)).and_then(Value::as_str).unwrap_or_default().to_string();
+        Ok(out)
+    })
+    .await
 }

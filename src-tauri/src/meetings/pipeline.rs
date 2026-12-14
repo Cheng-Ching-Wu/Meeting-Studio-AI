@@ -31,6 +31,7 @@ use crate::ffmpeg;
 use crate::jobs::{JobContext, JobHandler};
 use crate::models::ModelManager;
 use crate::paths::AppPaths;
+use crate::vocabulary::Dictionary;
 
 /// Share of the whole job each stage takes, from Phase 0 timings on a GPU
 /// (AISHELL-4, 33.5 min: ASR 196 s, diarization ~90 s, alignment ~80 s).
@@ -45,7 +46,6 @@ const STAGES: &[(&str, f64)] = &[
 /// Bumped when the stage outputs change shape.
 const PIPELINE_VERSION: u32 = 1;
 const DURATION_MISMATCH: f64 = 0.02;
-const MAX_PROMPT_CHARS: usize = 400;
 
 fn span(stage: &str) -> (f64, f64) {
     let mut offset = 0.0;
@@ -233,7 +233,7 @@ impl Pipeline {
         let dev = json!({ "device": device.kind, "deviceIndex": device.index });
 
         if !(cp.is_done("transcribe") && f.asr.is_file()) {
-            let (prompt, _) = self.dictionary()?;
+            let (prompt, _) = self.db.with(|c| Dictionary::load(c))?.prompt();
             let result = self.engine_stage(
                 ctx,
                 "transcribe",
@@ -270,7 +270,7 @@ impl Pipeline {
         }
 
         if !(cp.is_done("assemble") && f.transcript.is_file()) {
-            let (_, dictionary) = self.dictionary()?;
+            let dictionary = self.db.with(|c| Dictionary::load(c))?.rules;
             let asr_in = if f.aligned.is_file() && cp.stages.get("align").is_some_and(|a| a.get("skipped").is_none()) {
                 &f.aligned
             } else {
@@ -565,55 +565,6 @@ impl Pipeline {
         }
         Err(AppError::coded("NO_ASR_MODEL", "尚未下載語音辨識模型，請到「模型管理」下載"))
     }
-
-    /// Recognition prompt terms and normalisation rules from the dictionary.
-    fn dictionary(&self) -> AppResult<(Option<String>, Value)> {
-        self.db.with(|c| {
-            let mut st = c.prepare(
-                "SELECT kind, term, replacement, case_sensitive, whole_word FROM vocabulary
-                 WHERE enabled = 1 ORDER BY kind, term",
-            )?;
-            let rows = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, bool>(3)?,
-                    r.get::<_, bool>(4)?,
-                ))
-            })?;
-            let (mut prompt, mut protect, mut replace) = (Vec::new(), Vec::new(), Vec::new());
-            for row in rows {
-                let (kind, term, replacement, case_sensitive, whole_word) = row?;
-                match kind.as_str() {
-                    "prompt" => prompt.push(term),
-                    "protect" => protect.push(term),
-                    "replace" => replace.push(json!({
-                        "term": term, "replacement": replacement.unwrap_or_default(),
-                        "caseSensitive": case_sensitive, "wholeWord": whole_word,
-                    })),
-                    _ => {}
-                }
-            }
-            Ok((prompt_text(&prompt), json!({ "protect": protect, "replace": replace })))
-        })
-    }
-}
-
-/// Dictionary prompt terms as one Whisper prompt, cut at a term boundary.
-pub fn prompt_text(terms: &[String]) -> Option<String> {
-    let mut out = String::new();
-    for t in terms {
-        let extra = if out.is_empty() { 0 } else { 1 } + t.chars().count();
-        if out.chars().count() + extra > MAX_PROMPT_CHARS {
-            break;
-        }
-        if !out.is_empty() {
-            out.push('、');
-        }
-        out.push_str(t);
-    }
-    (!out.is_empty()).then_some(out)
 }
 
 fn clock(ms: u64) -> String {
@@ -632,15 +583,6 @@ mod unit {
         assert_eq!(span("prepare"), (0.0, 0.04));
         let (o, w) = span("save");
         assert!((o + w - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn prompt_is_cut_at_a_term() {
-        assert_eq!(prompt_text(&[]), None);
-        assert_eq!(prompt_text(&["Pianote".into(), "皮亞諾".into()]).as_deref(), Some("Pianote、皮亞諾"));
-        let long: Vec<String> = (0..200).map(|i| format!("詞{i}")).collect();
-        let p = prompt_text(&long).unwrap();
-        assert!(p.chars().count() <= MAX_PROMPT_CHARS && p.ends_with(|c: char| c.is_ascii_digit()));
     }
 
     #[test]

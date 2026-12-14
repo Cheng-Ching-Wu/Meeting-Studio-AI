@@ -116,6 +116,14 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 - 逐字稿用 TanStack Virtual 虛擬列表；播放時自動捲到目前段落，使用者自己捲動後暫停 4 秒。
 - 選檔用 `tauri-plugin-dialog`，權限只開 `dialog:allow-open`。拖曳檔案用視窗內建的 drag-drop 事件。兩者都只把路徑交給 `audio_inspect` / `meeting_import`，前端不讀檔案。
 
+## 專有名詞（字典）
+
+- `vocabulary.rs`：辨識提示詞（`prompt`）、替換規則（`replace`）、保留詞（`protect`）三類分開管理；同類型同一個詞（不分大小寫）只能有一筆。大小寫與全字比對只對替換規則有意義。
+- `Dictionary::load` 只讀取啟用中的詞，轉錄管線和預覽共用這個函式，所以預覽結果就是實際辨識會套用的結果。預覽會呼叫引擎的 `normalize`（輕量，不佔 GPU 鎖）。
+- 提示詞依加入順序以「、」串接，上限 400 字，在詞的邊界截斷；頁面會顯示有幾個詞放得進去。
+- 匯入／匯出：CSV（UTF-8 加 BOM，Excel 可直接開；以 `=`、`+`、`-`、`@` 開頭的欄位會加上 `'`，防止被當成公式，匯入時再去掉）與 JSON（`schemaVersion: 1`）。檔案路徑來自開啟／另存新檔對話框（`dialog:allow-open`、`dialog:allow-save`），讀寫由 Rust 進行。已存在的詞會略過；無法讀取的列會回報列號與原因。
+- 字典改動只影響之後的辨識；要套用到既有的逐字稿，見下一項「套用字典」。
+
 ## AI 引擎
 
 協定與錯誤碼見 [IPC_PROTOCOL.md](IPC_PROTOCOL.md)。重點：

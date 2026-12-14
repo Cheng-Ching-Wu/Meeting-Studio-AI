@@ -12,6 +12,7 @@ mod models;
 mod ollama;
 mod paths;
 mod state;
+mod vocabulary;
 
 use std::sync::{Arc, RwLock};
 
@@ -142,6 +143,12 @@ pub fn run() {
             commands::versions_list,
             commands::transcript_get_version,
             commands::version_restore,
+            commands::vocabulary_list,
+            commands::vocabulary_save,
+            commands::vocabulary_delete,
+            commands::vocabulary_import,
+            commands::vocabulary_export,
+            commands::vocabulary_preview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

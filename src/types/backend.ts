@@ -401,6 +401,52 @@ export interface SegmentEdit {
   text: string | null;
 }
 
+export type VocabularyKind = "prompt" | "replace" | "protect";
+
+export interface VocabularyEntry {
+  id: string;
+  kind: VocabularyKind;
+  term: string;
+  /** Replace rules only; "" deletes the term. */
+  replacement: string | null;
+  category: string | null;
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  enabled: boolean;
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VocabularyInput {
+  /** Absent for a new entry. */
+  id?: string;
+  kind: VocabularyKind;
+  term: string;
+  replacement?: string | null;
+  category?: string | null;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  enabled?: boolean;
+  note?: string | null;
+}
+
+export interface VocabularyImportReport {
+  added: number;
+  /** Already in the list (same kind and term). */
+  duplicates: number;
+  invalid: { row: number; reason: string }[];
+}
+
+export interface VocabularyPreview {
+  text: string;
+  /** The prompt recognition gets; null when there are no prompt terms. */
+  prompt: string | null;
+  promptTerms: number;
+  /** How many prompt terms fit in Whisper's prompt. */
+  promptUsed: number;
+}
+
 export interface VersionSummary {
   id: string;
   versionNo: number;

@@ -31,7 +31,7 @@ Meeting Studio AI 使用下列第三方軟體與模型。本文件分成四部�
 
 ### AI 引擎原始碼（`engine/`）
 
-本專案自己的程式碼（`pyproject.toml`、`uv.lock`、`src/meeting_engine`），隨安裝檔散布，供第一次啟動時安裝。
+本專案自己的程式碼（MIT 授權；`pyproject.toml`、`uv.lock`、`src/meeting_engine`），隨安裝檔散布，供第一次啟動時安裝。
 
 ---
 

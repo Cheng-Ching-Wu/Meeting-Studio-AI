@@ -2,7 +2,7 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，版本號遵循 [語意化版本](https://semver.org/lang/zh-TW/)。
 
-## [0.1.0] — 未發布
+## [0.1.0] — 2026-12-15
 
 第一個版本。所有處理都在本機完成。
 

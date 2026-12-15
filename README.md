@@ -91,4 +91,4 @@ pnpm bundle
 
 ## 授權
 
-本專案尚未指定授權條款。第三方元件的授權見 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES.md)。
+本專案以 [MIT 授權](LICENSE) 釋出。內附的 FFmpeg 為 LGPL v3，其他第三方元件與模型的授權見 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES.md)。

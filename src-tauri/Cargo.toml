@@ -1,6 +1,7 @@
 [package]
 name = "meeting-studio-ai"
 version = "0.1.0"
+license = "MIT"
 description = "Local-first AI meeting transcription and summary"
 authors = ["Meeting Studio AI"]
 edition = "2024"

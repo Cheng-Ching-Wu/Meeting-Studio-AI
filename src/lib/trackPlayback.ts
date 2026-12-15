@@ -3,7 +3,9 @@
 // meeting's timeline. Seeking into another track swaps the file, the end of
 // a track starts the next, and a track that will not play falls back to the
 // same stretch of the 16 kHz recognition copy (already on the timeline).
-// No Vue here, and the media element is passed in, so tests can fake it.
+// Given a second, spare element, the next track loads in it during the last
+// seconds of a track, and the two swap at the boundary to cut the pause.
+// No Vue here, and the media elements are passed in, so tests can fake them.
 
 import { totalMs, trackAt, type PlacedTrack } from "@/lib/tracks";
 
@@ -32,6 +34,9 @@ export interface PlaybackEvents {
   error(message: string | null): void;
 }
 
+/** How long before a track's end the next one starts loading in the spare element. */
+export const PRELOAD_MS = 5_000;
+
 const UNPLAYABLE = "無法播放這個音訊檔。可能是格式不受支援或檔案已被移動；逐字稿仍可編輯。";
 
 export class TrackPlayback {
@@ -47,15 +52,24 @@ export class TrackPlayback {
   private stopAt: number | null = null;
   private rate = 1;
   private ms = 0;
-  private readonly listeners: [string, () => void][];
+  /** The element playing; the spare one, if any, preloads the next track. */
+  private media: MediaLike;
+  private spare: MediaLike | null;
+  /** What the spare element holds: the track, its URL, and how its load went. */
+  private preloaded: { index: number; src: string; ready: boolean; failed: boolean } | null = null;
+  private readonly listeners: [MediaLike, string, () => void][] = [];
 
   constructor(
-    private readonly media: MediaLike,
+    media: MediaLike,
     /** File path → URL the media element can open (the asset protocol in the app). */
     private readonly url: (path: string) => string,
     private readonly on: PlaybackEvents,
+    /** A second element for preloading the next track; without it, tracks load at the boundary. */
+    spare: MediaLike | null = null,
   ) {
-    this.listeners = [
+    this.media = media;
+    this.spare = spare;
+    const handlers: [string, () => void][] = [
       ["loadedmetadata", () => this.onMetadata()],
       ["timeupdate", () => this.tick()],
       ["ended", () => this.onEnded()],
@@ -63,12 +77,20 @@ export class TrackPlayback {
       ["play", () => this.on.playing(true)],
       ["pause", () => this.onPause()],
     ];
-    for (const [type, fn] of this.listeners) media.addEventListener(type, fn);
+    for (const el of spare ? [media, spare] : [media]) {
+      for (const [type, handle] of handlers) {
+        // Only the playing element drives playback; the spare one only reports its preload.
+        const fn = () => (el === this.media ? handle() : this.onSpare(el, type));
+        el.addEventListener(type, fn);
+        this.listeners.push([el, type, fn]);
+      }
+    }
   }
 
   destroy() {
-    for (const [type, fn] of this.listeners) this.media.removeEventListener(type, fn);
+    for (const [el, type, fn] of this.listeners) el.removeEventListener(type, fn);
     this.media.pause();
+    this.spare?.pause();
   }
 
   /** New or re-placed tracks (e.g. real offsets after recognition). Keeps the position. */
@@ -82,6 +104,7 @@ export class TrackPlayback {
     if (!same) {
       this.fallback.clear();
       this.index = -1;
+      this.preloaded = null;
     }
     if (!tracks.length) return;
     const playing = this.isPlaying();
@@ -152,13 +175,17 @@ export class TrackPlayback {
 
   setRate(rate: number) {
     this.rate = rate;
-    this.media.defaultPlaybackRate = rate;
-    this.media.playbackRate = rate;
+    for (const el of this.elements()) {
+      el.defaultPlaybackRate = rate;
+      el.playbackRate = rate;
+    }
   }
 
   setVolume(volume: number, muted: boolean) {
-    this.media.volume = volume;
-    this.media.muted = muted;
+    for (const el of this.elements()) {
+      el.volume = volume;
+      el.muted = muted;
+    }
   }
 
   /** Read the media's position; called on timeupdate and every frame while playing. */
@@ -178,6 +205,31 @@ export class TrackPlayback {
     if (this.fallback.has(this.index) && ms >= t.endMs && !this.media.paused) return this.next();
     this.ms = Math.min(Math.max(ms, t.startMs), t.endMs);
     this.on.time(this.ms);
+    if (!this.media.paused && t.endMs - this.ms <= PRELOAD_MS) this.preload(this.index + 1);
+  }
+
+  private elements(): MediaLike[] {
+    return this.spare ? [this.media, this.spare] : [this.media];
+  }
+
+  private srcFor(index: number): string {
+    return this.url(this.fallback.has(index) ? this.fallbackPath! : this.tracks[index]!.path);
+  }
+
+  /** Start loading a track in the spare element, once. */
+  private preload(index: number) {
+    if (!this.spare || index >= this.tracks.length) return;
+    const src = this.srcFor(index);
+    if (this.preloaded?.index === index && this.preloaded.src === src) return;
+    this.preloaded = { index, src, ready: false, failed: false };
+    this.spare.src = src;
+  }
+
+  private onSpare(el: MediaLike, type: string) {
+    if (el !== this.spare || !this.preloaded) return;
+    if (type === "loadedmetadata") this.preloaded.ready = true;
+    // A failed preload is not retried; the track loads (and falls back) at the boundary.
+    else if (type === "error") this.preloaded.failed = true;
   }
 
   private mediaSeconds(index: number, ms: number): number {
@@ -186,13 +238,25 @@ export class TrackPlayback {
   }
 
   private load(index: number, ms: number, play: boolean) {
-    const t = this.tracks[index]!;
-    const fallback = this.fallback.has(index);
+    const src = this.srcFor(index);
     this.index = index;
-    this.pending = { ms, play };
     this.on.error(null);
+    const p = this.preloaded;
+    if (this.spare && p?.index === index && p.src === src && !p.failed) {
+      // Swap: the spare element already holds this track.
+      const old = this.media;
+      this.media = this.spare;
+      this.spare = old;
+      this.preloaded = null;
+      old.pause();
+      this.on.track(index);
+      this.pending = { ms, play };
+      if (p.ready) this.onMetadata();
+      return;
+    }
+    this.pending = { ms, play };
     this.on.track(index);
-    this.media.src = this.url(fallback ? this.fallbackPath! : t.path);
+    this.media.src = src;
   }
 
   private async start() {

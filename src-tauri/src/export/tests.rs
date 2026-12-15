@@ -33,6 +33,11 @@ fn doc() -> Doc {
                 ExportSection { title: "待辦".into(), items: vec![], edited_text: Some("通知客戶".into()), speakers: vec!["B".into()] },
             ],
         }),
+        audio_layout: "tracks".into(),
+        parts: vec![
+            Part { index: 1, file_name: "REC_0001.WAV".into(), start_ms: Some(0), duration_ms: Some(2_000_000) },
+            Part { index: 2, file_name: "REC_0002.WAV".into(), start_ms: Some(2_000_000), duration_ms: Some(1_900_000) },
+        ],
     }
 }
 
@@ -138,6 +143,20 @@ fn json_follows_the_options() {
     assert!(lean.get("summary").is_none() && lean.get("speakers").is_none());
     assert!(lean["transcript"][0].get("startMs").is_none());
     assert!(lean["meeting"].get("notes").is_none());
+}
+
+#[test]
+fn json_lists_the_parts_of_a_multi_file_meeting() {
+    let v = json_value(&doc(), &opts(Format::Json));
+    assert_eq!(v["meeting"]["audioLayout"], "tracks");
+    assert_eq!(v["parts"][1]["index"], 2);
+    assert_eq!(v["parts"][1]["fileName"], "REC_0002.WAV");
+    assert_eq!(v["parts"][1]["startMs"], 2_000_000);
+    assert_eq!(v["parts"][1]["durationMs"], 1_900_000);
+    let lean = json_value(&doc(), &ExportOptions { include_info: false, ..opts(Format::Json) });
+    assert!(lean.get("parts").is_none());
+    let single = json_value(&Doc { parts: vec![], audio_layout: "single".into(), ..doc() }, &opts(Format::Json));
+    assert!(single.get("parts").is_none() && single["meeting"].get("audioLayout").is_none());
 }
 
 #[test]

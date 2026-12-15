@@ -56,6 +56,9 @@ audio.preload = "metadata";
 // Fixed when mounted: a meeting does not change how its audio is kept.
 const multi = !!props.tracks?.length;
 let engine: TrackPlayback | null = null;
+/** Tracks only: loads the next track ahead of the boundary. */
+const spareAudio = multi ? new Audio() : null;
+if (spareAudio) spareAudio.preload = "auto";
 let frame = 0;
 
 const playing = ref(false);
@@ -257,7 +260,7 @@ function mountTracks() {
     error(message) {
       error.value = message;
     },
-  });
+  }, spareAudio);
   engine.setRate(Number(rate.value));
   engine.setVolume(volume.value, muted.value);
   engine.setTracks(props.tracks!, props.fallbackPath ?? null);
@@ -337,8 +340,10 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame);
   engine?.destroy();
   ws.value?.destroy();
-  audio.removeAttribute("src");
-  audio.load();
+  for (const el of spareAudio ? [audio, spareAudio] : [audio]) {
+    el.removeAttribute("src");
+    el.load();
+  }
 });
 
 watch(() => [props.spans, props.boundaries], drawSpans);

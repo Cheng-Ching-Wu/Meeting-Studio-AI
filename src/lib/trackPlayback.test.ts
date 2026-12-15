@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TrackPlayback, type MediaLike } from "./trackPlayback";
+import { PRELOAD_MS, TrackPlayback, type MediaLike } from "./trackPlayback";
 import { placeTracks } from "./tracks";
 
 /** Enough of an audio element: loads wait for ready(), the end for end(). */
@@ -251,5 +251,93 @@ describe("TrackPlayback", () => {
     player.setTracks([...tracks], "asr_input.wav");
     expect(media.loads).toHaveLength(1);
     expect(media.paused).toBe(false);
+  });
+});
+
+describe("TrackPlayback with a spare element", () => {
+  function setupSpare() {
+    const a = new FakeMedia();
+    const b = new FakeMedia();
+    const log = { playing: [] as boolean[], times: [] as number[] };
+    const player = new TrackPlayback(
+      a,
+      (p) => `asset://${p}`,
+      { time: (ms) => log.times.push(ms), playing: (p) => log.playing.push(p), track: () => {}, error: () => {} },
+      b,
+    );
+    player.setTracks(tracks, "asr_input.wav");
+    a.ready();
+    return { a, b, player, log, last: () => log.times[log.times.length - 1] };
+  }
+
+  it("preloads the next track near the end of one, once", () => {
+    const { a, b, player } = setupSpare();
+    player.play();
+    a.advance(4);
+    expect(b.loads).toEqual([]);
+    a.advance(10 - PRELOAD_MS / 1000 + 0.1);
+    a.advance(9.5);
+    expect(b.loads).toEqual(["asset://part-02.mp3"]);
+  });
+
+  it("does not preload while paused", () => {
+    const { a, b, player } = setupSpare();
+    player.seek(9_000);
+    a.advance(9);
+    expect(b.loads).toEqual([]);
+  });
+
+  it("swaps to the preloaded element at the boundary without reloading", () => {
+    const { a, b, player, log, last } = setupSpare();
+    player.setRate(1.25);
+    player.play();
+    a.advance(9);
+    b.ready();
+    a.end();
+    expect(b.loads).toHaveLength(1);
+    expect(a.loads).toHaveLength(1);
+    expect(b.paused).toBe(false);
+    expect(b.currentTime).toBe(0);
+    expect(b.playbackRate).toBe(1.25);
+    expect(last()).toBe(10_000);
+    // The new element drives playback now; the old one is ignored.
+    b.advance(2);
+    expect(last()).toBe(12_000);
+    a.advance(9.9);
+    expect(last()).toBe(12_000);
+    expect(log.playing.includes(false)).toBe(false);
+  });
+
+  it("waits for a preload that has not finished", () => {
+    const { a, b, player } = setupSpare();
+    player.play();
+    a.advance(9);
+    a.end();
+    expect(b.paused).toBe(true);
+    b.ready();
+    expect(b.paused).toBe(false);
+    expect(player.isPlaying()).toBe(true);
+  });
+
+  it("swaps when seeking into the preloaded track too", () => {
+    const { a, b, player } = setupSpare();
+    player.play();
+    a.advance(9);
+    b.ready();
+    player.seek(15_000);
+    expect(b.loads).toHaveLength(1);
+    expect(b.currentTime).toBe(5);
+  });
+
+  it("does not retry a failed preload and loads the track at the boundary", () => {
+    const { a, b, player } = setupSpare();
+    player.play();
+    a.advance(9);
+    b.emit("error");
+    a.advance(9.2);
+    a.advance(9.4);
+    expect(b.loads).toHaveLength(1);
+    a.end();
+    expect(a.loads[a.loads.length - 1]).toBe("asset://part-02.mp3");
   });
 });

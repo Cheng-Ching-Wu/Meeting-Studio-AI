@@ -2,10 +2,12 @@
 // The multi-track view (docs/MULTI_FILE_IMPORT_PLAN.md §5.1, design board 3):
 // a shared time ruler, one lane per track with its waveform where it sits on
 // the meeting's timeline, a header per track that jumps to its start, and
-// one playhead through every lane. Click seeks; dragging selects a stretch.
+// one playhead through every lane. Click seeks; dragging selects a stretch,
+// and the selection's edges or middle drag to adjust or move it.
 // Everything here is in meeting time; the player maps it to files.
 import { computed, nextTick, ref, watch } from "vue";
 import { formatClock } from "@/lib/format";
+import { dragRange, type DragMode } from "@/lib/selection";
 import { slicePeaks, trackAt, trackLabel, type PlacedTrack } from "@/lib/tracks";
 import type { Peaks } from "@/types/backend";
 import type { PlayerSpan } from "./AudioPlayer.vue";
@@ -77,26 +79,28 @@ function msAt(clientX: number): number {
   return Math.round(Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)) * total.value);
 }
 
-// Click seeks; a drag past a few pixels selects instead.
-let press: { x: number; ms: number; id: number } | null = null;
+// Click seeks; a drag past a few pixels selects instead. Pressing on the
+// selection's edge or middle (data-drag) adjusts or moves it.
+let press: { x: number; ms: number; id: number; mode: DragMode } | null = null;
 const dragging = ref<{ startMs: number; endMs: number } | null>(null);
 
 function onDown(e: PointerEvent) {
   if (e.button !== 0) return;
-  press = { x: e.clientX, ms: msAt(e.clientX), id: e.pointerId };
+  const handle = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-drag]")?.dataset.drag as DragMode | undefined;
+  press = { x: e.clientX, ms: msAt(e.clientX), id: e.pointerId, mode: props.selection && handle ? handle : "new" };
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 }
 
 function onMove(e: PointerEvent) {
   if (!press || e.pointerId !== press.id) return;
   if (!dragging.value && Math.abs(e.clientX - press.x) < DRAG_PX) return;
-  const ms = msAt(e.clientX);
-  dragging.value = { startMs: Math.min(press.ms, ms), endMs: Math.max(press.ms, ms) };
+  dragging.value = dragRange(press.mode, props.selection, press.ms, msAt(e.clientX), total.value);
 }
 
 function onUp(e: PointerEvent) {
   if (!press || e.pointerId !== press.id) return;
   const drag = dragging.value;
+  // A click, on the selection too, seeks; a too-short drag leaves the selection as it was.
   if (!drag) emit("seek", press.ms);
   else if (drag.endMs - drag.startMs >= MIN_SELECTION_MS) emit("select", drag);
   press = null;
@@ -222,14 +226,18 @@ defineExpose({ reveal });
         />
         <div
           v-if="shownSelection"
-          class="pointer-events-none absolute bottom-0 top-[24px] z-[4] box-border rounded-[3px] border-2 border-primary"
+          data-drag="move"
+          class="absolute bottom-0 top-[24px] z-[4] box-border cursor-grab rounded-[3px] border-2 border-primary active:cursor-grabbing"
           :style="{
             left: pct(shownSelection.startMs),
             width: widthPct(shownSelection.startMs, shownSelection.endMs),
             backgroundColor: 'color-mix(in srgb, var(--primary) 30%, transparent)',
           }"
           aria-hidden="true"
-        />
+        >
+          <span data-drag="start" class="absolute inset-y-0 -left-1.5 w-3 cursor-ew-resize" />
+          <span data-drag="end" class="absolute inset-y-0 -right-1.5 w-3 cursor-ew-resize" />
+        </div>
         <div class="pointer-events-none absolute -bottom-1 top-0 z-[6] w-0.5 -translate-x-px bg-foreground" :style="{ left: pct(currentMs) }" aria-hidden="true" />
       </div>
     </div>

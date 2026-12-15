@@ -94,6 +94,17 @@ impl ExportOptions {
     }
 }
 
+/// One file of a meeting made from several, on the meeting's timeline.
+#[derive(Debug, Clone)]
+pub struct Part {
+    /// From 1, in play order.
+    pub index: i64,
+    pub file_name: String,
+    /// Known once recognition has prepared the audio.
+    pub start_ms: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Line {
     pub start_ms: i64,
@@ -114,14 +125,18 @@ pub struct Doc {
     pub speakers: Vec<(String, String)>,
     pub lines: Vec<Line>,
     pub summary: Option<ExportSummary>,
+    /// `single`, `merged` or `tracks`.
+    pub audio_layout: String,
+    /// The files of a merged or tracks meeting (empty for one file).
+    pub parts: Vec<Part>,
 }
 
 pub fn load(c: &Connection, meeting_id: &str) -> AppResult<Doc> {
-    let (title, meeting_date, duration_ms, notes): (String, String, Option<i64>, Option<String>) = c
+    let (title, meeting_date, duration_ms, notes, audio_layout): (String, String, Option<i64>, Option<String>, String) = c
         .query_row(
-            "SELECT title, meeting_date, duration_ms, notes FROM meetings WHERE id = ?1",
+            "SELECT title, meeting_date, duration_ms, notes, audio_layout FROM meetings WHERE id = ?1",
             [meeting_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => AppError::NotFound("會議".into()),
@@ -157,7 +172,17 @@ pub fn load(c: &Connection, meeting_id: &str) -> AppResult<Doc> {
             }
         }
     }
-    Ok(Doc { title, meeting_date, duration_ms, tags, notes, speakers, lines, summary: summaries::for_export(c, meeting_id)? })
+    let parts = c
+        .prepare(
+            "SELECT part_index, original_filename, offset_ms, coalesce(duration_ms, header_duration_ms)
+             FROM audio_files WHERE meeting_id = ?1 AND kind = 'import_part' ORDER BY part_index",
+        )?
+        .query_map([meeting_id], |r| Ok(Part { index: r.get(0)?, file_name: r.get(1)?, start_ms: r.get(2)?, duration_ms: r.get(3)? }))?
+        .collect::<Result<_, _>>()?;
+    Ok(Doc {
+        title, meeting_date, duration_ms, tags, notes, speakers, lines,
+        summary: summaries::for_export(c, meeting_id)?, audio_layout, parts,
+    })
 }
 
 // -- formatting helpers ------------------------------------------------------
@@ -430,6 +455,15 @@ pub fn json_value(doc: &Doc, o: &ExportOptions) -> Value {
         v["meeting"]["durationMs"] = json!(doc.duration_ms);
         v["meeting"]["tags"] = json!(doc.tags);
         v["meeting"]["notes"] = json!(doc.notes);
+        // Which file each stretch of the timeline came from (timestamps are meeting time).
+        if !doc.parts.is_empty() {
+            v["meeting"]["audioLayout"] = json!(doc.audio_layout);
+            v["parts"] = json!(doc
+                .parts
+                .iter()
+                .map(|p| json!({ "index": p.index, "fileName": p.file_name, "startMs": p.start_ms, "durationMs": p.duration_ms }))
+                .collect::<Vec<_>>());
+        }
     }
     if o.speakers {
         v["speakers"] = json!(doc.speakers.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>());

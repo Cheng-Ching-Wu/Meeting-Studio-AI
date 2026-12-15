@@ -5,7 +5,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { AlertTriangle, ArrowLeft, AudioLines, BookA, Download, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, Users, X, XCircle } from "@lucide/vue";
+import { AlertTriangle, ArrowLeft, AudioLines, BookA, ChevronDown, Download, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, Users, X, XCircle } from "@lucide/vue";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import AudioPlayer, { type PlayerSpan } from "@/components/meeting/AudioPlayer.vue";
 import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
 import VersionsDialog from "@/components/meeting/VersionsDialog.vue";
@@ -25,7 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatDurationLong } from "@/lib/format";
+import { formatClock, formatDurationLong } from "@/lib/format";
 import { ipc, IpcError } from "@/lib/ipc";
 import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { routeTab } from "@/lib/library";
@@ -200,6 +201,22 @@ const tracks = computed(() => (meeting.value?.audioLayout === "tracks" ? placeTr
 const segmentTracks = computed(() =>
   tracks.value.length ? new Map(visible.value.map((s) => [s.id, segmentTrack(tracks.value, s.startMs)!])) : undefined,
 );
+/**
+ * The files of a merged or tracks meeting, for the meeting info: start and
+ * length on the timeline. Before recognition the starts are estimated by
+ * adding up the lengths the files claim.
+ */
+const partRows = computed(() => {
+  const parts = [...(meeting.value?.parts ?? [])].sort((a, b) => a.partIndex - b.partIndex);
+  const known = parts.every((p) => p.offsetMs != null);
+  let at = 0;
+  return parts.map((p) => {
+    const startMs = known ? p.offsetMs! : at;
+    at = startMs + (p.durationMs ?? 0);
+    return { ...p, startMs, color: tracks.value[p.partIndex - 1]?.color ?? null };
+  });
+});
+const partsEstimated = computed(() => partRows.value.some((p) => p.offsetMs == null));
 const hasAudio = computed(() => !!meeting.value?.audio || tracks.value.length > 0);
 const fallbackPath = computed(() => meeting.value?.audio?.asrInputPath ?? meeting.value?.asrInputPath ?? null);
 const visibleActive = computed(() => {
@@ -596,6 +613,40 @@ const runInfo = computed(() => {
             <span>{{ meeting.meetingDate }}</span>
             <span v-if="meeting.durationMs">{{ formatDurationLong(meeting.durationMs) }}</span>
             <span v-for="info in runInfo" :key="info">{{ info }}</span>
+            <Popover v-if="partRows.length">
+              <PopoverTrigger as-child>
+                <button type="button" class="flex items-center gap-0.5 rounded hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                  {{ meeting.audioLayout === "tracks" ? `${partRows.length} 個音軌` : `合併自 ${partRows.length} 個音檔` }}
+                  <ChevronDown class="size-3" aria-hidden="true" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" class="w-96">
+                <h2 class="text-sm font-medium">{{ meeting.audioLayout === "tracks" ? "各音軌（分開保存）" : "各段音檔（已合併）" }}</h2>
+                <table class="mt-2 w-full text-xs">
+                  <thead class="text-muted-foreground">
+                    <tr>
+                      <th scope="col" class="py-1 text-left font-normal">段</th>
+                      <th scope="col" class="py-1 text-left font-normal">檔名</th>
+                      <th scope="col" class="py-1 text-right font-normal">起點</th>
+                      <th scope="col" class="py-1 text-right font-normal">長度</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="p in partRows" :key="p.partIndex" class="border-t border-border">
+                      <td class="py-1.5 pr-2">
+                        <span class="inline-flex items-center gap-1.5">
+                          <span v-if="p.color" class="size-2 rounded-full" :style="{ backgroundColor: p.color }" aria-hidden="true" />{{ p.partIndex }}
+                        </span>
+                      </td>
+                      <td class="selectable max-w-0 truncate py-1.5 pr-2 font-mono" :title="p.fileName">{{ p.fileName }}</td>
+                      <td class="py-1.5 text-right font-mono tabular-nums">{{ formatClock(p.startMs) }}</td>
+                      <td class="py-1.5 pl-2 text-right font-mono tabular-nums">{{ p.durationMs != null ? formatClock(p.durationMs) : "—" }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p v-if="partsEstimated" class="mt-2 text-[11px] text-muted-foreground">起點依檔案標示的長度估算，語音辨識完成後會更新為實際值。</p>
+              </PopoverContent>
+            </Popover>
             <Badge v-for="t in meeting.tags" :key="t" variant="secondary" class="font-normal">{{ t }}</Badge>
           </p>
         </template>

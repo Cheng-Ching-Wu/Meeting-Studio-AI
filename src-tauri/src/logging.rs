@@ -20,7 +20,7 @@ pub fn init(logs_dir: &Path) -> Option<WorkerGuard> {
     let filter = EnvFilter::try_from_env("MEETING_STUDIO_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     // HTTP wire logging can include URLs and remote error bodies even in debug builds.
     let application_logs = filter_fn(|metadata| {
-        !["ureq", "ureq_proto", "native_tls", "keyring"].iter().any(|target|
+        !["ureq", "ureq_proto", "native_tls", "keyring", "tauri_plugin_opener", "open"].iter().any(|target|
             metadata.target() == *target || metadata.target().strip_prefix(target).is_some_and(|rest| rest.starts_with("::")))
     });
     let file_layer = fmt::layer().with_writer(writer).with_ansi(false).with_target(true).with_filter(application_logs.clone());

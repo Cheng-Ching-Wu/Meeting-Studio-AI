@@ -111,11 +111,15 @@ const ffmpegSource: Record<string, string> = {
 };
 
 const finishing = ref(false);
-async function finish() {
+function finish() {
+  return completeSetup(false);
+}
+
+async function completeSetup(openChatGpt: boolean) {
   finishing.value = true;
   try {
     await settings.setOnboardingCompleted(true);
-    await router.replace({ name: "overview" });
+    await router.replace(openChatGpt ? { name: "models", hash: "#chatgpt-plan" } : { name: "overview" });
   } catch (e) {
     toast.error(e instanceof IpcError ? e.message : "無法儲存設定");
   } finally {
@@ -190,7 +194,7 @@ onMounted(async () => {
               <CardContent class="px-4 text-sm text-muted-foreground">
                 <ul class="list-disc space-y-1.5 pl-5">
                   <li>錄音、語音辨識與講者分離留在本機。自動摘要只用本機 Ollama。</li>
-                  <li>雲端摘要預設關閉。若在模型管理啟用雲端模型，手動產生摘要前須確認服務與送出內容。</li>
+                  <li>雲端摘要預設關閉。若在模型管理設定雲端 API 或啟用 ChatGPT 方案，手動產生摘要前須確認服務與送出內容。</li>
                   <li>安裝 AI 引擎、下載模型和檢查更新需要網路。可在設定關閉啟動時檢查更新。</li>
                   <li>不收集使用資料，沒有遙測；紀錄檔不包含逐字稿內容或任何憑證。</li>
                 </ul>
@@ -359,6 +363,10 @@ onMounted(async () => {
             <EnvironmentTest />
             <section aria-labelledby="summary-heading" class="flex flex-col gap-2">
               <h2 id="summary-heading" class="text-sm font-medium">目前可用的功能</h2>
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-xs text-muted-foreground">符合資格的 Plus／Pro 方案可用於手動摘要。</p>
+                <Button variant="outline" size="sm" :disabled="finishing" @click="completeSetup(true)">完成設定並前往 ChatGPT 方案</Button>
+              </div>
               <ul class="divide-y divide-border rounded-md border border-border text-sm">
                 <li v-for="f in allFeatures" :key="f.id" class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5">
                   <CheckCircle2 v-if="!f.missing.length" class="size-4 text-success" />

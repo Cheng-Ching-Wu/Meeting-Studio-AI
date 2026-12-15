@@ -17,6 +17,8 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0003_summary_templates", include_str!("../../migrations/0003_summary_templates.sql")),
     ("0004_recording", include_str!("../../migrations/0004_recording.sql")),
     ("0005_cloud_summary", include_str!("../../migrations/0005_cloud_summary.sql")),
+    ("0006_chatgpt_accounts", include_str!("../../migrations/0006_chatgpt_accounts.sql")),
+    ("0007_restore_cloud_summary_models", include_str!("../../migrations/0007_restore_cloud_summary_models.sql")),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -106,6 +108,47 @@ mod tests {
         let db = Db::open(&p).unwrap(); // second open must not re-run migrations
         let v: i64 = db.with(|c| Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)).unwrap();
         assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn repairs_databases_from_the_import_branch_without_losing_existing_rows() {
+        for has_cloud_table in [false, true] {
+            let conn = Connection::open_in_memory().unwrap();
+            for (_, sql) in &MIGRATIONS[..4] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "ALTER TABLE audio_files ADD COLUMN part_index INTEGER;
+                 ALTER TABLE audio_files ADD COLUMN offset_ms INTEGER;
+                 INSERT INTO meetings(id, title, meeting_date) VALUES ('m', 'Fixture', '2026-12-15');
+                 INSERT INTO audio_files(id, meeting_id, kind, path, part_index, offset_ms)
+                 VALUES ('a', 'm', 'original', 'audio.wav', 2, 42000);",
+            ).unwrap();
+            if has_cloud_table {
+                conn.execute_batch(MIGRATIONS[4].1).unwrap();
+                conn.execute_batch(
+                    "INSERT INTO cloud_summary_models(id, name, provider, endpoint, model, context, output, revision)
+                     VALUES ('cloud-fixture', 'Fixture', 'open_ai', 'https://example.test/v1/chat/completions',
+                       'fixture-model', 8192, 1024, 'r');",
+                ).unwrap();
+            }
+            conn.execute_batch(MIGRATIONS[5].1).unwrap();
+            conn.execute(
+                "INSERT INTO chatgpt_accounts(id, client_id, subject, label, revision, active)
+                 VALUES ('a', 'oaiapp_fixture', 'fixture-subject', 'Fixture', 'r', 1)", [],
+            ).unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
+
+            let db = Db::init(conn).unwrap();
+            db.with(|c| {
+                assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, SCHEMA_VERSION);
+                assert_eq!(c.query_row("SELECT count(*) FROM cloud_summary_models", [], |r| r.get::<_, i64>(0))?, i64::from(has_cloud_table));
+                assert_eq!(c.query_row("SELECT count(*) FROM chatgpt_accounts WHERE active = 1", [], |r| r.get::<_, i64>(0))?, 1);
+                assert_eq!(c.query_row("SELECT part_index, offset_ms FROM audio_files WHERE id = 'a'", [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?, (2, 42000));
+                Ok(())
+            }).unwrap();
+        }
     }
 
     #[test]

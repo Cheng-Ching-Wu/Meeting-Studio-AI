@@ -34,6 +34,9 @@ Meeting Studio AI 在你的電腦上錄音、辨識語音和分離講者。摘�
 | 驗證 Hugging Face Token | huggingface.co | 你的 Token |
 | 下載摘要模型 | 由本機的 Ollama 連到 ollama.com | 下載請求（由 Ollama 處理） |
 | 測試雲端模型連線 | 你設定的 OpenAI 相容或 Anthropic 端點 | API 金鑰和固定測試文字 |
+| ChatGPT 登入、更新或登出 | auth.openai.com（登入在系統瀏覽器） | OAuth 授權資料、此安裝的匿名主機識別碼與必要的權杖 |
+| 讀取 ChatGPT 方案模型 | api.openai.com | 帳號授權的存取權杖 |
+| 手動產生 ChatGPT 方案摘要 | api.openai.com 的 Responses API | 存取權杖、逐字稿文字、講者名稱或代號，以及摘要範本指令 |
 | 手動產生雲端摘要 | 確認視窗所列的服務和端點 | API 金鑰、逐字稿文字、講者名稱或代號，以及摘要範本指令 |
 | 開啟說明連結 | 你的瀏覽器開啟 huggingface.co 或 ollama.com 的頁面 | 一般網頁瀏覽 |
 
@@ -52,6 +55,8 @@ Meeting Studio AI 在你的電腦上錄音、辨識語音和分離講者。摘�
 自動摘要一律使用本機 Ollama（`127.0.0.1`）。雲端摘要預設關閉，首次設定會要求同意。每次手動使用雲端模型會先顯示服務、網址與預估送出字數。講者代號化可替換已設定的講者名稱，逐字稿仍可能含有其他可識別資訊。供應商可能依各自的政策保存收到的內容。
 
 雲端模型的服務名稱、端點、模型代號和限制保存在本機資料庫。API 金鑰只存在 Windows 認證管理員，刪除模型時會一併移除。換到另一台電腦還原備份後，需要重新輸入金鑰。
+
+ChatGPT 方案是選用的實驗功能。符合資格的帳號可在模型管理登入。登入資訊與所核發的用戶端註冊分開保存，權杖只存在 Windows 認證管理員。以 ChatGPT 方案產生摘要前也會確認逐字稿會送到 OpenAI，請求會指定 `store: false`。登出會嘗試撤銷可更新工作階段並清除本機權杖，仍可在 [ChatGPT 用量設定](https://chatgpt.com/settings/usage) 檢查或管理連線。
 
 ## Hugging Face Token
 

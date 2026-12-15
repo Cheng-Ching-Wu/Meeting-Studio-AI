@@ -62,6 +62,8 @@ import type {
   SummaryPreviewRequest,
   SummaryRequest,
   CloudSummaryConfirmation,
+  ChatGptAccount,
+  ChatGptModel,
   CloudSummaryModel,
   CloudSummaryModelInput,
   CloudSummaryPreview,
@@ -191,6 +193,14 @@ export const ipc = {
   meetingGet: (id: string) => call<MeetingDetail>("meeting_get", { id }),
   /** The current transcript version; null while there is none. */
   transcriptGet: (meetingId: string) => call<Transcript | null>("transcript_get", { meetingId }),
+  chatgptAccounts: () => call<ChatGptAccount[]>("chatgpt_accounts"),
+  chatgptSignIn: (id?: string, consent = false) => call<void>("chatgpt_sign_in", { id, consent }),
+  chatgptCancelSignIn: () => call<void>("chatgpt_cancel_sign_in"),
+  chatgptSelect: (id: string) => call<void>("chatgpt_select", { id }),
+  chatgptSignOut: (id: string) => call<boolean>("chatgpt_sign_out", { id }),
+  chatgptWelcomeSeen: (id: string) => call<void>("chatgpt_welcome_seen", { id }),
+  chatgptModels: () => call<ChatGptModel[]>("chatgpt_models"),
+  chatgptClearUsageLimit: (id: string) => call<void>("chatgpt_clear_usage_limit", { id }),
   cloudModelsList: () => call<CloudSummaryModel[]>("cloud_models_list"),
   cloudModelSave: (id: string | undefined, input: CloudSummaryModelInput, key: string | undefined, consent: boolean) =>
     call<CloudSummaryModel>("cloud_model_save", { id, input, key, consent }),

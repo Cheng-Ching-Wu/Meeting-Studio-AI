@@ -1,4 +1,5 @@
 mod backup;
+mod chatgpt;
 mod cloud_summary;
 mod commands;
 mod credentials;
@@ -293,6 +294,14 @@ pub fn run() {
             commands::location_recover_retry,
             commands::meeting_get,
             commands::transcript_get,
+            commands::chatgpt_accounts,
+            commands::chatgpt_sign_in,
+            commands::chatgpt_cancel_sign_in,
+            commands::chatgpt_select,
+            commands::chatgpt_sign_out,
+            commands::chatgpt_welcome_seen,
+            commands::chatgpt_models,
+            commands::chatgpt_clear_usage_limit,
             commands::cloud_models_list,
             commands::cloud_model_save,
             commands::cloud_model_delete,

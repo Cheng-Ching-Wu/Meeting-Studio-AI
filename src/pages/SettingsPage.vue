@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouterLink } from "vue-router";
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { FolderOpen, ListChecks, Monitor, Moon, Sun } from "@lucide/vue";
@@ -161,7 +162,8 @@ onMounted(async () => {
           <ul class="list-disc space-y-1 pl-5">
             <li>不收集使用資料，沒有遙測與雲端同步。</li>
             <li>自動摘要只使用本機 Ollama。手動摘要可選擇雲端模型，每次都須確認才會傳送逐字稿與範本。</li>
-            <li>音訊、語音辨識與講者分離留在本機。雲端 API 金鑰存於 Windows 認證管理員。</li>
+            <li>音訊、語音辨識與講者分離留在本機。API 金鑰與 ChatGPT 權杖存於 Windows 認證管理員。</li>
+            <li>在 <RouterLink :to="{ name: 'models', hash: '#chatgpt-plan' }" class="underline underline-offset-2">模型管理</RouterLink> 管理 ChatGPT 方案登入。</li>
             <li>紀錄檔不包含逐字稿內容或任何憑證。</li>
             <li>檢查更新只連到 github.com 查詢版本，可在上方「更新」關閉。</li>
           </ul>

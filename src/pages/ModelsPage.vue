@@ -10,6 +10,7 @@ import { useSystemStore } from "@/stores/system";
 import { formatBytes, orUnknown } from "@/lib/format";
 import { gpuUsable, sameGpu } from "@/lib/engine";
 import { recommendationKey } from "@/lib/recommend";
+import ChatGptSettings from "@/components/settings/ChatGptSettings.vue";
 import CloudSummaryModels from "@/components/settings/CloudSummaryModels.vue";
 import HfTokenCard from "@/components/models/HfTokenCard.vue";
 import ModelItem from "@/components/models/ModelItem.vue";
@@ -86,6 +87,8 @@ onMounted(() => {
 
     <div class="flex flex-col gap-6 px-8 py-6">
       <p v-if="system.hardwareError" class="text-sm text-destructive" role="alert">{{ system.hardwareError }}</p>
+
+      <ChatGptSettings />
 
       <!-- Hardware -->
       <section aria-labelledby="hw-heading" class="flex flex-col gap-3">

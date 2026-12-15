@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window. Least privilege: app commands are exposed through generate_handler; no fs/shell plugins; the dialog plugin may only show open/save file pickers (the paths they return are read or written by app commands). The updater may check, download and install signed updates from this project's GitHub releases (endpoint and public key are fixed in tauri.conf.json). External links open in the system browser, for the model pages that downloads point users to only.",
+  "description": "Main window. Least privilege: app commands are exposed through generate_handler; no fs/shell plugins; the dialog plugin may only show open/save file pickers (the paths they return are read or written by app commands). The updater may check, download and install signed updates from this project's GitHub releases (endpoint and public key are fixed in tauri.conf.json). External links open in the system browser, for the listed model and ChatGPT settings/help pages.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -9,7 +9,7 @@
     "dialog:allow-save",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://huggingface.co/*" }, { "url": "https://ollama.com/*" }]
+      "allow": [{ "url": "https://huggingface.co/*" }, { "url": "https://ollama.com/*" }, { "url": "https://chatgpt.com/settings/usage" }, { "url": "https://help.openai.com/en/articles/20001542" }]
     },
     "updater:default"
   ]

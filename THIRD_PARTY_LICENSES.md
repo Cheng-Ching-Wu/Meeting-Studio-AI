@@ -94,24 +94,24 @@ Ollama（MIT）是使用者另行安裝的獨立程式，本程式只透過本�
 
 ## 4. 編譯進應用程式的函式庫
 
-### Rust（共 295 個 crate）
+### Rust（共 331 個 crate）
 
-主要元件：Tauri 2（MIT 或 Apache-2.0）、rusqlite 與內建的 SQLite（MIT；SQLite 本身為公眾領域）、cpal（Apache-2.0）、ureq（MIT 或 Apache-2.0）、keyring（MIT 或 Apache-2.0）、docx-rs（MIT）、zip（MIT）、windows-rs（MIT 或 Apache-2.0）、nvml-wrapper（MIT 或 Apache-2.0）、wmi（MIT 或 Apache-2.0）。
+主要元件：Tauri 2 與 tauri-plugin-updater（MIT 或 Apache-2.0）、rusqlite 與內建的 SQLite（MIT；SQLite 本身為公眾領域）、cpal（Apache-2.0）、ureq（MIT 或 Apache-2.0）、keyring（MIT 或 Apache-2.0）、docx-rs（MIT）、zip（MIT）、windows-rs（MIT 或 Apache-2.0）、nvml-wrapper（MIT 或 Apache-2.0）、wmi（MIT 或 Apache-2.0）。
 
 授權分布（依 `cargo tree` 的中繼資料）：
 
 | 授權 | 數量 |
 |---|---|
-| MIT 或 Apache-2.0 | 194 |
-| MIT | 53 |
+| MIT 或 Apache-2.0 | 208 |
+| MIT | 67 |
 | Unicode-3.0（ICU4X 相關，部分與 MIT／Apache 並列） | 19 |
 | MPL-2.0 | 6 |
 | Unlicense 或 MIT | 6 |
-| BSD-3-Clause（與 MIT／Apache 組合） | 5 |
+| BSD-3-Clause（與 MIT／Apache 組合） | 6 |
 | Zlib（含與 MIT／Apache 的組合） | 5 |
-| Apache-2.0 | 3 |
-| ISC | 1 |
-| 其他寬鬆授權組合（0BSD／CC0／MIT-0／Apache-2.0 AND MIT） | 3 |
+| Apache-2.0 | 4 |
+| ISC | 3 |
+| 其他寬鬆授權組合（0BSD／CC0／MIT-0／ISC 與 MIT、Apache-2.0 的組合，含 ring 的 Apache-2.0 AND ISC） | 7 |
 
 MPL-2.0 的 crate：`audio_thread_priority`、`cssparser`、`cssparser-macros`、`dtoa-short`、`option-ext`、`selectors`。均未修改，原始碼可在 <https://crates.io> 取得。
 
@@ -122,7 +122,7 @@ MPL-2.0 的 crate：`audio_thread_priority`、`cssparser`、`cssparser-macros`�
 | MIT | Vue、Vue Router、Pinia、vue-i18n、VueUse、reka-ui、TanStack Virtual、vue-sonner、Floating UI、clsx 等 |
 | BSD-3-Clause | wavesurfer.js、source-map-js |
 | Apache-2.0 | class-variance-authority、@internationalized/date、@internationalized/number、@swc/helpers |
-| MIT 或 Apache-2.0 | @tauri-apps/api、@tauri-apps/plugin-dialog、@tauri-apps/plugin-opener |
+| MIT 或 Apache-2.0 | @tauri-apps/api、@tauri-apps/plugin-dialog、@tauri-apps/plugin-opener、@tauri-apps/plugin-updater |
 | ISC | Lucide 圖示（@lucide/vue）、picocolors |
 | BSD-2-Clause | entities |
 | 0BSD | tslib |

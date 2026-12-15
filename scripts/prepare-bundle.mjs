@@ -41,6 +41,15 @@ function findFfmpeg() {
   return join(tools, newest);
 }
 
+// createUpdaterArtifacts (tauri.bundle.conf.json) signs the installer for the
+// in-app updater; fail now rather than after a ten-minute build.
+if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
+  fail(
+    "TAURI_SIGNING_PRIVATE_KEY is not set. Set it to the content of the updater signing key " +
+      "(and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), see README \"建置安裝檔\".",
+  );
+}
+
 rmSync(out, { recursive: true, force: true });
 
 // Engine project, without caches or the development environment.

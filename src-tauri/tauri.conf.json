@@ -49,5 +49,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQxRTREQ0M5NzA3ODY2QzkKUldUSlpuaHd5ZHprMFJDQ0JROVI1bk1PdkZLd2pLMnZNa3QzWkttUkJSZkdIZkVKcGplak80TlcK",
+      "endpoints": [
+        "https://github.com/Cheng-Ching-Wu/Meeting-Studio-AI/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

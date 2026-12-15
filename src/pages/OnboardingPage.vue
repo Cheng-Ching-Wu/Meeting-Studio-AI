@@ -186,7 +186,7 @@ onMounted(async () => {
                 <ul class="list-disc space-y-1.5 pl-5">
                   <li>錄音、逐字稿與摘要只在這台電腦上處理與儲存，不會上傳。</li>
                   <li>摘要由本機的 Ollama（127.0.0.1）產生，不使用雲端 AI。</li>
-                  <li>只有下載模型時需要網路：語音模型來自 huggingface.co，摘要模型由 Ollama 下載。</li>
+                  <li>需要網路的只有：安裝 AI 引擎、下載模型（huggingface.co；摘要模型由 Ollama 下載），以及啟動時到 github.com 檢查新版本（可在設定關閉）。</li>
                   <li>不收集使用資料，沒有遙測；紀錄檔不包含逐字稿內容或任何憑證。</li>
                 </ul>
               </CardContent>

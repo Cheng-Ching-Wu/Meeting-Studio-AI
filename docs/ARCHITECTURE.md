@@ -193,7 +193,7 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 ## 隱私
 
 - 會議資料（音訊、逐字稿、摘要）只存在本機資料夾，沒有雲端同步，沒有遙測。
-- 對外連線只有四種，且都由使用者動作觸發：安裝 AI 引擎（uv 從 PyPI、download.pytorch.org 與 GitHub 的 python-build-standalone 下載鎖定的套件）、從 huggingface.co 下載模型、透過 Ollama 下載摘要模型、在系統瀏覽器開啟說明連結（允許的網域列在 `capabilities/default.json`）。
+- 啟動時檢查更新（`tauri-plugin-updater`，只讀本專案 GitHub 最新 release 的 `latest.json`；可在設定關閉，設定鍵 `updates.auto_check`；下載的安裝檔以 `tauri.conf.json` 中的公鑰驗證簽章）。其餘對外連線只有四種，且都由使用者動作觸發：安裝 AI 引擎（uv 從 PyPI、download.pytorch.org 與 GitHub 的 python-build-standalone 下載鎖定的套件）、從 huggingface.co 下載模型、透過 Ollama 下載摘要模型、在系統瀏覽器開啟說明連結（允許的網域列在 `capabilities/default.json`）。
 - AI 引擎啟動時設定離線環境變數並關閉 pyannote 與 Hugging Face 的遙測；它不會收到 Token（啟動前從環境變數移除）。
 - 引擎另外在 Python 的 `socket` 層擋掉所有非本機（127.0.0.1、::1）的連線、傳送與名稱查詢（`meeting_engine/privacy.py` 的 `block_network`），所以就算某個函式庫忽略離線變數也連不出去。引擎本身不需要網路，模型由 app 下載。
 - Hugging Face Token 只存在 Windows 認證管理員，只送往 huggingface.co；前端只知道「是否已設定」。

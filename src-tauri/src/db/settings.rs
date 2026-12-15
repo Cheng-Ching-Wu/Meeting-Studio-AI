@@ -21,6 +21,7 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "recording.mic_device",     // DeviceChoice JSON, or null = do not record
     "recording.system_device",  // DeviceChoice JSON, or null = do not record
     "recording.auto_transcribe", // bool: queue recognition when a recording is finalized
+    "updates.auto_check",       // bool: look for a new version on GitHub at start (default true)
 ];
 
 fn check_key(key: &str) -> AppResult<()> {

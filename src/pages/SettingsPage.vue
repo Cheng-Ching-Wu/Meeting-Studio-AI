@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import BackupCard from "@/components/settings/BackupCard.vue";
+import UpdateCard from "@/components/settings/UpdateCard.vue";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useSettingsStore } from "@/stores/settings";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
@@ -144,6 +145,8 @@ onMounted(async () => {
         </CardHeader>
       </Card>
 
+      <UpdateCard :current-version="info?.version ?? null" />
+
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">
           <CardTitle class="text-sm">隱私</CardTitle>
@@ -153,6 +156,7 @@ onMounted(async () => {
             <li>不收集使用資料，沒有遙測與雲端同步。</li>
             <li>摘要只透過本機 Ollama（127.0.0.1）產生。</li>
             <li>紀錄檔不包含逐字稿內容或任何憑證。</li>
+            <li>檢查更新只連到 github.com 查詢版本，可在上方「更新」關閉。</li>
           </ul>
         </CardContent>
       </Card>

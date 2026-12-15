@@ -1,8 +1,10 @@
 # Builds the Windows installer.
 #
 # - Push a tag `v<version>` (matching package.json): builds, then attaches the
-#   installer and its SHA-256 to a draft release for that tag (or to the
-#   existing release). Review the draft and publish it by hand.
+#   installer, its SHA-256 and the updater manifest (latest.json) to a draft
+#   release for that tag (or to the existing release). Review the draft and
+#   publish it by hand: installed apps only see the update once it is published
+#   (the updater reads releases/latest/download/latest.json).
 # - Run it manually (Actions -> Release -> Run workflow): builds and keeps the
 #   installer as a workflow artifact only.
 #
@@ -89,6 +91,10 @@ jobs:
           pnpm test
 
       - name: Build installer
+        env:
+          # Signs the installer for the in-app updater (tauri.conf.json pubkey).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm bundle
 
       - name: Collect installer
@@ -97,9 +103,15 @@ jobs:
           version=$(node -p "require('./package.json').version")
           name="Meeting-Studio-AI_${version}_x64-setup.exe"
           mkdir -p dist-release
-          cp "src-tauri/target/release/bundle/nsis/Meeting Studio AI_${version}_x64-setup.exe" "dist-release/$name"
+          built="src-tauri/target/release/bundle/nsis/Meeting Studio AI_${version}_x64-setup.exe"
+          cp "$built" "dist-release/$name"
           (cd dist-release && sha256sum "$name" > "$name.sha256")
           cat "dist-release/$name.sha256"
+          # Updater manifest; the signature covers the file's bytes, not its name.
+          VERSION="$version" NAME="$name" SIG_FILE="$built.sig" \
+            URL="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$name" \
+            node scripts/updater-manifest.mjs > dist-release/latest.json
+          cat dist-release/latest.json
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -80,9 +80,15 @@ cd engine && uv run pytest -q   # AI 引擎
 
 ### 建置安裝檔
 
-```sh
+安裝檔會為程式內的自動更新簽章，所以需要更新簽章私鑰（建立於 `%USERPROFILE%\.tauri\meeting-studio-ai.key`，密碼在同資料夾的 `.password.txt`；GitHub Actions 使用同名的 Secrets）：
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\meeting-studio-ai.key" -Raw
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Get-Content "$env:USERPROFILE\.tauri\meeting-studio-ai.key.password.txt" -Raw
 pnpm bundle
 ```
+
+**私鑰遺失就無法再發布更新**（已安裝的程式只接受這把私鑰簽章的更新），請把私鑰與密碼備份到密碼管理器等安全的地方。
 
 1. `scripts/prepare-bundle.mjs` 把 AI 引擎專案、`uv.exe`（取自 `UV_EXE` 或 PATH）與 `.tools/ffmpeg` 中的 FFmpeg 複製到 `src-tauri/bundle-resources/`（不納入版控）。
 2. `tauri build` 合併 `src-tauri/tauri.bundle.conf.json`（資源對應與 NSIS 設定）後建置。
@@ -95,7 +101,7 @@ pnpm bundle
 
 1. 把 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 的版本改成新版本，更新 CHANGELOG，commit。
 2. 推上版本 tag：`git tag -a v0.2.0 -m "..." && git push origin v0.2.0`。
-3. Actions 建置完成後，安裝檔與 `.sha256` 會附在該版本的**草稿** release 上；補上說明後按 Publish。
+3. Actions 建置完成後，安裝檔、`.sha256` 與自動更新用的 `latest.json` 會附在該版本的**草稿** release 上；補上說明後按 Publish。發布後，已安裝的程式（0.2.0 起）下次啟動就會提示更新。`latest.json` 的更新說明取自 CHANGELOG 中該版本的段落。
 
 也可以在 Actions 頁面手動執行（Run workflow），只建置並保留成 artifact，不建立 release。
 

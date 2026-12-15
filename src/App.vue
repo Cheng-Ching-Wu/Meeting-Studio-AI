@@ -10,12 +10,14 @@ import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
 import { useRecordingStore } from "@/stores/recording";
 import { useSystemStore } from "@/stores/system";
+import { useUpdatesStore } from "@/stores/updates";
 
 const settings = useSettingsStore();
 const system = useSystemStore();
 const jobs = useJobsStore();
 const models = useModelsStore();
 const recording = useRecordingStore();
+const updates = useUpdatesStore();
 const router = useRouter();
 
 onMounted(async () => {
@@ -31,6 +33,15 @@ onMounted(async () => {
     const restored = await ipc.restoreResultTake().catch(() => null);
     if (restored?.ok) toast.success("已從備份還原", { description: `還原前的資料保留在 ${restored.kept}`, duration: 15000 });
     else if (restored) toast.error("還原沒有完成", { description: restored.message, duration: 15000 });
+  }
+  // Once per start, unless turned off in Settings. Failures stay quiet here.
+  const found = await updates.start().catch(() => null);
+  if (found?.state === "available") {
+    toast.info(`有新版本 ${found.version}`, {
+      description: "可以在「設定」→「更新」下載並安裝。",
+      duration: 15000,
+      action: { label: "前往設定", onClick: () => router.push({ name: "settings" }) },
+    });
   }
 });
 </script>

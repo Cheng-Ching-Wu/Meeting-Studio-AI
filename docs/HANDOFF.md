@@ -20,6 +20,7 @@ Meeting-Studio-AI：本機執行的會議錄音轉逐字稿桌面 App。
 
 - **v0.1.0 已發布**：公開 repo <https://github.com/Cheng-Ching-Wu/Meeting-Studio-AI>，Release `v0.1.0` 附安裝檔（本機 `pnpm bundle` 建置後用 `gh release create` 手動上傳）。`main` 已快轉到 Phase 5 最新版，只有 `main` 和 tag 推上 GitHub，phase 分支只在本機。
 - 之後的版本用 GitHub Actions 建置（`.github/workflows/release.yml`，推 `v*` tag 觸發，產生草稿 release），流程見 README「發布」。FFmpeg 取自 `build-deps` release，以 SHA-256 鎖定。
+- 程式內自動更新（`tauri-plugin-updater`）：端點是 GitHub 最新 release 的 `latest.json`，由 workflow 產生。簽章私鑰在使用者電腦 `%USERPROFILE%\.tauri\meeting-studio-ai.key`（密碼檔同資料夾）與 GitHub Secrets；**不可遺失或外洩**。本機 `pnpm bundle` 需要先設定 `TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)` 環境變數。
 - 2026-12-15 發布前改寫過歷史：所有 commit 的 email 換成 GitHub noreply，因此所有 commit hash 都和舊紀錄不同（本文件已更新）。
 - Phase 0、1 完成（c671bb4）。
 - Phase 2 在分支 `phase-2-transcription` 上，已 commit 的部分：

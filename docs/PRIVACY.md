@@ -21,10 +21,12 @@ Meeting Studio AI 在你的電腦上處理會議錄音：錄音、逐字稿、�
 
 ## 什麼時候會連上網路
 
-只有在你按下按鈕時，而且只連到下列地方：
+除了啟動時檢查新版本（可以關閉），都只在你按下按鈕時連線，而且只連到下列地方：
 
 | 動作 | 連線對象 | 傳送的內容 |
 |---|---|---|
+| 檢查更新（啟動時一次，可在「設定」→「更新」關閉；或按「檢查更新」） | github.com（本專案的發布頁）與它的下載 CDN | 一般的 HTTPS 請求，取得最新版本號；不含任何會議資料或識別資訊 |
+| 下載並安裝更新（你按下按鈕時） | github.com 與它的下載 CDN | 下載請求。安裝前會驗證更新檔的簽章，不符就不安裝 |
 | 安裝 AI 引擎（第一次） | pypi.org、files.pythonhosted.org、download.pytorch.org、download-r2.pytorch.org、github.com（Python 執行環境） | 一般的檔案下載請求 |
 | 下載語音模型 | huggingface.co 與它的下載 CDN | 下載請求；需要授權的模型會附上你的 Hugging Face Token |
 | 驗證 Hugging Face Token | huggingface.co | 你的 Token |

@@ -16,6 +16,19 @@ use crate::jobs::{JobContext, JobHandler};
 use crate::ollama::{self, SummarySession};
 use crate::templates::{self, Template, TemplateInput};
 
+/// Model-independent interface for one validated summary session.
+pub(crate) trait SummaryModel {
+    fn generate(
+        &self,
+        system: &str,
+        input: &str,
+        schema: Value,
+        context: usize,
+        output: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> AppResult<String>;
+}
+
 const CONTEXT_TOKENS: usize = 8192;
 // A byte per token is a conservative bound for the supported Qwen models.
 // Reserve room for the instructions, chat template and generated JSON.
@@ -334,6 +347,7 @@ fn generate(rows: &[SourceRow], model: &str, template: &TemplateInput, detail: D
     ctx.check_cancelled()?;
     ctx.progress("ollama_check", None);
     let session = SummarySession::open(model)?;
+    let model: &dyn SummaryModel = &session;
     let schema = schema(template, detail);
     let mut combined = Combined::default();
     combined.stats.chunks = chunks.len();
@@ -342,7 +356,7 @@ fn generate(rows: &[SourceRow], model: &str, template: &TemplateInput, detail: D
         let progress = index as f64 / chunks.len() as f64;
         ctx.progress("summary_generate", Some(progress));
         let attempt = || {
-            session
+            model
                 .generate(
                     &prompt,
                     &chunk.input,

@@ -221,8 +221,10 @@ impl<'a> SummarySession<'a> {
         check_local_model(name)?;
         Ok(Self(name))
     }
+}
 
-    pub fn generate(&self, system: &str, input: &str, schema: serde_json::Value, context: usize, output: usize, cancel: &AtomicBool) -> AppResult<String> {
+impl crate::summaries::SummaryModel for SummarySession<'_> {
+    fn generate(&self, system: &str, input: &str, schema: serde_json::Value, context: usize, output: usize, cancel: &AtomicBool) -> AppResult<String> {
         chat(self.0, system, input, schema, ChatOptions {
             context, output, keep_alive: 30, timeout: Duration::from_secs(180),
         }, cancel)

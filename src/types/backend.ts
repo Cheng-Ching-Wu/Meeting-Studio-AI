@@ -253,6 +253,8 @@ export type JobStatus = "queued" | "running" | "paused" | "succeeded" | "failed"
 
 export interface JobView {
   isPreview?: boolean;
+  /** A `backup` job copying the data for a move. */
+  isRelocate?: boolean;
   id: string;
   kind: JobKind;
   status: JobStatus;
@@ -808,6 +810,41 @@ export interface RestoreResult {
   ok: boolean;
   message: string;
   kept: string | null;
+}
+
+// ---- Data location ----
+
+export interface LocationState {
+  dataDir: string;
+  defaultDir: string;
+  isDefault: boolean;
+  /** A copied move waits for the restart. */
+  pendingTarget: string | null;
+  /** The folder the data was moved away from, still holding its copy. */
+  previous: string | null;
+}
+
+export interface MovePreview {
+  target: string;
+  /** What the move copies. */
+  bytes: number;
+  freeBytes: number | null;
+  /** Allowed, but worth knowing (sync folders, network drives). */
+  warnings: string[];
+}
+
+export interface MoveResult {
+  ok: boolean;
+  message: string;
+  from: string;
+  to: string;
+}
+
+/** Set when this start could not find the data folder. */
+export interface LocationRecovery {
+  /** What location.json names; null when it cannot be read. */
+  missing: string | null;
+  defaultDir: string;
 }
 
 // ---- Recording (F-04) ----

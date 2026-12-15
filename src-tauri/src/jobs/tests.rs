@@ -191,3 +191,13 @@ fn shutdown_leaves_running_jobs_for_recovery() {
     // Still "running" in the database: the next start turns it into "interrupted".
     assert_eq!(q.get(&id).unwrap().status, "running");
 }
+
+#[test]
+fn a_data_move_is_flagged_among_backup_jobs() {
+    let (q, _dir) = queue();
+    let mv = q.enqueue(JobKind::Backup, None, None, &json!({ "mode": "relocate", "path": "D:/x" })).unwrap();
+    let bk = q.enqueue(JobKind::Backup, None, None, &json!({ "mode": "create", "path": "D:/b.zip" })).unwrap();
+    let bare = q.enqueue(JobKind::Backup, None, None, &json!({})).unwrap();
+    assert!(mv.is_relocate);
+    assert!(!bk.is_relocate && !bare.is_relocate);
+}

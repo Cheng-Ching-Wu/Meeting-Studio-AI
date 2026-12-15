@@ -29,7 +29,8 @@ use crate::ollama::{self, OllamaStatus};
 use crate::recording::capture::{self as rec_capture, DeviceChoice, DeviceList};
 use crate::recording::manager::{MonitorFailure, RecordingView, StartRequest, StopReport};
 use crate::recording::store::{self as rec_store, SessionInfo};
-use crate::state::AppState;
+use crate::location::{self, MovePreview, MoveResult};
+use crate::state::{AppState, RecoveryState};
 use crate::summaries::{self, PreviewRequest, PreviewView, SectionEdit, SummaryRequest, SummaryVersion, SummaryView};
 use crate::templates::{self, Template, TemplateInput};
 use crate::vocabulary::{self, Dictionary, EntryInput, ImportReport};
@@ -935,6 +936,9 @@ pub async fn backup_inspect(path: String) -> AppResult<BackupInfo> {
 pub async fn restore_start(state: State<'_, AppState>, path: String) -> AppResult<JobView> {
     no_active_recording(&state)?;
     let jobs = state.jobs.clone();
+    if location::pending_target(&state.default_dir).is_some() {
+        return Err(AppError::coded("MOVE_PENDING", "資料搬移正在等待重新啟動，請先重新啟動或取消搬移"));
+    }
     blocking("準備還原", move || {
         no_active_jobs(&jobs)?;
         backup::inspect(std::path::Path::new(&path))?;
@@ -975,6 +979,128 @@ pub fn app_restart(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> 
     no_active_jobs(&state.jobs)?;
     no_active_recording(&state)?;
     tracing::info!("restarting for restore");
+    app.restart()
+}
+
+// ---- Data location ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationState {
+    pub data_dir: String,
+    pub default_dir: String,
+    pub is_default: bool,
+    /// A copied move waits for the restart.
+    pub pending_target: Option<String>,
+    /// The folder the data was moved away from, still holding its copy.
+    pub previous: Option<String>,
+}
+
+#[tauri::command]
+pub fn location_state(state: State<'_, AppState>) -> LocationState {
+    LocationState {
+        data_dir: state.paths.data_dir.display().to_string(),
+        default_dir: state.default_dir.display().to_string(),
+        is_default: location::same_path(&state.paths.data_dir, &state.default_dir),
+        pending_target: location::pending_target(&state.default_dir).map(|p| p.display().to_string()),
+        previous: location::previous(&state.default_dir).map(|p| p.display().to_string()),
+    }
+}
+
+/// Checks a folder picked for the move: size, free space, warnings.
+#[tauri::command]
+pub async fn location_check(state: State<'_, AppState>, path: String) -> AppResult<MovePreview> {
+    let current = state.paths.data_dir.clone();
+    blocking("檢查新位置", move || location::check_target(&current, std::path::Path::new(&path))).await
+}
+
+/// Queues the copy; the switch happens at the next start.
+#[tauri::command]
+pub async fn location_move_start(state: State<'_, AppState>, path: String) -> AppResult<JobView> {
+    no_active_recording(&state)?;
+    if backup::restore_pending(&state.paths) {
+        return Err(AppError::coded("RESTORE_PENDING", "有一個等待重新啟動的還原，請先重新啟動或取消還原"));
+    }
+    if matches!(state.engine_setup.state(), crate::engine::setup::SetupState::Running { .. }) {
+        return Err(AppError::coded("ENGINE_SETUP_RUNNING", "AI 引擎正在安裝，請等安裝完成後再搬移"));
+    }
+    let (jobs, current, default_dir) = (state.jobs.clone(), state.paths.data_dir.clone(), state.default_dir.clone());
+    blocking("準備搬移", move || {
+        no_active_jobs(&jobs)?;
+        if location::pending_target(&default_dir).is_some() {
+            return Err(AppError::coded("MOVE_PENDING", "已經有一個等待重新啟動的搬移"));
+        }
+        location::check_target(&current, std::path::Path::new(&path))?;
+        let params = serde_json::to_value(BackupRequest::Relocate { path }).map_err(|e| AppError::Internal(e.to_string()))?;
+        jobs.enqueue(JobKind::Backup, None, None, &params)
+    })
+    .await
+}
+
+/// Drops a copied move and the copied files.
+#[tauri::command]
+pub async fn location_move_cancel(state: State<'_, AppState>) -> AppResult<()> {
+    let default_dir = state.default_dir.clone();
+    blocking("取消搬移", move || location::cancel_pending(&default_dir)).await
+}
+
+/// The outcome of a move finished at this start, reported once.
+#[tauri::command]
+pub fn location_result_take(state: State<'_, AppState>) -> Option<MoveResult> {
+    location::take_result(&state.default_dir)
+}
+
+#[tauri::command]
+pub async fn location_delete_previous(state: State<'_, AppState>) -> AppResult<()> {
+    let (default_dir, current) = (state.default_dir.clone(), state.paths.data_dir.clone());
+    blocking("刪除舊位置的資料", move || {
+        location::delete_previous(&default_dir, &current)?;
+        tracing::info!("old data folder removed");
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recovery {
+    /// The folder `location.json` names; None when it cannot be read.
+    pub missing: Option<String>,
+    pub default_dir: String,
+}
+
+/// Some when this start could not find the data folder (the window then
+/// shows only the recovery screen).
+#[tauri::command]
+pub fn location_recovery(app: AppHandle) -> Option<Recovery> {
+    let r = app.try_state::<RecoveryState>()?;
+    Some(Recovery { missing: r.missing.as_ref().map(|p| p.display().to_string()), default_dir: r.default_dir.display().to_string() })
+}
+
+fn recovery(app: &AppHandle) -> AppResult<std::path::PathBuf> {
+    app.try_state::<RecoveryState>()
+        .map(|r| r.default_dir.clone())
+        .ok_or_else(|| AppError::InvalidInput("目前沒有需要處理的資料位置問題".into()))
+}
+
+/// Uses a folder the user picked that already holds the data, then restarts.
+#[tauri::command]
+pub fn location_recover_use(app: AppHandle, path: String) -> AppResult<()> {
+    location::use_existing(&recovery(&app)?, std::path::Path::new(&path))?;
+    app.restart()
+}
+
+/// Goes back to the default folder, then restarts.
+#[tauri::command]
+pub fn location_recover_default(app: AppHandle) -> AppResult<()> {
+    location::use_default(&recovery(&app)?)?;
+    app.restart()
+}
+
+/// Restarts to look for the data folder again (a drive plugged back in).
+#[tauri::command]
+pub fn location_recover_retry(app: AppHandle) -> AppResult<()> {
+    recovery(&app)?;
     app.restart()
 }
 

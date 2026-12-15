@@ -1,6 +1,6 @@
 # 資料庫
 
-SQLite，一個檔案：`<資料夾>/meeting-studio.db`（資料夾位置見「系統設定」，開發機為 `%LOCALAPPDATA%\com.meetingstudio.app`）。結構定義在 `src-tauri/migrations/`，存取都經過 Rust（`src-tauri/src/db/`）；前端不能直接下 SQL。
+SQLite，一個檔案：`<資料夾>/meeting-studio.db`（資料夾位置見「系統設定」，預設為 `%LOCALAPPDATA%\com.meetingstudio.app`，可搬到其他位置，見 ARCHITECTURE.md 的 `location.rs`）。結構定義在 `src-tauri/migrations/`，存取都經過 Rust（`src-tauri/src/db/`）；前端不能直接下 SQL。
 
 ## 原則
 

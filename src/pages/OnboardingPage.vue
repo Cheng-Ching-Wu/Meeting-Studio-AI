@@ -25,11 +25,12 @@ import EngineCard from "@/components/models/EngineCard.vue";
 import HfTokenCard from "@/components/models/HfTokenCard.vue";
 import ModelItem from "@/components/models/ModelItem.vue";
 import EnvironmentTest from "@/components/onboarding/EnvironmentTest.vue";
+import DataLocationPanel from "@/components/settings/DataLocationPanel.vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import { formatBytes, orUnknown } from "@/lib/format";
-import { computeNote, features, STEPS, unavailableAt, type StepId } from "@/lib/onboarding";
+import { computeNote, features, RESUME_KEY, STEPS, unavailableAt, type StepId } from "@/lib/onboarding";
 import { useModelsStore } from "@/stores/models";
 import { useSettingsStore } from "@/stores/settings";
 import { useSystemStore } from "@/stores/system";
@@ -123,6 +124,10 @@ async function finish() {
 }
 
 onMounted(async () => {
+  // Back after the restart that finished a move.
+  const resume = STEPS.findIndex((s) => s.id === localStorage.getItem(RESUME_KEY));
+  localStorage.removeItem(RESUME_KEY);
+  if (resume >= 0) index.value = resume;
   if (inTauri()) info.value = await ipc.appInfo().catch(() => null);
   if (!system.ffmpeg) system.refreshFfmpeg();
 });
@@ -318,9 +323,12 @@ onMounted(async () => {
             </template>
           </template>
 
-          <!-- 8 Storage -->
+          <!-- 3 Storage -->
           <template v-else-if="step === 'storage'">
-            <p class="text-sm text-muted-foreground">會議、錄音、模型與紀錄檔都存放在這個資料夾。備份時複製整個資料夾即可。</p>
+            <p class="text-sm text-muted-foreground">
+              會議、錄音、AI 模型與 AI 引擎都存放在這個資料夾，AI 引擎約 8 GB，每個模型 0.4–3 GB。
+              系統磁碟空間不夠時，建議在下載前先搬到其他磁碟。
+            </p>
             <Card v-if="info" class="gap-2 py-4">
               <CardContent class="px-4 text-sm">
                 <dl class="grid grid-cols-[6rem_1fr_auto] items-center gap-x-3 gap-y-2">
@@ -340,10 +348,10 @@ onMounted(async () => {
                     </Button>
                   </template>
                 </dl>
-                <p class="mt-3 text-muted-foreground">所在磁碟可用空間 {{ formatBytes(info.dataFreeBytes) }}。各模型的大小列在「模型下載」步驟。</p>
+                <p class="mt-3 text-muted-foreground">所在磁碟可用空間 {{ formatBytes(info.dataFreeBytes) }}。</p>
               </CardContent>
             </Card>
-            <p class="text-xs text-muted-foreground">這個版本還不能變更資料位置。</p>
+            <DataLocationPanel v-if="info" resume-step="storage" />
           </template>
 
           <!-- 9 Test -->

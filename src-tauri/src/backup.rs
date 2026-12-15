@@ -478,11 +478,15 @@ fn swap_in(paths: &AppPaths) -> AppResult<PathBuf> {
 pub enum BackupRequest {
     Create { path: String },
     Restore { path: String },
+    /// Copy the data to another folder for a move (see `location`).
+    Relocate { path: String },
 }
 
 pub struct BackupJob {
     pub paths: AppPaths,
     pub db: Arc<Db>,
+    /// Where the move marker goes (the default data folder).
+    pub default_dir: PathBuf,
 }
 
 impl JobHandler for BackupJob {
@@ -498,6 +502,9 @@ impl JobHandler for BackupJob {
             }
             BackupRequest::Restore { path } => {
                 stage(&self.paths, Path::new(&path), &cancel, &progress)?;
+            }
+            BackupRequest::Relocate { path } => {
+                crate::location::copy_for_move(&self.default_dir, &self.paths.data_dir, Path::new(&path), &cancel, &progress)?;
             }
         }
         Ok(())

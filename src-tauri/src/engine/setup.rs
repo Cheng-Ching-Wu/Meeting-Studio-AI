@@ -37,7 +37,7 @@ use crate::error::{AppError, AppResult};
 pub const EXPECTED_BYTES: u64 = 8_000_000_000;
 /// Free space required before starting: the environment plus headroom.
 const REQUIRED_FREE_BYTES: u64 = 10_000_000_000;
-const MARKER: &str = "installed.json";
+pub const MARKER: &str = "installed.json";
 /// Lines of uv's error output kept for the log.
 const ERROR_LINES: usize = 20;
 

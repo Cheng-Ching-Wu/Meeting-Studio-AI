@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { elapsedMs, formatElapsed, stageLabel } from "./jobs";
+import { elapsedMs, formatElapsed, jobLabel, stageLabel } from "./jobs";
 import type { JobView } from "@/types/backend";
 
 const base: JobView = {
@@ -24,5 +24,12 @@ describe("jobs", () => {
     expect(stageLabel("embeddings")).toBe("講者分離");
     expect(stageLabel("something-new")).toBe("something-new");
     expect(stageLabel(null)).toBeNull();
+  });
+});
+
+describe("jobLabel", () => {
+  it("tells a data move apart from a backup", () => {
+    expect(jobLabel({ ...base, kind: "backup" })).toBe("備份");
+    expect(jobLabel({ ...base, kind: "backup", isRelocate: true })).toBe("搬移資料");
   });
 });

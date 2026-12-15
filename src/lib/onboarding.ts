@@ -5,17 +5,21 @@
 import type { ComputeVerdict } from "@/lib/engine";
 import type { ModelKind, ModelView } from "@/types/backend";
 
-export type StepId = "welcome" | "hardware" | "engine" | "ffmpeg" | "ollama" | "token" | "models" | "storage" | "test";
+/** localStorage key: the step to reopen after a restart started from setup. */
+export const RESUME_KEY = "onboarding.resume";
+
+export type StepId = "welcome" | "hardware" | "storage" | "engine" | "ffmpeg" | "ollama" | "token" | "models" | "test";
 
 export const STEPS: { id: StepId; title: string }[] = [
   { id: "welcome", title: "歡迎" },
   { id: "hardware", title: "硬體偵測" },
+  // Before the engine and the models: they are the bulk of the data.
+  { id: "storage", title: "資料位置" },
   { id: "engine", title: "AI 引擎" },
   { id: "ffmpeg", title: "FFmpeg" },
   { id: "ollama", title: "Ollama" },
   { id: "token", title: "Hugging Face Token" },
   { id: "models", title: "模型下載" },
-  { id: "storage", title: "資料位置" },
   { id: "test", title: "環境測試" },
 ];
 

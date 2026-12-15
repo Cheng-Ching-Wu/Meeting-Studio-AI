@@ -32,10 +32,11 @@ Meeting Studio AI 是 Windows 桌面應用程式，所有處理都在本機完�
 
 | 模組 | 內容 |
 |---|---|
-| `lib.rs` | 啟動順序：路徑 → 紀錄檔 → 資料庫 → AI 引擎（背景啟動）→ 模型管理 → 作業佇列 → 註冊指令。關閉時先停作業佇列再停引擎 |
+| `lib.rs` | 啟動順序：資料位置（`location.json`，待完成的搬移）→ 路徑 → 紀錄檔 → 資料庫 → AI 引擎（背景啟動）→ 模型管理 → 作業佇列 → 註冊指令。關閉時先停作業佇列再停引擎 |
 | `commands.rs` | 前端能呼叫的全部指令。檢查輸入，重度工作丟到 blocking 執行緒（`spawn_blocking`），不佔用 async runtime |
 | `error.rs` | `AppError`：跨 IPC 的錯誤只帶穩定的 `code` 與給使用者看的繁中 `message`；內部細節只寫紀錄檔 |
 | `paths.rs` | 資料夾配置，所有資料都在同一個資料夾下（見 DATABASE.md） |
+| `location.rs` | 資料位置：預設資料夾的 `location.json` 指向實際位置；搬移分兩步（背景作業複製 → 下次啟動時補上變動、用 `VACUUM INTO` 寫入資料庫並檢查後才切換）；找不到資料夾時只顯示救援畫面，不建立空資料庫 |
 | `db/` | SQLite 連線、遷移、設定白名單 |
 | `engine/` | AI 引擎子行程：啟動、握手、請求 / 回應配對、取消、逾時、崩潰偵測；相容性測試結果的保存 |
 | `jobs/` | 背景作業佇列（見下節） |
@@ -187,6 +188,7 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
   3. 執行 `uv sync --frozen --no-dev --managed-python`。uv 的快取（`engine/uv-cache/`）與 Python（`engine/python/`）都在資料夾內，取消或失敗後再執行只會下載缺少的部分。清除繼承來的 `UV_*`、`PIP_*`、`PYTHON*` 環境變數並設 `UV_NO_CONFIG`，不受使用者電腦上的設定影響。
   4. 每秒以快取與 Python 資料夾的大小回報進度（`engine://setup`）。
   5. 成功後寫入 `installed.json`（引擎專案檔案的 SHA-256 指紋），切換引擎的 Python 並啟動。
+- 搬移資料位置時不複製 `engine/project/.venv`（含絕對路徑，且檔案是 uv 快取的硬連結），只複製快取與 Python；切換後的第一次啟動自動重跑安裝，從快取重建環境，不需要網路。
 - 程式更新後，若內附的引擎專案指紋不同，引擎狀態變成「需要更新」，重新執行安裝即可（uv 只補差異）。
 - FFmpeg 的尋找順序：`MEETING_STUDIO_FFMPEG_DIR` → 資源資料夾的 `ffmpeg/` → 開發版的 `.tools/ffmpeg` → PATH。
 

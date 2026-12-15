@@ -168,6 +168,18 @@ pub fn free_space(path: &std::path::Path) -> Option<u64> {
     }
 }
 
+pub fn is_remote_drive(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::is_remote_drive(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

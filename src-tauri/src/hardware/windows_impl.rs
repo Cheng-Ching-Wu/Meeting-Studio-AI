@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDriveStringsW};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::core::HSTRING;
 
@@ -223,4 +223,13 @@ pub fn free_space(path: &std::path::Path) -> Option<u64> {
     // SAFETY: the out-pointer is a valid u64; the path is a valid HSTRING.
     unsafe { GetDiskFreeSpaceExW(&HSTRING::from(path.as_os_str()), Some(&mut free), None, None) }.ok()?;
     Some(free)
+}
+
+/// A mapped network drive (UNC paths are recognised by the caller).
+pub fn is_remote_drive(path: &std::path::Path) -> bool {
+    const DRIVE_REMOTE: u32 = 4;
+    let Some(std::path::Component::Prefix(prefix)) = path.components().next() else { return false };
+    let root = format!("{}\\", prefix.as_os_str().to_string_lossy());
+    // SAFETY: the root is a valid HSTRING.
+    unsafe { GetDriveTypeW(&HSTRING::from(root)) == DRIVE_REMOTE }
 }

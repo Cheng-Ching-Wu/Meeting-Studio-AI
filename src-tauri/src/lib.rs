@@ -8,6 +8,7 @@ mod export;
 mod ffmpeg;
 mod hardware;
 mod jobs;
+mod location;
 mod logging;
 mod meetings;
 mod models;
@@ -37,7 +38,25 @@ pub fn run() {
         // Signed updates from this project's GitHub releases (tauri.conf.json).
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            let data_dir = app.path().app_local_data_dir()?;
+            let default_dir = app.path().app_local_data_dir()?;
+            std::fs::create_dir_all(&default_dir)?;
+            let data_dir = match location::resolve(&default_dir) {
+                location::Location::Ready(dir) => dir,
+                location::Location::Missing(missing) => {
+                    // Never open an empty database in its place: the user would
+                    // think everything is gone. The window offers the ways out.
+                    if let Some(guard) = logging::init(&default_dir.join("logs")) {
+                        app.manage(guard);
+                    }
+                    tracing::error!(known = missing.is_some(), "data folder not found");
+                    app.manage(state::RecoveryState { default_dir, missing });
+                    return Ok(());
+                }
+            };
+            // A move prepared before the last restart is finished now, while
+            // nothing has the database open. On failure the old folder stays.
+            let moved = location::apply_pending_move(&default_dir, &data_dir);
+            let data_dir = moved.as_ref().map(|(dir, _)| dir.clone()).unwrap_or(data_dir);
             let paths = AppPaths::new(data_dir);
             paths.ensure()?;
             // The player streams meeting audio through the asset protocol;
@@ -49,6 +68,9 @@ pub fn run() {
                 app.manage(guard);
             }
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
+            if let Some((_, r)) = &moved {
+                tracing::info!(ok = r.ok, "pending move handled");
+            }
 
             // A verified backup staged before the last restart replaces the
             // data now, while nothing has the database open.
@@ -97,6 +119,11 @@ pub fn run() {
                 }),
                 Some(paths.data_dir.join("probe-report.json")),
             );
+            // After a move the environment is rebuilt from the copied uv cache.
+            let rebuild_engine = moved.as_ref().is_some_and(|(_, r)| r.ok)
+                && bundle.is_some()
+                && engine_root.join(engine::setup::MARKER).is_file()
+                && !engine::setup::python_path(&engine_root).is_file();
             let handle = app.handle().clone();
             let engine_setup = engine::setup::EngineSetup::new(
                 bundle,
@@ -107,14 +134,20 @@ pub fn run() {
                     let _ = handle.emit("engine://setup", s);
                 }),
             );
-            // Start in the background: the window must not wait for Python.
-            // Startup only loads the protocol loop; heavy libraries load on first use.
-            let starter = engine.clone();
-            std::thread::spawn(move || {
-                if let Err(e) = starter.start() {
-                    tracing::warn!(code = e.code(), "engine did not start: {e}");
+            if rebuild_engine {
+                if let Err(e) = engine_setup.start() {
+                    tracing::warn!(code = e.code(), "engine rebuild after move did not start: {e}");
                 }
-            });
+            } else {
+                // Start in the background: the window must not wait for Python.
+                // Startup only loads the protocol loop; heavy libraries load on first use.
+                let starter = engine.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = starter.start() {
+                        tracing::warn!(code = e.code(), "engine did not start: {e}");
+                    }
+                });
+            }
 
             let handle = app.handle().clone();
             let models = models::ModelManager::new(
@@ -136,7 +169,7 @@ pub fn run() {
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
             jobs.register(jobs::JobKind::Export, Arc::new(export::ExportJob(db.clone())));
-            jobs.register(jobs::JobKind::Backup, Arc::new(backup::BackupJob { paths: paths.clone(), db: db.clone() }));
+            jobs.register(jobs::JobKind::Backup, Arc::new(backup::BackupJob { paths: paths.clone(), db: db.clone(), default_dir: default_dir.clone() }));
             let summary_previews = Arc::new(summaries::PreviewCache::default());
             jobs.register(jobs::JobKind::Summarize, Arc::new(summaries::SummaryJob(db.clone(), summary_previews.clone())));
             let pipeline = Arc::new(meetings::pipeline::Pipeline {
@@ -169,6 +202,7 @@ pub fn run() {
 
             app.manage(AppState {
                 paths,
+                default_dir,
                 db,
                 hardware: RwLock::new(None),
                 engine,
@@ -185,7 +219,7 @@ pub fn run() {
         // dialog and calls recording_stop_and_exit to quit).
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && window.state::<AppState>().recording.is_active()
+                && window.try_state::<AppState>().is_some_and(|s| s.recording.is_active())
             {
                 api.prevent_close();
                 let _ = window.emit("recording://close-requested", ());
@@ -246,6 +280,16 @@ pub fn run() {
             commands::restore_cancel,
             commands::restore_result_take,
             commands::app_restart,
+            commands::location_state,
+            commands::location_check,
+            commands::location_move_start,
+            commands::location_move_cancel,
+            commands::location_result_take,
+            commands::location_delete_previous,
+            commands::location_recovery,
+            commands::location_recover_use,
+            commands::location_recover_default,
+            commands::location_recover_retry,
             commands::meeting_get,
             commands::transcript_get,
             commands::summary_generate,

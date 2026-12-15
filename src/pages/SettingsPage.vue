@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import BackupCard from "@/components/settings/BackupCard.vue";
+import DataLocationPanel from "@/components/settings/DataLocationPanel.vue";
 import UpdateCard from "@/components/settings/UpdateCard.vue";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useSettingsStore } from "@/stores/settings";
@@ -50,6 +51,10 @@ async function saveSwitch(key: keyof typeof SWITCHES, v: boolean) {
   }
 }
 
+async function loadInfo() {
+  info.value = await ipc.appInfo();
+}
+
 onMounted(async () => {
   if (!inTauri()) return;
   const [appInfo, all] = await Promise.all([ipc.appInfo(), ipc.settingsGetAll().catch(() => ({}) as Record<string, unknown>)]);
@@ -90,7 +95,7 @@ onMounted(async () => {
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">
           <CardTitle class="text-sm">資料儲存</CardTitle>
-          <CardDescription>所有會議、音訊與模型都儲存在這台電腦上，不會上傳。</CardDescription>
+          <CardDescription>所有會議、音訊、模型與 AI 引擎都儲存在這台電腦的同一個資料夾，不會上傳。</CardDescription>
           <CardAction v-if="info">
             <Button variant="outline" size="sm" @click="openData"><FolderOpen class="size-4" />開啟資料夾</Button>
           </CardAction>
@@ -102,6 +107,7 @@ onMounted(async () => {
             <dt class="text-muted-foreground">版本</dt><dd>{{ info.version }}（資料庫結構 v{{ info.schemaVersion }}）</dd>
           </dl>
           <p v-else class="text-muted-foreground">需在桌面應用程式中執行才能顯示。</p>
+          <div v-if="info" class="mt-3"><DataLocationPanel @changed="loadInfo" /></div>
         </CardContent>
       </Card>
 

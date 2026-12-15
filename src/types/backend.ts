@@ -906,6 +906,8 @@ export interface RecordingStopReport {
   recordedMs: number;
   tracks: RecordingTrackReport[];
   reason: string | null;
+  /** The finalize job (mix and create the meeting); null when it could not be queued. */
+  job: JobView | null;
 }
 
 export interface RecordingNotice {
@@ -921,11 +923,6 @@ export interface RecordingSession {
   status: string;
   startedAt: string;
   recordedMs: number;
-}
-
-export interface RecoveredTrack {
-  track: RecordingTrack;
-  chunks: number;
-  frames: number;
-  durationMs: number;
+  /** Why the last finalize attempt failed. */
+  errorMessage: string | null;
 }

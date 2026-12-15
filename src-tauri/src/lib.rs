@@ -126,12 +126,21 @@ pub fn run() {
                 resource_dir: app.path().resource_dir().ok(),
             });
             jobs.register(jobs::JobKind::Transcribe, Arc::new(meetings::pipeline::TranscribeJob(pipeline.clone())));
+            jobs.register(
+                jobs::JobKind::Import,
+                Arc::new(recording::finalize::FinalizeJob {
+                    db: db.clone(),
+                    paths: paths.clone(),
+                    resource_dir: app.path().resource_dir().ok(),
+                }),
+            );
             jobs.start();
 
             let handle = app.handle().clone();
             let recording = recording::manager::RecordingManager::new(
                 paths.clone(),
                 db.clone(),
+                jobs.clone(),
                 Arc::new(move |name: &str, payload: serde_json::Value| {
                     let _ = handle.emit(name, payload);
                 }),
@@ -190,6 +199,7 @@ pub fn run() {
             commands::job_dismiss,
             commands::audio_inspect,
             commands::meeting_import,
+            commands::meeting_transcribe,
             commands::meetings_list,
             commands::meetings_search,
             commands::tags_list,
@@ -258,7 +268,7 @@ pub fn run() {
             commands::recording_status,
             commands::recording_stop_and_exit,
             commands::recording_pending,
-            commands::recording_recover,
+            commands::recording_finalize,
             commands::recording_discard,
         ])
         .build(tauri::generate_context!())

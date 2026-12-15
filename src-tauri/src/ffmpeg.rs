@@ -164,36 +164,32 @@ pub fn probe(dir: &Path, file: &Path) -> AppResult<AudioProbe> {
     parse_probe(&out.stdout)
 }
 
-/// Decode `src` into the recognition input at `dst`: first audio stream (or
-/// one channel of it), high-pass + loudness normalisation, 16 kHz mono
-/// PCM16 WAV. `on_progress` gets 0..1 when the length is known. Written to a
-/// temporary name first, so `dst` is either complete or absent.
-pub fn decode_for_asr(
-    dir: &Path,
-    src: &Path,
-    dst: &Path,
-    channel: Option<u32>,
+/// `ffmpeg` with the options every run here shares: quiet, no prompts,
+/// overwrite, machine-readable progress on stdout.
+pub fn ffmpeg_command(dir: &Path) -> Command {
+    let mut cmd = command(&dir.join("ffmpeg.exe"));
+    cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-nostats"]);
+    cmd
+}
+
+/// How an FFmpeg run ended, when it was not cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    Done,
+    /// FFmpeg exited with an error; the caller chooses the message.
+    Failed,
+}
+
+/// Run a command from [`ffmpeg_command`], reporting 0..1 progress against
+/// `expected_ms` and killing it when `cancel` is set (then `cancelled()`).
+/// FFmpeg's error text can name files, so only its length is logged.
+pub fn run(
+    mut cmd: Command,
     expected_ms: Option<u64>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(f64),
-) -> AppResult<()> {
-    let tmp = dst.with_extension("wav.partial");
-    let filters = match channel {
-        Some(c) => format!("pan=mono|c0=c{c},{ASR_FILTERS}"),
-        None => ASR_FILTERS.to_string(),
-    };
-    let mut child = command(&dir.join("ffmpeg.exe"))
-        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-i"])
-        .arg(src)
-        .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", &filters, "-ac", "1", "-ar"])
-        .arg(ASR_SAMPLE_RATE.to_string())
-        .args(["-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact", "-progress", "pipe:1", "-nostats"])
-        .args(["-f", "wav"])
-        .arg(&tmp)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+) -> AppResult<Ran> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
 
     // Lines arrive on a reader thread so the cancel flag can be checked
     // while FFmpeg is quiet.
@@ -217,7 +213,6 @@ pub fn decode_for_asr(
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = std::fs::remove_file(&tmp);
             return Err(crate::jobs::cancelled());
         }
         match rx.recv_timeout(Duration::from_millis(200)) {
@@ -235,11 +230,51 @@ pub fn decode_for_asr(
         }
     };
     let err_len = err_reader.join().unwrap_or(0);
-    if !status.success() {
-        let _ = std::fs::remove_file(&tmp);
-        // stderr can name the file: record only how much it said.
-        tracing::warn!(code = status.code(), stderr_len = err_len, "ffmpeg decode failed");
-        return Err(AppError::coded("DECODE_FAILED", "FFmpeg 無法解碼這個檔案，檔案可能已損毀"));
+    if status.success() {
+        Ok(Ran::Done)
+    } else {
+        tracing::warn!(code = status.code(), stderr_len = err_len, "ffmpeg run failed");
+        Ok(Ran::Failed)
+    }
+}
+
+/// Decode `src` into the recognition input at `dst`: first audio stream (or
+/// one channel of it), high-pass + loudness normalisation, 16 kHz mono
+/// PCM16 WAV. `on_progress` gets 0..1 when the length is known. Written to a
+/// temporary name first, so `dst` is either complete or absent.
+pub fn decode_for_asr(
+    dir: &Path,
+    src: &Path,
+    dst: &Path,
+    channel: Option<u32>,
+    expected_ms: Option<u64>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(f64),
+) -> AppResult<()> {
+    let tmp = dst.with_extension("wav.partial");
+    let filters = match channel {
+        Some(c) => format!("pan=mono|c0=c{c},{ASR_FILTERS}"),
+        None => ASR_FILTERS.to_string(),
+    };
+    let mut cmd = ffmpeg_command(dir);
+    cmd.args(["-i"])
+        .arg(src)
+        .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", &filters, "-ac", "1", "-ar"])
+        .arg(ASR_SAMPLE_RATE.to_string())
+        .args(["-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact"])
+        .args(["-f", "wav"])
+        .arg(&tmp);
+    let outcome = run(cmd, expected_ms, cancel, on_progress);
+    match outcome {
+        Ok(Ran::Done) => {}
+        Ok(Ran::Failed) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(AppError::coded("DECODE_FAILED", "FFmpeg 無法解碼這個檔案，檔案可能已損毀"));
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
     std::fs::rename(&tmp, dst)?;
     Ok(())

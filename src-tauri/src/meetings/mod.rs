@@ -325,12 +325,17 @@ pub fn import(paths: &AppPaths, ffmpeg_dir: &Path, db: &Db, req: &ImportRequest)
     Ok(meeting_id)
 }
 
-/// The meeting's original audio, resolved inside the data folder.
+/// The audio a meeting is played and recognised from: an imported file's
+/// original, or a recording's mix. Use in `WHERE ... AND {SOURCE_AUDIO}`.
+pub const SOURCE_AUDIO: &str = "kind IN ('original','recording_mix')";
+/// Order for [`SOURCE_AUDIO`] rows: the original wins.
+pub const SOURCE_AUDIO_ORDER: &str = "ORDER BY kind = 'original' DESC, created_at LIMIT 1";
+
+/// The meeting's source audio (see [`SOURCE_AUDIO`]), resolved inside the data folder.
 pub fn original_audio(paths: &AppPaths, c: &Connection, meeting_id: &str) -> AppResult<(PathBuf, Option<u64>)> {
     let (stored, header): (String, Option<i64>) = c
         .query_row(
-            "SELECT path, header_duration_ms FROM audio_files WHERE meeting_id = ?1 AND kind = 'original'
-             ORDER BY created_at LIMIT 1",
+            &format!("SELECT path, header_duration_ms FROM audio_files WHERE meeting_id = ?1 AND {SOURCE_AUDIO} {SOURCE_AUDIO_ORDER}"),
             [meeting_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

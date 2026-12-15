@@ -733,7 +733,7 @@ mod tests {
             resume: Some(WriterResume { timeline, ..old.resume }),
         });
         w2.resume(T0 + 1000 * MS);
-        w2.process(T0 + 1000 * MS, &vec![0.5f32; 20]).unwrap(); // 10 ms at 2 kHz
+        w2.process(T0 + 1000 * MS, &[0.5f32; 20]).unwrap(); // 10 ms at 2 kHz
         w2.stop_at(T0 + 1010 * MS);
         let s = w2.finish().unwrap();
         assert_eq!((s.stats.chunks, s.stats.frames, s.stats.filled_frames), (2, 70, 40));

@@ -28,7 +28,7 @@ use crate::models::ModelView;
 use crate::ollama::{self, OllamaStatus};
 use crate::recording::capture::{self as rec_capture, DeviceChoice, DeviceList};
 use crate::recording::manager::{MonitorFailure, RecordingView, StartRequest, StopReport};
-use crate::recording::store::{self as rec_store, RecoveredTrack, SessionInfo};
+use crate::recording::store::{self as rec_store, SessionInfo};
 use crate::state::AppState;
 use crate::summaries::{self, PreviewRequest, PreviewView, SectionEdit, SummaryRequest, SummaryVersion, SummaryView};
 use crate::templates::{self, Template, TemplateInput};
@@ -365,6 +365,40 @@ pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, mut requ
                 Err(e)
             }
         }
+    })
+    .await
+}
+
+/// Queue recognition of a meeting that has no transcript yet (a finished
+/// recording waits for this unless automatic recognition is on).
+#[tauri::command]
+pub async fn meeting_transcribe(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    mut options: meetings::TranscribeOptions,
+) -> AppResult<JobView> {
+    let (db, jobs) = (state.db.clone(), state.jobs.clone());
+    blocking("排入辨識", move || {
+        if let Some(summary) = options.auto_summary.as_mut() {
+            db.with(|c| summary.freeze_template(c))?;
+        }
+        options.validate(None)?;
+        let claimed = db.with(|c| {
+            Ok(c.execute(
+                "UPDATE meetings SET transcript_status = 'queued', language = ?2,
+                   updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                 WHERE id = ?1 AND transcript_status IN ('none','failed')
+                   AND NOT EXISTS (SELECT 1 FROM transcript_versions WHERE meeting_id = ?1)",
+                rusqlite::params![meeting_id, options.language],
+            )?)
+        })?;
+        if claimed == 0 {
+            return Err(AppError::InvalidInput("這場會議已經有逐字稿或正在辨識".into()));
+        }
+        let params = serde_json::to_value(&options).map_err(|e| AppError::Internal(e.to_string()))?;
+        jobs.enqueue(JobKind::Transcribe, Some(&meeting_id), None, &params).inspect_err(|_| {
+            let _ = db.with(|c| meetings::store::settle_status(c, &meeting_id, false));
+        })
     })
     .await
 }
@@ -1011,9 +1045,9 @@ pub async fn recording_pending(state: State<'_, AppState>) -> AppResult<Vec<Sess
 }
 
 #[tauri::command]
-pub async fn recording_recover(state: State<'_, AppState>, id: String) -> AppResult<Vec<RecoveredTrack>> {
-    let (paths, db) = (state.paths.clone(), state.db.clone());
-    blocking("恢復錄音", move || rec_store::recover(&paths, &db, &id)).await
+pub async fn recording_finalize(state: State<'_, AppState>, id: String) -> AppResult<JobView> {
+    let rec = state.recording.clone();
+    blocking("整理錄音", move || rec.finalize(&id)).await
 }
 
 #[tauri::command]

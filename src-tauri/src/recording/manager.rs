@@ -2,12 +2,14 @@
 //! chunk rows current, emits `recording://status` ten times a second, pauses
 //! by itself when a device goes away, keeps Windows awake, and stops before
 //! the disk runs out. Recording runs in the backend, independent of pages.
+//! Stopping queues the finalize job ([`super::finalize`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use super::capture::{DeviceChoice, DeviceInfo};
@@ -17,6 +19,7 @@ use super::writer::{ChunkEvent, ChunkSink, Track};
 use super::CHUNK_SECS;
 use crate::db::{self, Db};
 use crate::error::{AppError, AppResult};
+use crate::jobs::{JobKind, JobQueue, JobView};
 use crate::paths::AppPaths;
 
 const TICK: Duration = Duration::from_millis(100);
@@ -89,6 +92,9 @@ pub struct StopReport {
     pub tracks: Vec<TrackReport>,
     /// Set when the app stopped the recording itself.
     pub reason: Option<String>,
+    /// The finalize job; None when it could not be queued (the session then
+    /// waits in the unfinished list).
+    pub job: Option<JobView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,6 +140,7 @@ impl Active {
 pub struct RecordingManager {
     paths: AppPaths,
     db: Arc<Db>,
+    jobs: Arc<JobQueue>,
     emit: Emitter,
     active: Mutex<Option<Active>>,
     monitor: Mutex<Option<Monitor>>,
@@ -148,8 +155,8 @@ fn not_recording() -> AppError {
 }
 
 impl RecordingManager {
-    pub fn new(paths: AppPaths, db: Arc<Db>, emit: Emitter) -> Arc<Self> {
-        Arc::new(Self { paths, db, emit, active: Mutex::new(None), monitor: Mutex::new(None) })
+    pub fn new(paths: AppPaths, db: Arc<Db>, jobs: Arc<JobQueue>, emit: Emitter) -> Arc<Self> {
+        Arc::new(Self { paths, db, jobs, emit, active: Mutex::new(None), monitor: Mutex::new(None) })
     }
 
     pub fn is_active(&self) -> bool {
@@ -294,8 +301,7 @@ impl RecordingManager {
         Ok(view)
     }
 
-    /// Stop and keep the recording. Until the finalize step exists (4c) the
-    /// session waits in the unfinished list, where it can be recovered.
+    /// Stop, keep the recording and queue its finalize job.
     pub fn stop(&self) -> AppResult<StopReport> {
         self.stop_with(None)
     }
@@ -313,6 +319,9 @@ impl RecordingManager {
                 json!({
                     "track": t.track,
                     "frames": t.summary.as_ref().map(|s| s.stats.frames),
+                    // Wall-clock length: finalize corrects drift against it.
+                    "recordedNs": t.summary.as_ref().map(|s| s.recorded_ns),
+                    "sampleRate": t.summary.as_ref().map(|s| s.sample_rate),
                     "gaps": t.summary.as_ref().map(|s| s.stats.gaps),
                     "filledFrames": t.summary.as_ref().map(|s| s.stats.filled_frames),
                     "droppedPackets": t.dropped_packets,
@@ -330,8 +339,45 @@ impl RecordingManager {
             tracing::warn!(code = e.code(), "stopped recording not saved: {e}");
         }
         (self.emit)("recording://status", serde_json::Value::Null);
-        tracing::info!(recorded_ms, "recording kept for finalize");
-        Ok(StopReport { session_id, recorded_ms, tracks, reason })
+        tracing::info!(recorded_ms, "recording stopped");
+        // At app exit the job could not run; the next start lists the session.
+        let job = if reason.as_deref() == Some("app_exit") {
+            None
+        } else {
+            self.finalize(&session_id)
+                .inspect_err(|e| tracing::warn!(code = e.code(), "finalize not queued: {e}"))
+                .ok()
+        };
+        Ok(StopReport { session_id, recorded_ms, tracks, reason, job })
+    }
+
+    /// Queue (or resume) the finalize job of an unfinished session.
+    pub fn finalize(&self, session_id: &str) -> AppResult<JobView> {
+        let session = self.db.with(|c| store::get(c, session_id))?;
+        if session.status != Status::Interrupted.as_str() {
+            return Err(AppError::coded("RECORDING_BUSY", "這段錄音正在整理中，或已經不在未完成清單"));
+        }
+        // One job per session: reuse one that is waiting or was cut short.
+        let existing: Option<(String, String)> = self.db.with(|c| {
+            Ok(c.query_row(
+                "SELECT id, status FROM processing_jobs
+                 WHERE kind = 'import' AND json_valid(params_json) AND json_extract(params_json, '$.sessionId') = ?1
+                   AND status IN ('queued','running','interrupted')
+                 ORDER BY created_at DESC LIMIT 1",
+                [session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })?;
+        match existing {
+            Some((id, status)) => {
+                if status == "interrupted" {
+                    self.jobs.retry(&id)?;
+                }
+                self.jobs.get(&id)
+            }
+            None => self.jobs.enqueue(JobKind::Import, None, None, &json!({ "sessionId": session_id })),
+        }
     }
 
     /// App exit: never leave a recording with unclosed chunks.

@@ -20,6 +20,7 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "recording.consent_reminder",
     "recording.mic_device",     // DeviceChoice JSON, or null = do not record
     "recording.system_device",  // DeviceChoice JSON, or null = do not record
+    "recording.auto_transcribe", // bool: queue recognition when a recording is finalized
 ];
 
 fn check_key(key: &str) -> AppResult<()> {

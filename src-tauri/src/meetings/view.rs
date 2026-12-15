@@ -148,8 +148,12 @@ pub fn detail(paths: &AppPaths, c: &Connection, id: &str) -> AppResult<MeetingDe
     };
     let audio = c
         .query_row(
-            "SELECT path, original_filename, codec, channels, sample_rate, size_bytes FROM audio_files
-             WHERE meeting_id = ?1 AND kind = 'original' ORDER BY created_at LIMIT 1",
+            &format!(
+                "SELECT path, original_filename, codec, channels, sample_rate, size_bytes FROM audio_files
+                 WHERE meeting_id = ?1 AND {} {}",
+                super::SOURCE_AUDIO,
+                super::SOURCE_AUDIO_ORDER
+            ),
             [id],
             |r| {
                 Ok((

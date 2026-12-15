@@ -5,7 +5,8 @@
 import type { JobKind, JobStatus, JobView } from "@/types/backend";
 
 export const KIND_LABEL: Record<JobKind, string> = {
-  import: "匯入",
+  // Import jobs finalize recordings (file import runs at once, without a job).
+  import: "整理錄音",
   transcribe: "語音辨識",
   diarize: "講者分離",
   summarize: "產生摘要",
@@ -52,6 +53,10 @@ const STAGE_LABEL: Record<string, string> = {
   discrete_diarization: "講者分離",
   assemble: "整理逐字稿",
   save: "儲存逐字稿",
+  // recording finalize
+  recording_mix: "合併與混音",
+  recording_verify: "檢查音檔",
+  recording_save: "建立會議",
 };
 
 export function jobLabel(job: JobView): string {

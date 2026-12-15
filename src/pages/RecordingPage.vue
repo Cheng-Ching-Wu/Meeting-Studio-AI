@@ -3,18 +3,21 @@
 // The recording itself runs in the backend; this page starts and controls
 // it, and shows the live state mirrored by the recording store.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { toast } from "vue-sonner";
-import { AlertTriangle, Circle, Headphones, Loader2, Mic, Pause, Play, RefreshCw, Square, Trash2, Volume2 } from "@lucide/vue";
+import { AlertTriangle, Circle, Headphones, Loader2, Mic, Pause, Play, RefreshCw, Square, Trash2, Volume2, XCircle } from "@lucide/vue";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import LevelMeter from "@/components/recording/LevelMeter.vue";
 import Waveform from "@/components/recording/Waveform.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatBytes, formatClock, formatDurationLong } from "@/lib/format";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
+import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import {
   availableChoice,
   choiceFromKey,
@@ -24,10 +27,13 @@ import {
   TRACK_LABEL,
   TYPICAL_TRACK_BYTES_PER_HOUR,
 } from "@/lib/recording";
+import { useJobsStore } from "@/stores/jobs";
 import { useRecordingStore } from "@/stores/recording";
 import type { DeviceList, MonitorFailure, RecordingSession, RecordingStopReport, RecordingTrack } from "@/types/backend";
 
 const rec = useRecordingStore();
+const jobs = useJobsStore();
+const router = useRouter();
 const TRACKS: RecordingTrack[] = ["mic", "system"];
 const SETTING_KEY: Record<RecordingTrack, string> = { mic: "recording.mic_device", system: "recording.system_device" };
 
@@ -176,7 +182,9 @@ async function stop() {
   stopOpen.value = false;
   busy.value = true;
   try {
-    lastReport.value = await ipc.recordingStop();
+    const report = await ipc.recordingStop();
+    lastReport.value = report;
+    rec.finalizeJobId = report.job?.id ?? null;
     rec.apply(null);
     await rec.refreshPending();
   } catch (e) {
@@ -188,15 +196,34 @@ async function stop() {
 
 async function recover(s: RecordingSession) {
   try {
-    const tracks = await ipc.recordingRecover(s.id);
-    const longest = Math.max(...tracks.map((t) => t.durationMs));
-    toast.success(`錄音檔已檢查並修復（${formatDurationLong(longest)}）`, {
-      description: "混音並建立會議的完成流程會在下一步加入，錄音先保留在這裡。",
-    });
+    lastReport.value = null;
+    rec.finalizeJobId = (await ipc.recordingFinalize(s.id)).id;
     await rec.refreshPending();
   } catch (e) {
     toast.error(message(e, "無法恢復這段錄音"));
   }
+}
+
+// -- finalize: mix the tracks and create the meeting -------------------------
+const finalizeJob = computed(() => jobs.jobs.find((j) => j.id === rec.finalizeJobId) ?? null);
+watch(
+  () => finalizeJob.value?.status,
+  (status) => {
+    const job = finalizeJob.value;
+    if (!job || !status || isActive(job)) return;
+    void rec.refreshPending();
+    // Not while a new recording runs: that one would lose this page.
+    if (status === "succeeded" && job.meetingId && !rec.active) {
+      rec.finalizeJobId = null;
+      lastReport.value = null;
+      void router.push({ name: "meeting", params: { id: job.meetingId } });
+    }
+  },
+);
+
+function dismissFinalize() {
+  rec.finalizeJobId = null;
+  lastReport.value = null;
 }
 
 async function discard() {
@@ -301,12 +328,56 @@ function problemsOf(t: { droppedPackets: number; xruns: number; stats: { gaps: n
 
       <!-- Not recording: choose devices -->
       <template v-else>
-        <Card v-if="lastReport" class="border-success/40">
+        <Card v-if="finalizeJob" :class="finalizeJob.status === 'failed' ? 'border-destructive/40' : ''">
+          <CardContent class="flex flex-col gap-3 pt-6" :role="finalizeJob.status === 'failed' ? 'alert' : 'status'">
+            <p class="flex items-center gap-2 text-sm font-medium">
+              <Loader2 v-if="isActive(finalizeJob)" class="size-4 animate-spin text-primary" aria-hidden="true" />
+              <XCircle v-else-if="finalizeJob.status !== 'succeeded'" class="size-4 text-destructive" aria-hidden="true" />
+              <template v-if="isActive(finalizeJob)">
+                正在整理錄音<template v-if="lastReport">（{{ formatDurationLong(lastReport.recordedMs) }}）</template>
+              </template>
+              <template v-else>整理錄音{{ STATUS_LABEL[finalizeJob.status] }}</template>
+            </p>
+            <template v-if="isActive(finalizeJob)">
+              <Progress
+                v-if="finalizeJob.status === 'running' && finalizeJob.progress !== null"
+                :model-value="finalizeJob.progress * 100"
+                class="h-1.5"
+                aria-label="整理錄音進度"
+              />
+              <p class="text-xs text-muted-foreground">
+                {{ finalizeJob.status === "queued" ? "等待其他作業完成" : stageLabel(finalizeJob.stage) }}。
+                合併兩軌、校正時間差並建立會議，完成後會自動開啟。
+              </p>
+              <div class="flex justify-end">
+                <Button variant="ghost" size="sm" @click="jobs.cancel(finalizeJob)">取消</Button>
+              </div>
+            </template>
+            <div v-else-if="finalizeJob.status === 'succeeded'" class="flex justify-end gap-2">
+              <Button variant="ghost" size="sm" @click="dismissFinalize">關閉</Button>
+              <Button
+                v-if="finalizeJob.meetingId"
+                size="sm"
+                @click="router.push({ name: 'meeting', params: { id: finalizeJob.meetingId } }).then(dismissFinalize)"
+              >
+                開啟會議
+              </Button>
+            </div>
+            <template v-else>
+              <p v-if="finalizeJob.errorMessage && finalizeJob.status !== 'cancelled'" class="text-sm text-destructive">
+                {{ finalizeJob.errorMessage }}
+              </p>
+              <p class="text-xs text-muted-foreground">錄音檔仍保留，可以在下方「未完成的錄音」重試或捨棄。</p>
+              <div class="flex justify-end">
+                <Button variant="ghost" size="sm" @click="dismissFinalize">關閉</Button>
+              </div>
+            </template>
+          </CardContent>
+        </Card>
+        <Card v-else-if="lastReport" class="border-warning/40">
           <CardHeader>
             <CardTitle class="text-base">錄音已儲存（{{ formatDurationLong(lastReport.recordedMs) }}）</CardTitle>
-            <CardDescription>
-              混音並建立會議的完成流程會在下一步加入。在那之前，這段錄音保留在下方「未完成的錄音」。
-            </CardDescription>
+            <CardDescription>無法開始整理錄音，請在下方「未完成的錄音」按「恢復」重試。</CardDescription>
           </CardHeader>
         </Card>
 
@@ -372,14 +443,15 @@ function problemsOf(t: { droppedPackets: number; xruns: number; stats: { gaps: n
       <Card v-if="rec.pending.length">
         <CardHeader>
           <CardTitle class="text-base">未完成的錄音</CardTitle>
-          <CardDescription>停止後尚未完成，或因程式結束、斷電而中斷的錄音。可以恢復或捨棄。</CardDescription>
+          <CardDescription>整理失敗，或因程式結束、斷電而中斷的錄音。「恢復」會修復錄音檔並整理成會議。</CardDescription>
         </CardHeader>
         <CardContent>
           <ul class="divide-y divide-border">
             <li v-for="s in rec.pending" :key="s.id" class="flex items-center gap-3 py-2.5 text-sm">
               <span>{{ sessionLabel(s) }}</span>
               <span class="text-muted-foreground">約 {{ formatDurationLong(s.recordedMs) }}</span>
-              <div class="ml-auto flex gap-2">
+              <span v-if="s.errorMessage" class="min-w-0 truncate text-xs text-destructive" :title="s.errorMessage">{{ s.errorMessage }}</span>
+              <div class="ml-auto flex shrink-0 gap-2">
                 <Button variant="outline" size="sm" @click="recover(s)">恢復</Button>
                 <Button variant="ghost" size="sm" class="text-destructive" @click="discardTarget = s">
                   <Trash2 class="size-4" aria-hidden="true" />

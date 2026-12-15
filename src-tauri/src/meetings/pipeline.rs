@@ -396,7 +396,7 @@ impl Pipeline {
                 rusqlite::params![meeting_id, decoded as i64],
             )?;
             tx.execute(
-                "UPDATE audio_files SET duration_ms = ?2 WHERE meeting_id = ?1 AND kind = 'original'",
+                &format!("UPDATE audio_files SET duration_ms = ?2 WHERE meeting_id = ?1 AND {}", super::SOURCE_AUDIO),
                 rusqlite::params![meeting_id, decoded as i64],
             )?;
             tx.execute("DELETE FROM audio_files WHERE meeting_id = ?1 AND kind = 'asr_input'", [meeting_id])?;

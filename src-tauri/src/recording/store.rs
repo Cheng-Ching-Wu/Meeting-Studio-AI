@@ -147,6 +147,8 @@ pub struct SessionInfo {
     pub status: String,
     pub started_at: String,
     pub recorded_ms: u64,
+    /// Why the last finalize attempt failed, if it did.
+    pub error_message: Option<String>,
 }
 
 fn session_from_row(r: &rusqlite::Row) -> rusqlite::Result<SessionInfo> {
@@ -156,10 +158,11 @@ fn session_from_row(r: &rusqlite::Row) -> rusqlite::Result<SessionInfo> {
         status: r.get(2)?,
         started_at: r.get(3)?,
         recorded_ms: r.get::<_, i64>(4)?.max(0) as u64,
+        error_message: r.get(5)?,
     })
 }
 
-const SESSION_COLUMNS: &str = "id, meeting_id, status, started_at, recorded_ms";
+const SESSION_COLUMNS: &str = "id, meeting_id, status, started_at, recorded_ms, error_message";
 
 pub fn get(c: &Connection, id: &str) -> AppResult<SessionInfo> {
     c.query_row(&format!("SELECT {SESSION_COLUMNS} FROM recording_sessions WHERE id = ?1"), [id], session_from_row)
@@ -174,6 +177,64 @@ pub fn interrupted(c: &Connection) -> AppResult<Vec<SessionInfo>> {
     ))?;
     let rows = st.query_map([], session_from_row)?.collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// The session's event log (pauses, device loss, the stop report).
+pub fn events(c: &Connection, id: &str) -> AppResult<Vec<serde_json::Value>> {
+    let raw: Option<String> = c
+        .query_row("SELECT events_json FROM recording_sessions WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("錄音紀錄".into()))?;
+    Ok(raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+}
+
+/// One chunk row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkRow {
+    pub track: Track,
+    pub seq: u32,
+    /// Relative to the data dir.
+    pub path: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub start_frame: u64,
+    /// None: the chunk was not closed (a crash).
+    pub frames: Option<u64>,
+}
+
+pub fn chunks(c: &Connection, id: &str) -> AppResult<Vec<ChunkRow>> {
+    let mut st = c.prepare(
+        "SELECT track, seq, path, sample_rate, channels, start_frame, frames FROM recording_chunks
+         WHERE session_id = ?1 ORDER BY track, seq",
+    )?;
+    let rows = st
+        .query_map([id], |r| {
+            let track: String = r.get(0)?;
+            Ok(ChunkRow {
+                track: if track == "system" { Track::System } else { Track::Mic },
+                seq: r.get(1)?,
+                path: r.get(2)?,
+                sample_rate: r.get(3)?,
+                channels: r.get(4)?,
+                start_frame: r.get::<_, i64>(5)?.max(0) as u64,
+                frames: r.get::<_, Option<i64>>(6)?.map(|f| f.max(0) as u64),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Move an interrupted session to `finalizing`, so only one finalize runs.
+/// False when it is not interrupted (already finalizing, done, discarded).
+pub fn claim_for_finalize(c: &Connection, id: &str) -> AppResult<bool> {
+    let n = c.execute(
+        &format!(
+            "UPDATE recording_sessions SET status = 'finalizing', error_code = NULL, error_message = NULL, updated_at = {NOW}
+             WHERE id = ?1 AND status = 'interrupted'"
+        ),
+        [id],
+    )?;
+    Ok(n == 1)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,10 +273,11 @@ fn chunk_files(dir: &Path) -> AppResult<Vec<(u32, PathBuf)>> {
 /// Make an interrupted session's chunks usable again: repair each WAV
 /// header from the file length and rebuild the chunk rows from what is on
 /// disk (a chunk created just before a crash may have no row yet). The
-/// session stays `interrupted`, ready to be finalized.
+/// status is left as it was.
 pub fn recover(paths: &AppPaths, db: &Db, id: &str) -> AppResult<Vec<RecoveredTrack>> {
     let session = db.with(|c| get(c, id))?;
-    if session.status != Status::Interrupted.as_str() {
+    // Finalize claims the session (`finalizing`) before it repairs.
+    if !matches!(session.status.as_str(), "interrupted" | "finalizing") {
         return Err(AppError::InvalidInput("這段錄音不是未完成的狀態".into()));
     }
     let dir = recording_dir(paths, &session.meeting_id);

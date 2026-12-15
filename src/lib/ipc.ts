@@ -41,7 +41,6 @@ import type {
   RecordingStartRequest,
   RecordingStopReport,
   RecordingView,
-  RecoveredTrack,
   ResourceUsage,
   RestoreResult,
   RestoreState,
@@ -63,6 +62,7 @@ import type {
   SummaryVersion,
   SummaryView,
   TagCount,
+  TranscribeOptions,
   Transcript,
   VersionSummary,
   VocabularyEntry,
@@ -143,6 +143,9 @@ export const ipc = {
   audioInspect: (path: string) => call<AudioInspection>("audio_inspect", { path }),
   /** Copies the file into a new meeting and queues its transcription. */
   meetingImport: (request: ImportRequest) => call<ImportResult>("meeting_import", { request }),
+  /** Queue recognition for a meeting without a transcript (a finished recording). */
+  meetingTranscribe: (meetingId: string, options: TranscribeOptions) =>
+    call<JobView>("meeting_transcribe", { meetingId, options }),
   meetingsList: (limit?: number) => call<MeetingSummary[]>("meetings_list", { limit }),
   meetingsSearch: (query: LibraryQuery) => call<LibraryPage>("meetings_search", { query }),
   tagsList: () => call<TagCount[]>("tags_list"),
@@ -227,6 +230,7 @@ export const ipc = {
   /** After the close-window confirmation. */
   recordingStopAndExit: () => call<void>("recording_stop_and_exit"),
   recordingPending: () => call<RecordingSession[]>("recording_pending"),
-  recordingRecover: (id: string) => call<RecoveredTrack[]>("recording_recover", { id }),
+  /** Mix an unfinished recording into a meeting (an import job). */
+  recordingFinalize: (id: string) => call<JobView>("recording_finalize", { id }),
   recordingDiscard: (id: string) => call<void>("recording_discard", { id }),
 };

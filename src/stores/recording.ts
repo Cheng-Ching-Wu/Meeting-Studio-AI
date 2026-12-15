@@ -22,6 +22,8 @@ export const useRecordingStore = defineStore("recording", () => {
   const lastHeard = ref<LastHeard>({});
   /** The window's close button was pressed while recording. */
   const closeRequested = ref(false);
+  /** The finalize job of the recording stopped last (mix, create the meeting). */
+  const finalizeJobId = ref<string | null>(null);
   let listening = false;
 
   const active = computed(() => view.value !== null);
@@ -60,6 +62,7 @@ export const useRecordingStore = defineStore("recording", () => {
     await listen<MonitorLevel[]>("recording://monitor", ({ payload }) => (monitor.value = payload));
     await listen<RecordingNotice>("recording://notice", ({ payload }) => {
       toast.error(payload.message, { duration: 30000 });
+      finalizeJobId.value = payload.report.job?.id ?? null;
       void refreshPending();
     });
     await listen("recording://close-requested", () => (closeRequested.value = true));
@@ -67,5 +70,5 @@ export const useRecordingStore = defineStore("recording", () => {
     await refreshPending();
   }
 
-  return { view, monitor, pending, wave, warnings, active, closeRequested, start, apply, refreshPending };
+  return { view, monitor, pending, wave, warnings, active, closeRequested, finalizeJobId, start, apply, refreshPending };
 });

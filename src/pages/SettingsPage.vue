@@ -33,13 +33,18 @@ const themes: { value: ThemePreference; label: string; icon: typeof Moon }[] = [
 
 /** Ask about the participants' consent before each recording. */
 const consentReminder = ref(true);
+/** Queue recognition as soon as a recording is finalized (default: review first). */
+const autoTranscribe = ref(false);
 
-async function setConsentReminder(v: boolean) {
-  consentReminder.value = v;
+const SWITCHES = { "recording.consent_reminder": consentReminder, "recording.auto_transcribe": autoTranscribe };
+
+async function saveSwitch(key: keyof typeof SWITCHES, v: boolean) {
+  const target = SWITCHES[key];
+  target.value = v;
   try {
-    await ipc.settingsSet("recording.consent_reminder", v);
+    await ipc.settingsSet(key, v);
   } catch (e) {
-    consentReminder.value = !v;
+    target.value = !v;
     toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
   }
 }
@@ -49,6 +54,7 @@ onMounted(async () => {
   const [appInfo, all] = await Promise.all([ipc.appInfo(), ipc.settingsGetAll().catch(() => ({}) as Record<string, unknown>)]);
   info.value = appInfo;
   consentReminder.value = all["recording.consent_reminder"] !== false;
+  autoTranscribe.value = all["recording.auto_transcribe"] === true;
 });
 </script>
 
@@ -105,9 +111,26 @@ onMounted(async () => {
           <CardTitle class="text-sm">錄音</CardTitle>
           <CardDescription>錄音裝置在「會議錄音」頁選擇，會記住上次的選擇。</CardDescription>
         </CardHeader>
-        <CardContent class="flex items-center justify-between gap-4 px-4 text-sm">
-          <label for="consent-reminder">開始錄音前提醒取得與會者同意</label>
-          <Switch id="consent-reminder" :model-value="consentReminder" @update:model-value="setConsentReminder" />
+        <CardContent class="flex flex-col gap-3 px-4 text-sm">
+          <div class="flex items-center justify-between gap-4">
+            <label for="consent-reminder">開始錄音前提醒取得與會者同意</label>
+            <Switch
+              id="consent-reminder"
+              :model-value="consentReminder"
+              @update:model-value="(v: boolean) => saveSwitch('recording.consent_reminder', v)"
+            />
+          </div>
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <label for="auto-transcribe">錄音整理完成後自動開始辨識</label>
+              <p class="text-xs text-muted-foreground">關閉時會先開啟會議讓你確認錄音，再手動開始辨識。自動辨識使用中文與預設模型。</p>
+            </div>
+            <Switch
+              id="auto-transcribe"
+              :model-value="autoTranscribe"
+              @update:model-value="(v: boolean) => saveSwitch('recording.auto_transcribe', v)"
+            />
+          </div>
         </CardContent>
       </Card>
 

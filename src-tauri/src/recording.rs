@@ -1,10 +1,12 @@
 //! Meeting recording (F-04): microphone and system audio (WASAPI loopback)
-//! captured to separate chunked WAV tracks. See docs/RECORDING_PLAN.md.
+//! captured to separate chunked WAV tracks, then mixed into a meeting.
+//! See docs/RECORDING_PLAN.md.
 //!
 //! Public (hidden) so the `record_probe` example can drive the engine on
 //! real hardware without the app.
 
 pub mod capture;
+pub mod finalize;
 pub mod manager;
 pub mod session;
 pub mod store;

@@ -2,10 +2,10 @@
 // Transcript workspace (F-08) with its player (F-09). The player lives here,
 // at the workspace level, so it is not rebuilt when tabs are added.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { RouterLink, useRoute, useRouter } from "vue-router";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { AlertTriangle, ArrowLeft, BookA, Download, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, Users, X, XCircle } from "@lucide/vue";
+import { AlertTriangle, ArrowLeft, AudioLines, BookA, Download, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, Users, X, XCircle } from "@lucide/vue";
 import AudioPlayer, { type PlayerSpan } from "@/components/meeting/AudioPlayer.vue";
 import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
 import VersionsDialog from "@/components/meeting/VersionsDialog.vue";
@@ -23,12 +23,13 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDurationLong } from "@/lib/format";
 import { ipc, IpcError } from "@/lib/ipc";
 import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { routeTab } from "@/lib/library";
-import { MEETING_STATUS_LABEL } from "@/lib/meetings";
+import { LANGUAGE_OPTIONS, MEETING_STATUS_LABEL, speakerHint, speakerProblem } from "@/lib/meetings";
 import {
   displayText,
   editValue,
@@ -44,7 +45,8 @@ import {
 import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/lib/segments";
 import { filterSegments, findMatches, matchesBySegment, NO_FILTER, replaceText, type Filter } from "@/lib/search";
 import { useJobsStore } from "@/stores/jobs";
-import type { MeetingDetail, Peaks, Segment, Speaker, SummaryCitation, Transcript, WorkspaceTab } from "@/types/backend";
+import { useModelsStore } from "@/stores/models";
+import type { MeetingDetail, MeetingLanguage, Peaks, Segment, Speaker, SummaryCitation, Transcript, WorkspaceTab } from "@/types/backend";
 
 const route = useRoute();
 const router = useRouter();
@@ -121,6 +123,39 @@ watch(
     if (before && now !== before && !isActive(job.value!)) void load();
   },
 );
+
+// -- a recording waiting for recognition (no transcript, no job yet) ---------
+const models = useModelsStore();
+onMounted(() => models.start());
+const asrReady = computed(() => models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
+const startLanguage = ref<MeetingLanguage>("zh");
+const startSpeakerMode = ref<"auto" | "exact">("auto");
+// Number inputs give undefined when empty.
+const startSpeakerCount = ref<number | undefined>();
+const startProblem = computed(() => speakerProblem(startSpeakerMode.value, startSpeakerCount.value ?? null, null, null));
+const starting = ref(false);
+const awaitingTranscription = computed(
+  () => !!meeting.value && !job.value && (meeting.value.transcriptStatus === "none" || meeting.value.transcriptStatus === "failed"),
+);
+
+async function startTranscription() {
+  const m = meeting.value;
+  if (!m || starting.value || startProblem.value || !asrReady.value) return;
+  starting.value = true;
+  try {
+    await ipc.meetingTranscribe(m.id, {
+      language: startLanguage.value,
+      speakers: speakerHint(startSpeakerMode.value, startSpeakerCount.value ?? null, null, null),
+    });
+    m.transcriptStatus = "queued";
+    await jobs.refresh();
+    toast.success("已加入辨識佇列", { description: "辨識在背景進行，完成時會通知。" });
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : "無法開始辨識");
+  } finally {
+    starting.value = false;
+  }
+}
 
 // -- speakers and the player -------------------------------------------------
 const speakers = computed(() => new Map<string, Speaker>((transcript.value?.speakers ?? []).map((s) => [s.id, s])));
@@ -578,6 +613,68 @@ const runInfo = computed(() => {
     </header>
 
     <p v-if="loadError" role="alert" class="px-8 py-6 text-sm text-destructive">{{ loadError }}</p>
+
+    <!-- A recording not transcribed yet: listen, then start recognition. -->
+    <div v-else-if="meeting && !transcript && !loading && awaitingTranscription" class="flex flex-col gap-6 px-8 py-6">
+      <AudioPlayer
+        v-if="meeting.audio"
+        ref="player"
+        :path="meeting.audio.path"
+        :fallback-path="meeting.audio.asrInputPath"
+        :peaks="null"
+        :duration-ms="meeting.durationMs"
+        :spans="[]"
+      />
+      <section aria-labelledby="start-title" class="flex max-w-xl flex-col gap-4 rounded-lg border border-border bg-card px-4 py-4">
+        <div>
+          <h2 id="start-title" class="flex items-center gap-2 text-sm font-medium">
+            <AudioLines class="size-4 text-primary" aria-hidden="true" />
+            {{ meeting.transcriptStatus === "failed" ? "語音辨識失敗，可以重新開始" : "還沒有逐字稿" }}
+          </h2>
+          <p class="mt-1 text-xs text-muted-foreground">確認錄音內容後，開始在本機辨識成逐字稿。</p>
+        </div>
+        <div class="grid grid-cols-[6rem_1fr] items-center gap-x-4 gap-y-3">
+          <label for="start-language" class="text-sm">語言</label>
+          <Select v-model="startLanguage">
+            <SelectTrigger id="start-language" class="w-56"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="o in LANGUAGE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</SelectItem>
+            </SelectContent>
+          </Select>
+          <label for="start-speakers" class="text-sm">講者人數</label>
+          <div class="flex items-center gap-2">
+            <Select v-model="startSpeakerMode">
+              <SelectTrigger id="start-speakers" class="w-36"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">自動判斷</SelectItem>
+                <SelectItem value="exact">指定人數</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              v-if="startSpeakerMode === 'exact'"
+              v-model.number="startSpeakerCount"
+              type="number"
+              min="1"
+              max="50"
+              class="w-20"
+              aria-label="講者人數"
+            />
+          </div>
+        </div>
+        <p v-if="!asrReady && models.models.length" role="alert" class="text-xs text-warning">
+          還沒有可用的語音辨識模型，請到
+          <RouterLink :to="{ name: 'models' }" class="underline underline-offset-2">模型管理</RouterLink>
+          下載一個。
+        </p>
+        <p v-else-if="startProblem" role="alert" class="text-xs text-destructive">{{ startProblem }}</p>
+        <div class="flex justify-end">
+          <Button size="sm" :disabled="starting || !!startProblem || !asrReady" @click="startTranscription">
+            <Loader2 v-if="starting" class="size-4 animate-spin" aria-hidden="true" />
+            開始辨識
+          </Button>
+        </div>
+      </section>
+    </div>
 
     <!-- Not transcribed yet: the job's state, from the background queue. -->
     <section

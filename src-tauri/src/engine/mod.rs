@@ -8,6 +8,7 @@
 //! `Failed` until the user restarts it.
 
 mod launch;
+pub mod setup;
 pub mod types;
 
 use std::collections::HashMap;
@@ -63,7 +64,8 @@ struct Inner {
 }
 
 pub struct EngineManager {
-    launch: Result<Launch, String>,
+    /// Replaced when the engine is installed while the app runs.
+    launch: RwLock<Result<Launch, String>>,
     inner: Mutex<Inner>,
     pending: Pending,
     next_id: AtomicU64,
@@ -95,7 +97,7 @@ impl EngineManager {
             Err(message) => EngineState::NotInstalled { message: message.clone() },
         };
         Arc::new(Self {
-            launch,
+            launch: RwLock::new(launch),
             inner: Mutex::new(Inner { state, proc: None, generation: 0 }),
             pending: Arc::default(),
             next_id: AtomicU64::new(1),
@@ -103,6 +105,20 @@ impl EngineManager {
             last_probe: RwLock::new(probe_file.as_deref().and_then(load_probe)),
             probe_file,
         })
+    }
+
+    /// Use a newly installed runtime (or report it missing). The engine must
+    /// be stopped; it is left `Stopped` (or `NotInstalled`).
+    pub fn set_launch(&self, launch: Result<Launch, String>) {
+        let state = match &launch {
+            Ok(_) => EngineState::Stopped,
+            Err(message) => EngineState::NotInstalled { message: message.clone() },
+        };
+        *self.launch.write().unwrap_or_else(|e| e.into_inner()) = launch;
+        let mut inner = self.lock();
+        if inner.proc.is_none() {
+            self.set_state(&mut inner, state);
+        }
     }
 
     pub fn state(&self) -> EngineState {
@@ -125,7 +141,7 @@ impl EngineManager {
 
     /// Start the engine and wait until it has answered `info`. Blocking.
     pub fn start(self: &Arc<Self>) -> AppResult<EngineInfo> {
-        let launch = match &self.launch {
+        let launch = match &*self.launch.read().unwrap_or_else(|e| e.into_inner()) {
             Ok(l) => l.clone(),
             Err(message) => return Err(engine_err("ENGINE_NOT_INSTALLED", message.clone())),
         };

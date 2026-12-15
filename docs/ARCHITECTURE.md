@@ -68,6 +68,7 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 | 事件 | 內容 |
 |---|---|
 | `engine://state` | AI 引擎狀態：`notInstalled` / `stopped` / `starting` / `ready` / `failed` |
+| `engine://setup` | AI 引擎首次安裝：`idle` / `running`（階段、已下載量）/ `failed` / `done` |
 | `models://event` | 模型下載進度與狀態變化 |
 | `jobs://event` | 作業狀態（立即）與進度（每 250 ms 最多一次） |
 
@@ -175,12 +176,24 @@ Rust 主動推送狀態變化，前端不輪詢這些狀態：
 - 一個子行程，以 JSON lines 在 stdin / stdout 溝通；每個請求有 id，可取消。
 - 引擎內有全域鎖：同一時間只有一個重度工作（載入模型、推論）在用 GPU，其他請求回報 `queued` 等待。
 - 相容性測試在每個裝置上實際運算並比對結果；能否用 GPU 只看測試結果，不看顯示卡名稱。結果存在資料夾的 `probe-report.json`，引擎的 PyTorch 版本改變時作廢，顯示卡變更時不採用。
-- 開發時使用 `engine/.venv`；安裝版的 Python 環境在 Phase 5 處理。
+- Python 的選擇順序（`engine/launch.rs`）：環境變數 `MEETING_STUDIO_ENGINE_PYTHON` → 開發版的 `engine/.venv` → 安裝版已安裝的引擎。
+
+## 安裝檔與 AI 引擎安裝
+
+- `pnpm bundle`：`scripts/prepare-bundle.mjs` 把引擎專案（`pyproject.toml`、`uv.lock`、`src/`）、`uv.exe`、FFmpeg 與 `THIRD_PARTY_LICENSES.md` 複製到 `src-tauri/bundle-resources/`，`tauri build` 再合併 `tauri.bundle.conf.json` 把它們放進資源資料夾。資源只在建置安裝檔時加入，`pnpm tauri dev` 不受影響。
+- 安裝檔不含 Python：CUDA 版 PyTorch 會讓環境達到 7–8 GB。第一次啟動時由 `engine/setup.rs` 安裝：
+  1. 檢查可用空間（10 GB），停止引擎。
+  2. 把引擎專案複製到 `<資料夾>/engine/project/`。
+  3. 執行 `uv sync --frozen --no-dev --managed-python`。uv 的快取（`engine/uv-cache/`）與 Python（`engine/python/`）都在資料夾內，取消或失敗後再執行只會下載缺少的部分。清除繼承來的 `UV_*`、`PIP_*`、`PYTHON*` 環境變數並設 `UV_NO_CONFIG`，不受使用者電腦上的設定影響。
+  4. 每秒以快取與 Python 資料夾的大小回報進度（`engine://setup`）。
+  5. 成功後寫入 `installed.json`（引擎專案檔案的 SHA-256 指紋），切換引擎的 Python 並啟動。
+- 程式更新後，若內附的引擎專案指紋不同，引擎狀態變成「需要更新」，重新執行安裝即可（uv 只補差異）。
+- FFmpeg 的尋找順序：`MEETING_STUDIO_FFMPEG_DIR` → 資源資料夾的 `ffmpeg/` → 開發版的 `.tools/ffmpeg` → PATH。
 
 ## 隱私
 
 - 會議資料（音訊、逐字稿、摘要）只存在本機資料夾，沒有雲端同步，沒有遙測。
-- 對外連線只有三種，且都由使用者動作觸發：從 huggingface.co 下載模型、透過 Ollama 下載摘要模型、在系統瀏覽器開啟說明連結（允許的網域列在 `capabilities/default.json`）。
+- 對外連線只有四種，且都由使用者動作觸發：安裝 AI 引擎（uv 從 PyPI、download.pytorch.org 與 GitHub 的 python-build-standalone 下載鎖定的套件）、從 huggingface.co 下載模型、透過 Ollama 下載摘要模型、在系統瀏覽器開啟說明連結（允許的網域列在 `capabilities/default.json`）。
 - AI 引擎啟動時設定離線環境變數並關閉 pyannote 與 Hugging Face 的遙測；它不會收到 Token（啟動前從環境變數移除）。
 - 引擎另外在 Python 的 `socket` 層擋掉所有非本機（127.0.0.1、::1）的連線、傳送與名稱查詢（`meeting_engine/privacy.py` 的 `block_network`），所以就算某個函式庫忽略離線變數也連不出去。引擎本身不需要網路，模型由 app 下載。
 - Hugging Face Token 只存在 Windows 認證管理員，只送往 huggingface.co；前端只知道「是否已設定」。

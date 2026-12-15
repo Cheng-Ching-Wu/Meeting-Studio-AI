@@ -18,6 +18,7 @@ dist-ssr/
 # tauri
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/bundle-resources/
 # editor
 .vscode/*
 !.vscode/extensions.json

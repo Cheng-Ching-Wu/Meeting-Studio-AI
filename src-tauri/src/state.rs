@@ -14,6 +14,8 @@ pub struct AppState {
     /// Last full detection; refreshed on startup and on demand.
     pub hardware: RwLock<Option<HardwareReport>>,
     pub engine: Arc<EngineManager>,
+    /// First-run installation of the engine (installed app).
+    pub engine_setup: Arc<crate::engine::setup::EngineSetup>,
     pub models: Arc<ModelManager>,
     pub jobs: Arc<JobQueue>,
     pub summary_previews: Arc<crate::summaries::PreviewCache>,

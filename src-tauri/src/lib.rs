@@ -72,12 +72,21 @@ pub fn run() {
                 Err(e) => tracing::warn!(code = e.code(), "pending deletions retry failed: {e}"),
             });
 
+            let bundle = app.path().resource_dir().ok().and_then(|r| engine::setup::Bundle::find(&r));
+            let engine_root = paths.data_dir.join("engine");
             let launch = Launch::resolve(
-                app.path().resource_dir().ok().as_deref(),
+                bundle.as_ref().map(|b| engine::setup::installed_python(&engine_root, b)),
                 paths.models_dir.clone(),
                 paths.meetings_dir.clone(),
                 paths.cache_dir.clone(),
             );
+            // What setup will launch once it has installed the runtime.
+            let installed_launch = Launch {
+                python: engine::setup::python_path(&engine_root),
+                models_dir: paths.models_dir.clone(),
+                meetings_dir: paths.meetings_dir.clone(),
+                cache_dir: paths.cache_dir.clone(),
+            };
             let handle = app.handle().clone();
             let engine = EngineManager::new(
                 launch,
@@ -85,6 +94,16 @@ pub fn run() {
                     let _ = handle.emit("engine://state", s);
                 }),
                 Some(paths.data_dir.join("probe-report.json")),
+            );
+            let handle = app.handle().clone();
+            let engine_setup = engine::setup::EngineSetup::new(
+                bundle,
+                engine_root,
+                installed_launch,
+                engine.clone(),
+                Box::new(move |s: &engine::setup::SetupState| {
+                    let _ = handle.emit("engine://setup", s);
+                }),
             );
             // Start in the background: the window must not wait for Python.
             // Startup only loads the protocol loop; heavy libraries load on first use.
@@ -151,6 +170,7 @@ pub fn run() {
                 db,
                 hardware: RwLock::new(None),
                 engine,
+                engine_setup,
                 models,
                 jobs,
                 pipeline,
@@ -182,6 +202,9 @@ pub fn run() {
             commands::overview_stats,
             commands::engine_status,
             commands::engine_restart,
+            commands::engine_setup_status,
+            commands::engine_setup_start,
+            commands::engine_setup_cancel,
             commands::engine_probe,
             commands::models_list,
             commands::model_download,

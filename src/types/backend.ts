@@ -152,6 +152,13 @@ export type EngineState =
   | { state: "ready"; info: EngineInfo }
   | { state: "failed"; message: string };
 
+/** First-run installation of the engine's Python environment. */
+export type EngineSetupState =
+  | { state: "idle"; available: boolean }
+  | { state: "running"; stage: "prepare" | "download" | "verify"; bytes: number; expectedBytes: number }
+  | { state: "failed"; code: string; message: string }
+  | { state: "done" };
+
 export interface MatmulCheck {
   ok: boolean;
   maxAbsError: number | null;

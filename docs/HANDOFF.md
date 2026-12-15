@@ -69,7 +69,16 @@ Meeting-Studio-AI：本機執行的會議錄音轉逐字稿桌面 App。
 | dbb25b7 | 錄音完成流程：漂移校正、混音、建立會議、會議頁開始辨識 |
 
 - 錄音的設計與驗收見 `docs/RECORDING_PLAN.md`。第 10 節的硬體測試（10 分鐘雙軌、1 小時對時、插拔、睡眠、2 小時）還要使用者在自己的電腦上做。
-- 下一階段：Phase 5（強化與交付），見 DEVELOPMENT_PLAN。
+- Phase 5（強化與交付）在分支 `phase-5-hardening` 上：
+
+| commit | 內容 |
+|---|---|
+| 36efac9 | 安全與錯誤恢復：引擎網路封鎖、紀錄去敏、磁碟已滿 |
+| （待 commit） | NSIS 安裝檔、AI 引擎首次安裝（`engine/setup.rs`）、交付文件 |
+
+  - 使用者決定：2 小時壓力測試（C）略過；Playwright（E）需要下載瀏覽器，未執行。
+  - AI 引擎採「第一次啟動時下載」：安裝檔只帶引擎專案與 uv，由 `uv sync --frozen` 安裝；FFmpeg（LGPL）包進安裝檔。
+  - 建置：`pnpm bundle`（見 README）。測試結果與未驗證項目見 `docs/TEST_REPORT.md`。
 
 ## 使用者的工作習慣（必須遵守）
 
@@ -85,11 +94,11 @@ Meeting-Studio-AI：本機執行的會議錄音轉逐字稿桌面 App。
 
 - 啟動：`pnpm tauri dev`
 - 前端：`pnpm test`（vitest，目前 74 個）、`pnpm typecheck`（vue-tsc）；沒有 lint script。
-- Rust：在 `src-tauri/` 執行 `cargo test --lib`，目前 135 個通過、10 個 ignored。
+- Rust：在 `src-tauri/` 執行 `cargo test --lib`，目前 141 個通過、10 個 ignored。
   - 有一個既有 warning：`JobContext.kind`。clippy 另有幾個既有的 collapsible-if 提示。
   - 錄音硬體測試：`cargo run --release --example record_probe -- --help` 的選項見 RECORDING_PLAN 第 10 節。
   - 端到端：`MEETING_STUDIO_E2E_AUDIO=<檔案> cargo test --lib e2e_transcribe -- --ignored --nocapture`
-- 引擎：在 `engine/` 執行 `.venv/Scripts/python -m pytest -q`，目前 30 個。
+- 引擎：在 `engine/` 執行 `.venv/Scripts/python -m pytest -q`，目前 31 個。
 - App 資料夾：`%LOCALAPPDATA%\com.meetingstudio.app`，內含 DB、`models/`、`meetings/<id>/work/`。已下載的模型有 asr-large-v3、align-zh、align-en、diarization-community-1；Ollama 有 qwen3:4b、qwen3:8b。FFmpeg 開發用的複本在 `.tools/ffmpeg`。
 - 測試用會議：AISHELL-4 範例，約 33.5 分鐘，7 位講者。
 

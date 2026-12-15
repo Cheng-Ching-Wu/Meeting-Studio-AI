@@ -35,9 +35,10 @@ impl Launch {
     ///
     /// 1. `MEETING_STUDIO_ENGINE_PYTHON`: explicit override (development).
     /// 2. Debug builds: the repository's `engine/.venv` (created by `uv sync`).
-    /// 3. Installed app: `<resources>/engine/python/python.exe` (packaged in Phase 5).
+    /// 3. Installed app: the environment first-run setup created
+    ///    (`installed`, see [`super::setup`]); its error explains what to do.
     pub fn resolve(
-        resource_dir: Option<&Path>,
+        installed: Option<Result<PathBuf, String>>,
         models_dir: PathBuf,
         meetings_dir: PathBuf,
         cache_dir: PathBuf,
@@ -49,8 +50,11 @@ impl Launch {
         if cfg!(debug_assertions) {
             candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/.venv/Scripts/python.exe"));
         }
-        if let Some(res) = resource_dir {
-            candidates.push(res.join("engine").join("python").join("python.exe"));
+        let mut installed_err = None;
+        match installed {
+            Some(Ok(p)) => candidates.push(p),
+            Some(Err(e)) => installed_err = Some(e),
+            None => {}
         }
         match candidates.into_iter().find(|p| p.is_file()) {
             Some(python) => {
@@ -58,6 +62,7 @@ impl Launch {
                 tracing::info!(python = %python.display(), "engine runtime found");
                 Ok(Self { python, models_dir, meetings_dir, cache_dir })
             }
+            None if installed_err.is_some() => Err(installed_err.unwrap_or_default()),
             None => Err(if cfg!(debug_assertions) {
                 "找不到 AI 引擎執行環境。開發環境請在 engine 資料夾執行 uv sync。".to_string()
             } else {

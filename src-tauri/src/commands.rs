@@ -166,6 +166,22 @@ pub async fn engine_restart(state: State<'_, AppState>) -> AppResult<EngineInfo>
         .map_err(|e| AppError::Internal(format!("AI 引擎重新啟動中斷：{e}")))?
 }
 
+#[tauri::command]
+pub fn engine_setup_status(state: State<'_, AppState>) -> crate::engine::setup::SetupState {
+    state.engine_setup.state()
+}
+
+/// Download and install the engine runtime (progress as `engine://setup`).
+#[tauri::command]
+pub fn engine_setup_start(state: State<'_, AppState>) -> AppResult<()> {
+    state.engine_setup.start()
+}
+
+#[tauri::command]
+pub fn engine_setup_cancel(state: State<'_, AppState>) {
+    state.engine_setup.cancel();
+}
+
 /// Run real work on each device to see what this machine can do (seconds).
 #[tauri::command]
 pub async fn engine_probe(state: State<'_, AppState>) -> AppResult<ProbeReport> {

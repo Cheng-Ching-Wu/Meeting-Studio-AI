@@ -4,7 +4,7 @@ import { useIntervalFn } from "@vueuse/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import { computeVerdict, probeMatchesHardware } from "@/lib/engine";
-import type { EngineState, FfmpegStatus, HardwareReport, OllamaStatus, ProbeReport, ResourceUsage } from "@/types/backend";
+import type { EngineSetupState, EngineState, FfmpegStatus, HardwareReport, OllamaStatus, ProbeReport, ResourceUsage } from "@/types/backend";
 
 /** Hardware, live resource usage and engine availability. All values are measured. */
 export const useSystemStore = defineStore("system", () => {
@@ -21,6 +21,7 @@ export const useSystemStore = defineStore("system", () => {
   const probing = ref(false);
   const probeError = ref<string | null>(null);
   const restartingEngine = ref(false);
+  const engineSetup = ref<EngineSetupState | null>(null);
 
   async function detectHardware() {
     if (!inTauri()) {
@@ -88,6 +89,32 @@ export const useSystemStore = defineStore("system", () => {
     }
   }
 
+  async function refreshEngineSetup() {
+    if (!inTauri()) return;
+    try {
+      engineSetup.value = await ipc.engineSetupStatus();
+    } catch {
+      engineSetup.value = null;
+    }
+  }
+
+  /** Install the engine runtime; progress arrives as `engine://setup` events. */
+  async function startEngineSetup() {
+    try {
+      await ipc.engineSetupStart();
+    } catch (e) {
+      engineSetup.value = {
+        state: "failed",
+        code: e instanceof IpcError ? e.code : "INTERNAL",
+        message: e instanceof IpcError ? e.message : "無法開始安裝 AI 引擎",
+      };
+    }
+  }
+
+  async function cancelEngineSetup() {
+    await ipc.engineSetupCancel().catch(() => undefined);
+  }
+
   /** Real inference test on every device (takes a few seconds). */
   async function runProbe() {
     probing.value = true;
@@ -111,8 +138,11 @@ export const useSystemStore = defineStore("system", () => {
       await listen<EngineState>("engine://state", (e) => {
         engine.value = e.payload;
       });
+      await listen<EngineSetupState>("engine://setup", (e) => {
+        engineSetup.value = e.payload;
+      });
     }
-    await Promise.all([detectHardware(), refreshUsage(), refreshOllama(), refreshEngine(), refreshFfmpeg()]);
+    await Promise.all([detectHardware(), refreshUsage(), refreshOllama(), refreshEngine(), refreshEngineSetup(), refreshFfmpeg()]);
     usagePoll.resume();
     ollamaPoll.resume();
   }
@@ -137,6 +167,7 @@ export const useSystemStore = defineStore("system", () => {
     probing,
     probeError,
     restartingEngine,
+    engineSetup,
     probeStale,
     verdict,
     detectHardware,
@@ -144,6 +175,9 @@ export const useSystemStore = defineStore("system", () => {
     refreshFfmpeg,
     refreshEngine,
     restartEngine,
+    refreshEngineSetup,
+    startEngineSetup,
+    cancelEngineSetup,
     runProbe,
     start,
   };

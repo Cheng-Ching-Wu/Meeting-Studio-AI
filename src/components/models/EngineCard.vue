@@ -2,9 +2,10 @@
 // The local AI engine and its compatibility probe: shared by the Models
 // page and first-run setup.
 import { computed } from "vue";
-import { CheckCircle2, FlaskConical, RotateCcw, Sparkles, XCircle } from "@lucide/vue";
+import { CheckCircle2, Download, FlaskConical, RotateCcw, Sparkles, X, XCircle } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSystemStore } from "@/stores/system";
 import { formatBytes, orUnknown } from "@/lib/format";
@@ -14,6 +15,26 @@ const system = useSystemStore();
 const engine = computed(() => system.engine);
 const probe = computed(() => system.probe);
 const engineBusy = computed(() => engine.value?.state === "starting" || system.restartingEngine);
+
+// First-run installation (installed app only; a development build uses its own venv).
+const setup = computed(() => system.engineSetup);
+const setupRunning = computed(() => setup.value?.state === "running");
+const showSetup = computed(
+  () =>
+    setupRunning.value ||
+    setup.value?.state === "failed" ||
+    (setup.value?.state === "idle" && setup.value.available && engine.value?.state === "notInstalled"),
+);
+const STAGES: Record<string, string> = { prepare: "準備中", download: "下載並安裝", verify: "檢查安裝結果" };
+const setupProgress = computed(() => {
+  const s = setup.value;
+  if (s?.state !== "running") return null;
+  return {
+    stage: STAGES[s.stage] ?? s.stage,
+    pct: Math.min(99, (s.bytes / s.expectedBytes) * 100),
+    text: `${formatBytes(s.bytes)} / 約 ${formatBytes(s.expectedBytes)}`,
+  };
+});
 </script>
 
 <template>
@@ -46,6 +67,27 @@ const engineBusy = computed(() => engine.value?.state === "starting" || system.r
   </CardHeader>
 
   <CardContent class="flex flex-col gap-3 px-4 text-sm">
+    <div v-if="showSetup" class="flex flex-col gap-2 rounded-md border border-border p-3">
+      <p class="font-medium">安裝 AI 引擎</p>
+      <p class="text-muted-foreground">
+        第一次使用需要下載 Python 與語音辨識元件（下載約 3–4 GB，安裝後約 8 GB，需 10 GB 可用空間）。
+        只會連線到 Python 套件來源；中斷或取消後再按一次會從中斷處繼續。
+      </p>
+      <template v-if="setupProgress">
+        <div class="flex items-center justify-between text-xs text-muted-foreground">
+          <span>{{ setupProgress.stage }}…</span><span>{{ setupProgress.text }}</span>
+        </div>
+        <Progress :model-value="setupProgress.pct" class="h-1.5" aria-label="AI 引擎安裝進度" />
+      </template>
+      <p v-if="setup?.state === 'failed'" class="text-destructive" role="alert">{{ setup.message }}</p>
+      <div class="flex gap-2">
+        <Button v-if="!setupRunning" size="sm" @click="system.startEngineSetup()">
+          <Download class="size-4" />{{ setup?.state === "failed" ? "重試" : "安裝 AI 引擎" }}
+        </Button>
+        <Button v-else variant="outline" size="sm" @click="system.cancelEngineSetup()"><X class="size-4" />取消</Button>
+      </div>
+    </div>
+
     <p class="text-muted-foreground">
       相容性測試會在每個裝置上實際執行運算並比對結果，第一次需要數秒到一分鐘載入 PyTorch。測試不會連線網路。
     </p>

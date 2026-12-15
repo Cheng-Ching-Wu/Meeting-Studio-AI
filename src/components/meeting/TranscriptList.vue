@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatClock } from "@/lib/format";
 import { highlightParts, type Match } from "@/lib/search";
+import { trackLabel, type PlacedTrack } from "@/lib/tracks";
 import { displayText, recognisedText, segmentHint, speakerColor, speakerName } from "@/lib/transcript";
 import type { AudioPart, Segment, Speaker } from "@/types/backend";
 
@@ -31,6 +32,8 @@ const props = defineProps<{
   currentMatch?: number;
   /** Merged-import file dividers to show above segments, by segment id. */
   dividers?: Map<string, AudioPart[]>;
+  /** A meeting kept as tracks: the track of each segment, by segment id. */
+  tracks?: Map<string, PlacedTrack>;
 }>();
 
 const emit = defineEmits<{
@@ -177,6 +180,13 @@ defineExpose({ reveal, edit, editing: computed(() => editingId.value !== null) }
               >
                 {{ formatClock(s.startMs) }}
               </button>
+              <span
+                v-if="tracks?.get(s.id)"
+                class="rounded border px-1.5 text-[11px] leading-4"
+                :style="{ color: tracks.get(s.id)!.color, borderColor: tracks.get(s.id)!.color }"
+                :title="tracks.get(s.id)!.fileName"
+                >軌 {{ tracks.get(s.id)!.partIndex }}<span class="sr-only">（{{ trackLabel(tracks.get(s.id)!) }}，{{ tracks.get(s.id)!.fileName }}）</span></span
+              >
               <DropdownMenu>
                 <DropdownMenuTrigger as-child>
                   <button

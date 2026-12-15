@@ -44,6 +44,7 @@ import {
   speakerSpans,
   type Change,
 } from "@/lib/transcript";
+import { placeTracks, segmentTrack } from "@/lib/tracks";
 import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/lib/segments";
 import { filterSegments, findMatches, matchesBySegment, NO_FILTER, replaceText, type Filter } from "@/lib/search";
 import { useJobsStore } from "@/stores/jobs";
@@ -191,8 +192,16 @@ const matches = computed(() => findMatches(inRange.value, query.value));
 const matchMap = computed(() => matchesBySegment(matches.value));
 const visible = computed(() => (filter.value.matchesOnly ? filterSegments(inRange.value, filter.value, matches.value) : inRange.value));
 /** Files of a merged import: lines on the waveform, dividers in the transcript. */
-const boundaries = computed(() => partBoundaries(meeting.value?.parts));
-const dividers = computed(() => partDividers(visible.value, meeting.value?.parts));
+const merged = computed(() => meeting.value?.audioLayout === "merged");
+const boundaries = computed(() => (merged.value ? partBoundaries(meeting.value?.parts) : []));
+const dividers = computed(() => (merged.value ? partDividers(visible.value, meeting.value?.parts) : undefined));
+/** A meeting kept as tracks: lanes in the player, "軌 N" in the transcript. */
+const tracks = computed(() => (meeting.value?.audioLayout === "tracks" ? placeTracks(meeting.value.tracks) : []));
+const segmentTracks = computed(() =>
+  tracks.value.length ? new Map(visible.value.map((s) => [s.id, segmentTrack(tracks.value, s.startMs)!])) : undefined,
+);
+const hasAudio = computed(() => !!meeting.value?.audio || tracks.value.length > 0);
+const fallbackPath = computed(() => meeting.value?.audio?.asrInputPath ?? meeting.value?.asrInputPath ?? null);
 const visibleActive = computed(() => {
   const playingId = segments.value[activeIndex.value]?.id;
   return playingId ? visible.value.findIndex((s) => s.id === playingId) : -1;
@@ -622,10 +631,11 @@ const runInfo = computed(() => {
     <!-- A recording not transcribed yet: listen, then start recognition. -->
     <div v-else-if="meeting && !transcript && !loading && awaitingTranscription" class="flex flex-col gap-6 px-8 py-6">
       <AudioPlayer
-        v-if="meeting.audio"
+        v-if="hasAudio"
         ref="player"
-        :path="meeting.audio.path"
-        :fallback-path="meeting.audio.asrInputPath"
+        :path="meeting.audio?.path ?? ''"
+        :fallback-path="fallbackPath"
+        :tracks="tracks"
         :peaks="null"
         :duration-ms="meeting.durationMs"
         :spans="[]"
@@ -743,10 +753,11 @@ const runInfo = computed(() => {
       </div>
       <div class="flex flex-col gap-3 border-b border-border px-8 py-4">
         <AudioPlayer
-          v-if="meeting.audio"
+          v-if="hasAudio"
           ref="player"
-          :path="meeting.audio.path"
-          :fallback-path="meeting.audio.asrInputPath"
+          :path="meeting.audio?.path ?? ''"
+          :fallback-path="fallbackPath"
+          :tracks="tracks"
           :peaks="peaks"
           :duration-ms="meeting.durationMs"
           :spans="spans"
@@ -782,7 +793,7 @@ const runInfo = computed(() => {
         :version-id="transcript.versionId"
         :title="meeting.title"
         :date="meeting.meetingDate"
-        :has-audio="!!meeting.audio"
+        :has-audio="hasAudio"
         :speakers="transcript.speakers"
         @seek="(source) => (activeCitation = { ...source })"
         @clear-citation="activeCitation = null"
@@ -818,6 +829,7 @@ const runInfo = computed(() => {
         :matches="matchMap"
         :current-match="currentMatch"
         :dividers="dividers"
+        :tracks="segmentTracks"
         @seek="seekTo"
         @play-segment="(s) => player?.playRange(s.startMs, s.endMs)"
         @commit="commit"

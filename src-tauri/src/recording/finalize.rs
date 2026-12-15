@@ -329,7 +329,10 @@ impl FinalizeJob {
         let expected = tracks.iter().map(|t| t.mixed_ms()).max();
         let ran = ffmpeg::run(cmd, expected, ctx.cancel_flag(), &mut |p| ctx.progress("recording_mix", Some(p * 0.9)))?;
         if ran == Ran::Failed {
-            return Err(AppError::coded("RECORDING_FINALIZE_FAILED", "FFmpeg 無法合併錄音檔，分塊仍保留，可以重試"));
+            return Err(ffmpeg::failure(
+                &outputs[0].partial,
+                AppError::coded("RECORDING_FINALIZE_FAILED", "FFmpeg 無法合併錄音檔，分塊仍保留，可以重試"),
+            ));
         }
         Ok(())
     }

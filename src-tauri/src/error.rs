@@ -7,10 +7,10 @@ use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
-    #[error("資料庫錯誤")]
+    #[error("{}", if db_full(.0) { DISK_FULL_MESSAGE } else { "資料庫錯誤" })]
     Database(#[from] rusqlite::Error),
 
-    #[error("檔案存取失敗：{0}")]
+    #[error("{}", io_message(.0))]
     Io(#[from] std::io::Error),
 
     #[error("{0}")]
@@ -31,10 +31,32 @@ pub enum AppError {
     Coded { code: String, message: String },
 }
 
+pub const DISK_FULL_MESSAGE: &str = "磁碟空間不足，請清出空間後再試一次";
+
+/// ERROR_DISK_FULL (112) and ERROR_HANDLE_DISK_FULL (39) on Windows.
+pub fn io_full(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(112 | 39))
+}
+
+fn db_full(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+}
+
+fn io_message(e: &std::io::Error) -> String {
+    if io_full(e) { DISK_FULL_MESSAGE.to_string() } else { format!("檔案存取失敗：{e}") }
+}
+
 impl AppError {
+    /// Out of disk space, the way any part of the app may hit it.
+    pub fn disk_full() -> Self {
+        AppError::coded("DISK_FULL", DISK_FULL_MESSAGE)
+    }
+
     pub fn code(&self) -> &str {
         match self {
+            AppError::Database(e) if db_full(e) => "DISK_FULL",
             AppError::Database(_) => "DB_ERROR",
+            AppError::Io(e) if io_full(e) => "DISK_FULL",
             AppError::Io(_) => "IO_ERROR",
             AppError::InvalidInput(_) => "INVALID_INPUT",
             AppError::NotFound(_) => "NOT_FOUND",
@@ -65,3 +87,20 @@ impl AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_named_wherever_it_comes_from() {
+        let io = AppError::from(std::io::Error::from_raw_os_error(112));
+        assert_eq!((io.code(), io.to_string().as_str()), ("DISK_FULL", DISK_FULL_MESSAGE));
+        assert_eq!(AppError::from(std::io::Error::from(std::io::ErrorKind::StorageFull)).code(), "DISK_FULL");
+        let db = AppError::from(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None));
+        assert_eq!((db.code(), db.to_string().as_str()), ("DISK_FULL", DISK_FULL_MESSAGE));
+        let other = AppError::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(other.code(), "IO_ERROR");
+        assert!(other.to_string().starts_with("檔案存取失敗"));
+    }
+}

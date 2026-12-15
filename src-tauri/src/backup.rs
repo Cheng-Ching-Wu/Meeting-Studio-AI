@@ -235,6 +235,8 @@ fn allowed_entry(name: &str) -> bool {
     name.starts_with(MEETINGS_PREFIX)
         && !name.ends_with('/')
         && !name.contains('\\')
+        // `a:b` would write to an NTFS alternate data stream of `a`.
+        && !name.chars().any(|c| c == ':' || c.is_control())
         && name.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
         && resolve_within(Path::new("C:/x"), name).is_ok()
 }

@@ -187,7 +187,12 @@ pub fn read_file(path: &Path) -> AppResult<TemplateInput> {
     validate(file.template)
 }
 
+/// `path` comes from the save-file dialog: an absolute `.json` path.
 pub fn write_file(path: &Path, template: TemplateInput) -> AppResult<()> {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if !path.is_absolute() || ext.as_deref() != Some("json") {
+        return Err(invalid("請選擇 .json 的儲存位置"));
+    }
     let bytes = serde_json::to_vec_pretty(&TemplateFile { schema_version: SCHEMA_VERSION, template })
         .map_err(|_| AppError::Internal("無法匯出摘要範本".into()))?;
     std::fs::write(path, bytes)?;

@@ -197,7 +197,7 @@ fn entry_names_are_confined() {
     for ok in ["meeting-studio.db", "meetings/a/audio/x.mp3"] {
         assert!(allowed_entry(ok), "{ok}");
     }
-    for bad in ["meetings/../x", "meetings//x", "meetings/a/", "models/x", "C:/x", "meetings\\..\\x", "meetings/./x", "/meetings/x"] {
+    for bad in ["meetings/../x", "meetings//x", "meetings/a/", "models/x", "C:/x", "meetings\\..\\x", "meetings/./x", "/meetings/x", "meetings/a/x.mp3:hidden", "meetings/a/x\u{0}y"] {
         assert!(!allowed_entry(bad), "{bad}");
     }
 }

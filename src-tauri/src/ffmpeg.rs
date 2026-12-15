@@ -238,6 +238,20 @@ pub fn run(
     }
 }
 
+/// Below this much free space where FFmpeg was writing, a failed run is
+/// put down to the disk rather than the input.
+const LOW_SPACE_BYTES: u64 = 64 << 20;
+
+/// The error for a failed run that wrote to `output`: a full disk if that is
+/// the likely reason, otherwise `otherwise`.
+pub fn failure(output: &Path, otherwise: AppError) -> AppError {
+    let dir = output.parent().unwrap_or(output);
+    match crate::hardware::free_space(dir) {
+        Some(free) if free < LOW_SPACE_BYTES => AppError::disk_full(),
+        _ => otherwise,
+    }
+}
+
 /// Decode `src` into the recognition input at `dst`: first audio stream (or
 /// one channel of it), high-pass + loudness normalisation, 16 kHz mono
 /// PCM16 WAV. `on_progress` gets 0..1 when the length is known. Written to a
@@ -269,7 +283,7 @@ pub fn decode_for_asr(
         Ok(Ran::Done) => {}
         Ok(Ran::Failed) => {
             let _ = std::fs::remove_file(&tmp);
-            return Err(AppError::coded("DECODE_FAILED", "FFmpeg 無法解碼這個檔案，檔案可能已損毀"));
+            return Err(failure(dst, AppError::coded("DECODE_FAILED", "FFmpeg 無法解碼這個檔案，檔案可能已損毀")));
         }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);

@@ -1,4 +1,4 @@
-# 交接說明（2026-12-14）
+# 交接說明（2026-12-15）
 
 給接手這個專案的 AI Agent。先讀這份，再依需要讀 `docs/` 其他文件。
 
@@ -56,7 +56,20 @@ Meeting-Studio-AI：本機執行的會議錄音轉逐字稿桌面 App。
   - qwen3:4b 約 70 秒，但會把 2 個決議歸到結論或後續討論。改提示措辭沒有幫助，反而更差，所以提示維持原版。
   - 兩個模型都會把兩個決議合成一項，也會讓同一個決議在結論、重點裡重複出現。這部分還沒處理，可以考慮合併各批結果後再整理一次。
   - 執行方式：`cargo test --lib e2e_one_hour_synthetic_summary -- --ignored --nocapture`；加上 `MEETING_STUDIO_SUMMARY_MODEL=summary-qwen3-4b` 可改用 4B 對照。
-- 下一階段：Phase 4（錄音、歷史、匯出），見 DEVELOPMENT_PLAN。
+- Phase 4（錄音、歷史、匯出）在分支 `phase-4-history-export` 上，計畫中的功能已完成：
+
+| commit | 內容 |
+|---|---|
+| 87f7741 | 歷史頁：搜尋、篩選、列表／卡片檢視 |
+| a950dab | 會議編輯、收藏、封存、複製、刪除與批次操作 |
+| 89c5efa | 匯出 Word、Markdown、純文字、SRT、JSON |
+| 13d82f0 | 總覽統計、備份成 ZIP、驗證後還原 |
+| d23d52a | 錄音核心：分塊 WAV、當掉後恢復、硬體測試工具 `record_probe` |
+| 8a14eec | 錄音頁：試聽、裝置中斷自動暫停與重開、背景錄音、關閉視窗確認 |
+| dbb25b7 | 錄音完成流程：漂移校正、混音、建立會議、會議頁開始辨識 |
+
+- 錄音的設計與驗收見 `docs/RECORDING_PLAN.md`。第 10 節的硬體測試（10 分鐘雙軌、1 小時對時、插拔、睡眠、2 小時）還要使用者在自己的電腦上做。
+- 下一階段：Phase 5（強化與交付），見 DEVELOPMENT_PLAN。
 
 ## 使用者的工作習慣（必須遵守）
 
@@ -71,9 +84,10 @@ Meeting-Studio-AI：本機執行的會議錄音轉逐字稿桌面 App。
 ## 開發與檢查
 
 - 啟動：`pnpm tauri dev`
-- 前端：`pnpm test`（vitest，目前 55 個）、`pnpm typecheck`（vue-tsc）；沒有 lint script。
-- Rust：在 `src-tauri/` 執行 `cargo test --lib`，目前 68 個通過、9 個 ignored。
-  - 有一個既有 warning：`JobContext.kind`。
+- 前端：`pnpm test`（vitest，目前 74 個）、`pnpm typecheck`（vue-tsc）；沒有 lint script。
+- Rust：在 `src-tauri/` 執行 `cargo test --lib`，目前 135 個通過、10 個 ignored。
+  - 有一個既有 warning：`JobContext.kind`。clippy 另有幾個既有的 collapsible-if 提示。
+  - 錄音硬體測試：`cargo run --release --example record_probe -- --help` 的選項見 RECORDING_PLAN 第 10 節。
   - 端到端：`MEETING_STUDIO_E2E_AUDIO=<檔案> cargo test --lib e2e_transcribe -- --ignored --nocapture`
 - 引擎：在 `engine/` 執行 `.venv/Scripts/python -m pytest -q`，目前 30 個。
 - App 資料夾：`%LOCALAPPDATA%\com.meetingstudio.app`，內含 DB、`models/`、`meetings/<id>/work/`。已下載的模型有 asr-large-v3、align-zh、align-en、diarization-community-1；Ollama 有 qwen3:4b、qwen3:8b。FFmpeg 開發用的複本在 `.tools/ffmpeg`。

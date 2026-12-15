@@ -2,7 +2,9 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，版本號遵循 [語意化版本](https://semver.org/lang/zh-TW/)。
 
-## [未發布]
+## [0.2.0] — 2026-12-15
+
+從 0.1.0 升級需要手動下載安裝一次；之後的版本會在程式內提示更新。
 
 ### 新增
 

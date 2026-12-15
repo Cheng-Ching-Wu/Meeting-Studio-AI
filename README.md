@@ -89,6 +89,18 @@ pnpm bundle
 
 輸出：`src-tauri/target/release/bundle/nsis/Meeting Studio AI_<版本>_x64-setup.exe`。第一次建置時 Tauri 會自動下載 NSIS。
 
+### 發布（GitHub Actions）
+
+`.github/workflows/release.yml` 在 Windows 上建置安裝檔：
+
+1. 把 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 的版本改成新版本，更新 CHANGELOG，commit。
+2. 推上版本 tag：`git tag -a v0.2.0 -m "..." && git push origin v0.2.0`。
+3. Actions 建置完成後，安裝檔與 `.sha256` 會附在該版本的**草稿** release 上；補上說明後按 Publish。
+
+也可以在 Actions 頁面手動執行（Run workflow），只建置並保留成 artifact，不建立 release。
+
+FFmpeg 不從上游下載，而是取自本 repo 的 `build-deps` release（`ffmpeg-n8.1.4-win64-lgpl-shared.zip`，以 SHA-256 鎖定），確保每次建置附帶相同的檔案。要換 FFmpeg 版本時，上傳新的壓縮檔到 `build-deps`，並更新 workflow 中的檔名與雜湊值。
+
 ## 授權
 
 本專案以 [MIT 授權](LICENSE) 釋出。內附的 FFmpeg 為 LGPL v3，其他第三方元件與模型的授權見 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES.md)。

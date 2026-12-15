@@ -11,9 +11,32 @@ fn entry() -> AppResult<keyring::Entry> {
     keyring::Entry::new(SERVICE, HF_ACCOUNT).map_err(store_error)
 }
 
+fn cloud_entry(id: &str) -> AppResult<keyring::Entry> {
+    keyring::Entry::new(SERVICE, &format!("summary-provider-{id}")).map_err(store_error)
+}
+
+pub fn cloud_key(id: &str) -> AppResult<Option<String>> {
+    match cloud_entry(id)?.get_password() {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(store_error(e)),
+    }
+}
+
+pub fn set_cloud_key(id: &str, key: &str) -> AppResult<()> {
+    cloud_entry(id)?.set_password(key).map_err(store_error)
+}
+
+pub fn delete_cloud_key(id: &str) -> AppResult<()> {
+    match cloud_entry(id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(store_error(e)),
+    }
+}
+
 fn store_error(e: keyring::Error) -> AppError {
     // The error never includes the secret; log the kind only.
-    tracing::warn!("credential store error: {e}");
+    tracing::warn!(kind = ?std::mem::discriminant(&e), "credential store error");
     AppError::coded("CREDENTIAL_STORE", "無法存取 Windows 認證管理員")
 }
 

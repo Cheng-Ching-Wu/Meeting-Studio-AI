@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import { RouterLink } from "vue-router";
 import { ChevronDown, Copy, Pencil } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,7 @@ import { displaySpeakerNames, editedSpeakerNamesChanged, sectionSpeakerIds, sect
 import { speakerName } from "@/lib/transcript";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
-import type { Speaker, SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryTemplate, SummaryVersion, SummaryView } from "@/types/backend";
+import type { CloudSummaryConfirmation, CloudSummaryModel, CloudSummaryPreview, SummaryRequest, Speaker, SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryTemplate, SummaryVersion, SummaryView } from "@/types/backend";
 
 const props = defineProps<{ meetingId: string; versionId: string; title: string; date: string; hasAudio: boolean; speakers: Speaker[] }>();
 const emit = defineEmits<{ seek: [citation: SummaryCitation]; clearCitation: [] }>();
@@ -51,11 +52,28 @@ const selectedSpeakerLabel = computed(() => {
 });
 
 const installed = computed(() => models.summaryModels);
-watch(installed, (list) => {
-  if (!list.some((model) => model.id === modelId.value)) {
-    modelId.value = models.defaultSummaryId;
+const cloudModels = ref<CloudSummaryModel[]>([]);
+const cloudModelsError = ref<string | null>(null);
+const cloudLoading = ref(true);
+const hasModels = computed(() => installed.value.length > 0 || cloudModels.value.length > 0);
+const selectedCloudModel = computed(() => cloudModels.value.find((model) => model.id === modelId.value));
+watch([installed, cloudModels], ([local, cloud]) => {
+  if (![...local, ...cloud].some((model) => model.id === modelId.value)) {
+    modelId.value = models.defaultSummaryId || cloud[0]?.id || "";
   }
 }, { immediate: true });
+
+async function loadCloudModels() {
+  cloudLoading.value = true;
+  cloudModelsError.value = null;
+  try {
+    cloudModels.value = await ipc.cloudModelsList();
+  } catch (e) {
+    cloudModelsError.value = e instanceof IpcError ? e.message : "無法讀取雲端模型";
+  } finally {
+    cloudLoading.value = false;
+  }
+}
 
 const meetingJobs = computed(() => jobs.jobs.filter((job) => job.meetingId === props.meetingId && job.kind === "summarize"));
 const job = computed(() => meetingJobs.value.find(isActive)
@@ -84,6 +102,7 @@ async function load() {
 
 onMounted(() => {
   void models.refresh();
+  void loadCloudModels();
   void load();
   void ipc.templatesList().then((list) => {
     templates.value = list;
@@ -107,21 +126,77 @@ watch(selectedVersion, () => {
   void load();
 });
 
-async function generate() {
-  if (!modelId.value || !templateId.value || active.value || starting.value) return;
+const pendingCloud = ref<SummaryRequest | null>(null);
+const anonymize = ref(true);
+const cloudPreview = ref<CloudSummaryPreview | null>(null);
+const previewError = ref<string | null>(null);
+let previewAttempt = 0;
+
+async function loadCloudPreview() {
+  const request = pendingCloud.value;
+  if (!request) return;
+  const attempt = ++previewAttempt;
+  cloudPreview.value = null;
+  previewError.value = null;
+  try {
+    const result = await ipc.summaryCloudPreview(request, anonymize.value);
+    if (attempt === previewAttempt) cloudPreview.value = result;
+  } catch (e) {
+    if (attempt === previewAttempt) previewError.value = e instanceof IpcError ? e.message : "無法預覽會傳送的內容";
+  }
+}
+
+function closeCloudPreview() {
+  if (starting.value) return;
+  previewAttempt++;
+  pendingCloud.value = null;
+  cloudPreview.value = null;
+  previewError.value = null;
+}
+
+watch(anonymize, () => void loadCloudPreview());
+watch(() => [props.meetingId, props.versionId], closeCloudPreview);
+
+async function queue(request: SummaryRequest, confirmation?: CloudSummaryConfirmation) {
+  if (active.value || starting.value) return;
   starting.value = true;
   error.value = null;
   try {
-    await ipc.summaryGenerate({
-      meetingId: props.meetingId, versionId: props.versionId, modelId: modelId.value,
-      detailLevel: detailLevel.value, templateId: templateId.value || undefined,
-    });
+    await ipc.summaryGenerate(request, confirmation);
+    pendingCloud.value = null;
     selectedVersion.value = "";
     await jobs.refresh();
   } catch (e) {
-    error.value = e instanceof IpcError ? e.message : "無法啟動摘要作業";
+    const message = e instanceof IpcError ? e.message : "無法啟動摘要作業";
+    if (confirmation && pendingCloud.value) {
+      cloudPreview.value = null;
+      previewError.value = message;
+    } else {
+      error.value = message;
+    }
   } finally {
     starting.value = false;
+  }
+}
+
+async function generate() {
+  if (!modelId.value || !templateId.value || active.value || starting.value || pendingCloud.value) return;
+  const request = {
+    meetingId: props.meetingId, versionId: props.versionId, modelId: modelId.value,
+    detailLevel: detailLevel.value, templateId: templateId.value,
+  };
+  if (selectedCloudModel.value) {
+    error.value = null;
+    pendingCloud.value = request;
+    await loadCloudPreview();
+    return;
+  }
+  await queue(request);
+}
+
+function sendCloud() {
+  if (pendingCloud.value && cloudPreview.value?.confirmation.anonymizeSpeakers === anonymize.value) {
+    void queue(pendingCloud.value, cloudPreview.value.confirmation);
   }
 }
 
@@ -186,10 +261,15 @@ async function saveEdit() {
   <section class="min-h-0 flex-1 overflow-y-auto" aria-label="會議摘要">
     <div class="mx-auto flex max-w-5xl flex-col gap-5 px-8 py-5">
       <div class="flex flex-wrap items-end gap-3">
-        <label v-if="installed.length" class="flex flex-col gap-1 text-xs text-muted-foreground">
+        <label v-if="hasModels" class="flex flex-col gap-1 text-xs text-muted-foreground">
           摘要模型
           <select v-model="modelId" :disabled="active || starting" class="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground">
-            <option v-for="model in installed" :key="model.id" :value="model.id">{{ model.name }}</option>
+            <optgroup v-if="installed.length" label="本機 Ollama">
+              <option v-for="model in installed" :key="model.id" :value="model.id">{{ model.name }}</option>
+            </optgroup>
+            <optgroup v-if="cloudModels.length" label="雲端">
+              <option v-for="model in cloudModels" :key="model.id" :value="model.id">{{ model.name }}（雲端）</option>
+            </optgroup>
           </select>
         </label>
         <label v-if="templates.length" class="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -198,21 +278,22 @@ async function saveEdit() {
             <option v-for="template in templates" :key="template.id" :value="template.id">{{ template.name }}</option>
           </select>
         </label>
-        <label v-if="installed.length" class="flex flex-col gap-1 text-xs text-muted-foreground">
+        <label v-if="hasModels" class="flex flex-col gap-1 text-xs text-muted-foreground">
           詳細程度
           <select v-model="detailLevel" :disabled="active || starting" class="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground">
             <option v-for="(label, level) in SUMMARY_DETAIL_LABEL" :key="level" :value="level">{{ label }}</option>
           </select>
         </label>
-        <Button v-if="installed.length" size="sm" :disabled="active || starting || models.loading || !templateId" @click="generate">
+        <Button v-if="hasModels" size="sm" :disabled="active || starting || !modelId || !templateId" @click="generate">
           {{ summary ? "重新產生摘要" : "產生摘要" }}
         </Button>
         <Button v-if="job && active" size="sm" variant="outline" @click="jobs.cancel(job)">取消</Button>
-        <template v-if="!installed.length && !models.loading">
-          <p class="text-sm text-muted-foreground">{{ models.loadError ?? "請啟動 Ollama，並在模型管理確認本機已有摘要模型。" }}</p>
-          <Button variant="outline" size="sm" @click="models.refresh()">重新檢查</Button>
+        <template v-if="!hasModels && !models.loading && !cloudLoading">
+          <p class="text-sm text-muted-foreground">請在 <RouterLink :to="{ name: 'models' }" class="underline underline-offset-2">模型管理</RouterLink> 設定摘要模型。</p>
+          <Button variant="outline" size="sm" @click="() => { void models.refresh(); void loadCloudModels(); }">重新檢查</Button>
         </template>
       </div>
+      <p v-if="cloudModelsError" class="text-sm text-destructive" role="alert">{{ cloudModelsError }}</p>
       <p v-if="templateError" class="text-sm text-destructive" role="alert">{{ templateError }}</p>
 
       <div v-if="job && (active || job.status !== 'succeeded')" class="flex flex-col gap-2 text-sm" :role="job.status === 'failed' ? 'alert' : 'status'">
@@ -223,6 +304,30 @@ async function saveEdit() {
         </p>
         <Progress v-if="active && job.progress !== null" :model-value="job.progress * 100" class="h-1.5" aria-label="摘要生成進度" />
       </div>
+      <Dialog :open="pendingCloud !== null" @update:open="(open) => { if (!open) closeCloudPreview(); }">
+        <DialogContent v-if="pendingCloud">
+          <DialogHeader>
+            <DialogTitle>傳送逐字稿以產生摘要？</DialogTitle>
+            <DialogDescription>將送出逐字稿文字、講者名稱或代號與摘要範本。音訊留在本機。</DialogDescription>
+          </DialogHeader>
+          <dl v-if="cloudPreview" class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+            <dt class="text-muted-foreground">服務</dt><dd>{{ cloudPreview.service }}</dd>
+            <dt class="text-muted-foreground">端點網址</dt><dd class="break-all">{{ cloudPreview.endpoint }}</dd>
+            <dt class="text-muted-foreground">預估送出字數</dt><dd>約 {{ cloudPreview.estimatedChars.toLocaleString("zh-TW") }} 字（含提示與範本）</dd>
+          </dl>
+          <p v-else-if="previewError" class="text-sm text-destructive" role="alert">{{ previewError }}</p>
+          <p v-else class="text-sm text-muted-foreground" role="status">正在估算會送出的字數…</p>
+          <label class="flex items-center gap-2 text-sm">
+            <input v-model="anonymize" type="checkbox" class="accent-primary" :disabled="starting" />
+            將講者名稱換成代號
+          </label>
+          <DialogFooter>
+            <Button variant="outline" :disabled="starting" @click="closeCloudPreview">取消</Button>
+            <Button v-if="previewError" @click="loadCloudPreview">重新讀取</Button>
+            <Button v-else :disabled="!cloudPreview || starting || active" @click="sendCloud">傳送</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
       <p v-else-if="loading" class="text-sm text-muted-foreground" role="status">正在讀取摘要…</p>
       <div v-if="versions.length" class="flex flex-wrap items-end gap-3">
@@ -241,6 +346,7 @@ async function saveEdit() {
           <p class="text-sm font-medium">{{ title }} · {{ date }}</p>
           <p class="text-xs text-muted-foreground">
             摘要第 {{ summary.versionNo }} 版 · {{ summary.templateName }} · {{ summary.modelName }} · {{ SUMMARY_DETAIL_LABEL[summary.detailLevel] }}
+            <span v-if="summary.cloudService"> · 由 {{ summary.cloudService }} 產生（雲端）</span>
             <span v-if="summary.transcriptVersionNo !== null"> · 來源逐字稿第 {{ summary.transcriptVersionNo }} 版</span>
             · {{ new Date(summary.createdAt).toLocaleString("zh-TW") }} · 分 {{ summary.stats.chunks }} 批處理
           </p>

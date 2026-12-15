@@ -1,4 +1,5 @@
 mod backup;
+mod cloud_summary;
 mod commands;
 mod credentials;
 mod db;
@@ -292,6 +293,11 @@ pub fn run() {
             commands::location_recover_retry,
             commands::meeting_get,
             commands::transcript_get,
+            commands::cloud_models_list,
+            commands::cloud_model_save,
+            commands::cloud_model_delete,
+            commands::cloud_model_test,
+            commands::summary_cloud_preview,
             commands::summary_generate,
             commands::summary_get,
             commands::summary_versions,

@@ -464,6 +464,34 @@ export interface SummaryPreview {
   speakerNames: Record<string, string>;
 }
 
+export type CloudSummaryProvider = "open_ai" | "anthropic";
+
+export interface CloudSummaryModelInput {
+  name: string;
+  provider: CloudSummaryProvider;
+  endpoint: string;
+  model: string;
+  context: number;
+  output: number;
+}
+
+export interface CloudSummaryModel extends CloudSummaryModelInput {
+  id: string;
+  hasKey: boolean;
+}
+
+export interface CloudSummaryConfirmation {
+  fingerprint: string;
+  anonymizeSpeakers: boolean;
+}
+
+export interface CloudSummaryPreview {
+  service: string;
+  endpoint: string;
+  estimatedChars: number;
+  confirmation: CloudSummaryConfirmation;
+}
+
 export interface SummaryRequest extends SummaryOptions {
   meetingId: string;
   versionId: string;
@@ -476,6 +504,7 @@ export interface SummaryCitation {
 }
 
 export interface SummaryVersion {
+  cloudService?: string | null;
   id: string;
   versionNo: number;
   transcriptVersionNo: number | null;

@@ -10,6 +10,7 @@ import { useSystemStore } from "@/stores/system";
 import { formatBytes, orUnknown } from "@/lib/format";
 import { gpuUsable, sameGpu } from "@/lib/engine";
 import { recommendationKey } from "@/lib/recommend";
+import CloudSummaryModels from "@/components/settings/CloudSummaryModels.vue";
 import HfTokenCard from "@/components/models/HfTokenCard.vue";
 import ModelItem from "@/components/models/ModelItem.vue";
 import EngineCard from "@/components/models/EngineCard.vue";
@@ -205,6 +206,7 @@ onMounted(() => {
           </p>
         </Card>
       </section>
+      <CloudSummaryModels />
     </div>
   </div>
 </template>

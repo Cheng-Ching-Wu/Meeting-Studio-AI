@@ -1,5 +1,7 @@
 //! Generate summaries from an immutable in-memory transcript snapshot.
 
+pub mod cloud;
+
 #[cfg(test)]
 mod long_test;
 
@@ -101,7 +103,7 @@ fn schema(template: &TemplateInput, detail: DetailLevel) -> Value {
     })
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq, Serialize)]
 struct SourceRow {
     id: String,
     speaker: Option<String>,
@@ -241,13 +243,13 @@ fn chunk_rows(rows: &[SourceRow], input_bytes: usize) -> Vec<Chunk> {
     chunks
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ModelOutput {
     items: Vec<ModelItem>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ModelItem {
     kind: String,
@@ -278,6 +280,8 @@ struct Stats {
     retries: usize,
     discarded_references: usize,
     discarded_items: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cloud_service: Option<String>,
 }
 
 #[derive(Default)]
@@ -326,13 +330,21 @@ impl Combined {
 
 /// The instructions and the transcript batches that fit beside them.
 fn plan(rows: &[SourceRow], template: &TemplateInput, detail: DetailLevel) -> AppResult<(String, Vec<Chunk>)> {
+    plan_with_limits(rows, template, detail, CONTEXT_TOKENS, detail.output_tokens(), "", 0)
+}
+
+fn plan_with_limits(
+    rows: &[SourceRow], template: &TemplateInput, detail: DetailLevel,
+    context: usize, output: usize, suffix: &str, schema_bytes: usize,
+) -> AppResult<(String, Vec<Chunk>)> {
     let mut prompt = format!("{SYSTEM}\n{}\n各區塊的生成指令如下。\n", detail.instruction());
     for section in &template.sections {
         use std::fmt::Write as _;
         let _ = writeln!(prompt, "{}（{}） {}", section.key, section.title, section.instruction);
     }
-    let reserve = PROMPT_RESERVE.max(prompt.len() + 384);
-    let input_bytes = (CONTEXT_TOKENS - detail.output_tokens()).saturating_sub(reserve);
+    prompt.push_str(suffix);
+    let reserve = PROMPT_RESERVE.max(prompt.len() + 384 + schema_bytes);
+    let input_bytes = context.saturating_sub(output).saturating_sub(reserve);
     if input_bytes < 512 {
         return Err(AppError::InvalidInput("摘要範本的生成指令超過可用篇幅".into()));
     }
@@ -483,6 +495,7 @@ pub struct SummaryVersion {
     version_no: i64,
     transcript_version_no: Option<i64>,
     model_name: String,
+    cloud_service: Option<String>,
     template_name: String,
     detail_level: String,
     created_at: String,
@@ -583,7 +596,8 @@ fn save(
 const VERSION_COLUMNS: &str =
     "s.id, s.version_no, v.version_no, s.model_name, COALESCE(s.detail_level, 'standard'), s.created_at,
     (s.is_stale = 1 OR (s.is_current = 1 AND m.summary_status = 'stale') OR COALESCE(v.is_current, 0) = 0),
-    s.is_current, s.is_edited, COALESCE(json_extract(s.template_snapshot_json, '$.name'), '一般會議')";
+    s.is_current, s.is_edited, COALESCE(json_extract(s.template_snapshot_json, '$.name'), '一般會議'),
+    CASE WHEN json_valid(s.generation_json) THEN json_extract(s.generation_json, '$.cloudService') END";
 
 const VERSION_FROM: &str = "FROM summaries s JOIN meetings m ON m.id = s.meeting_id
     LEFT JOIN transcript_versions v ON v.id = s.transcript_version_id";
@@ -600,6 +614,7 @@ fn version_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SummaryVersion>
         is_current: row.get(7)?,
         is_edited: row.get(8)?,
         template_name: row.get(9)?,
+        cloud_service: row.get(10)?,
     })
 }
 
@@ -633,7 +648,7 @@ pub fn get(c: &Connection, meeting_id: &str, summary_id: Option<&str>) -> AppRes
                 WHERE s.meeting_id = ?1 AND (s.id = ?2 OR (?2 IS NULL AND s.is_current = 1))"
             ),
             params![meeting_id, summary_id],
-            |r| Ok((version_from_row(r)?, r.get::<_, Option<String>>(10)?, r.get::<_, String>(11)?)),
+            |r| Ok((version_from_row(r)?, r.get::<_, Option<String>>(11)?, r.get::<_, String>(12)?)),
         )
         .optional()?;
     let Some((version, stats, content)) = row else {
@@ -968,6 +983,11 @@ impl JobHandler for SummaryJob {
         }
         let request: SummaryRequest = serde_json::from_value(ctx.params.clone())
             .map_err(|_| AppError::InvalidInput("摘要作業缺少來源逐字稿版本".into()))?;
+        if let Some(approval) = ctx.params.get("cloudApproval") {
+            let approval = serde_json::from_value(approval.clone())
+                .map_err(|_| cloud::consent_required())?;
+            return cloud::run(&self.0, ctx, &request, &approval);
+        }
         if ctx.meeting_id.as_deref() != Some(&request.meeting_id) || ctx.model_id.as_deref() != Some(&request.options.model_id) {
             return Err(AppError::InvalidInput("摘要作業的會議或模型設定不符".into()));
         }

@@ -160,7 +160,8 @@ onMounted(async () => {
         <CardContent class="px-4 text-sm text-muted-foreground">
           <ul class="list-disc space-y-1 pl-5">
             <li>不收集使用資料，沒有遙測與雲端同步。</li>
-            <li>摘要只透過本機 Ollama（127.0.0.1）產生。</li>
+            <li>自動摘要只使用本機 Ollama。手動摘要可選擇雲端模型，每次都須確認才會傳送逐字稿與範本。</li>
+            <li>音訊、語音辨識與講者分離留在本機。雲端 API 金鑰存於 Windows 認證管理員。</li>
             <li>紀錄檔不包含逐字稿內容或任何憑證。</li>
             <li>檢查更新只連到 github.com 查詢版本，可在上方「更新」關閉。</li>
           </ul>

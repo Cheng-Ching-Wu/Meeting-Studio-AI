@@ -189,9 +189,9 @@ onMounted(async () => {
               <CardHeader class="px-4"><CardTitle class="flex items-center gap-2 text-sm"><ShieldCheck class="size-4" />隱私</CardTitle></CardHeader>
               <CardContent class="px-4 text-sm text-muted-foreground">
                 <ul class="list-disc space-y-1.5 pl-5">
-                  <li>錄音、逐字稿與摘要只在這台電腦上處理與儲存，不會上傳。</li>
-                  <li>摘要由本機的 Ollama（127.0.0.1）產生，不使用雲端 AI。</li>
-                  <li>需要網路的只有：安裝 AI 引擎、下載模型（huggingface.co；摘要模型由 Ollama 下載），以及啟動時到 github.com 檢查新版本（可在設定關閉）。</li>
+                  <li>錄音、語音辨識與講者分離留在本機。自動摘要只用本機 Ollama。</li>
+                  <li>雲端摘要預設關閉。若在模型管理啟用雲端模型，手動產生摘要前須確認服務與送出內容。</li>
+                  <li>安裝 AI 引擎、下載模型和檢查更新需要網路。可在設定關閉啟動時檢查更新。</li>
                   <li>不收集使用資料，沒有遙測；紀錄檔不包含逐字稿內容或任何憑證。</li>
                 </ul>
               </CardContent>
@@ -272,7 +272,7 @@ onMounted(async () => {
           <!-- 5 Ollama -->
           <template v-else-if="step === 'ollama'">
             <p class="text-sm text-muted-foreground">
-              摘要由 Ollama 在這台電腦上執行。Ollama 是免費的獨立程式，安裝後會在背景執行；本應用程式只連線本機的 127.0.0.1。
+              本機摘要由 Ollama 執行。Ollama 是免費的獨立程式，安裝後會在背景執行，本程式透過 127.0.0.1 連線。
             </p>
             <Card class="gap-2 py-4">
               <CardContent class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 text-sm">

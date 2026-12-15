@@ -549,10 +549,57 @@ pub async fn transcript_get(state: State<'_, AppState>, meeting_id: String) -> A
 }
 
 #[tauri::command]
-pub async fn summary_generate(state: State<'_, AppState>, mut request: SummaryRequest) -> AppResult<JobView> {
+pub async fn cloud_models_list(state: State<'_, AppState>) -> AppResult<Vec<crate::cloud_summary::Model>> {
+    let db = state.db.clone();
+    blocking("讀取雲端模型", move || db.with(|c| crate::cloud_summary::list(c))).await
+}
+
+#[tauri::command]
+pub async fn cloud_model_save(
+    state: State<'_, AppState>, id: Option<String>, input: crate::cloud_summary::ModelInput,
+    key: Option<String>, consent: bool,
+) -> AppResult<crate::cloud_summary::Model> {
+    let db = state.db.clone();
+    blocking("儲存雲端模型", move || db.with(|c| crate::cloud_summary::save(c, id.as_deref(), input, key.as_deref(), consent))).await
+}
+
+#[tauri::command]
+pub async fn cloud_model_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("刪除雲端模型", move || db.with(|c| crate::cloud_summary::delete(c, &id))).await
+}
+
+#[tauri::command]
+pub async fn cloud_model_test(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("測試雲端模型", move || {
+        let session = db.with(|c| crate::cloud_summary::Session::open(&crate::cloud_summary::find(c, &id)?))?;
+        session.test()
+    }).await
+}
+
+#[tauri::command]
+pub async fn summary_cloud_preview(
+    state: State<'_, AppState>, request: SummaryRequest, anonymize_speakers: bool,
+) -> AppResult<summaries::cloud::Preview> {
+    let db = state.db.clone();
+    blocking("預覽摘要送出內容", move || db.with(|c| summaries::cloud::preview(c, &request, anonymize_speakers))).await
+}
+
+#[tauri::command]
+pub async fn summary_generate(
+    state: State<'_, AppState>, mut request: SummaryRequest,
+    cloud_confirmation: Option<summaries::cloud::Confirmation>,
+) -> AppResult<JobView> {
     let jobs = state.jobs.clone();
     let db = state.db.clone();
     blocking("產生摘要", move || {
+        if let Some(approval) = cloud_confirmation {
+            return summaries::cloud::enqueue(&db, &jobs, request, approval);
+        }
+        if request.options.model_id.starts_with("cloud-") {
+            return Err(summaries::cloud::consent_required());
+        }
         ollama::summary_model(&request.options.model_id)?;
         db.with(|c| request.options.freeze_template(c))?;
         jobs.enqueue(JobKind::Summarize, Some(&request.meeting_id), Some(&request.options.model_id), &serde_json::json!(request))

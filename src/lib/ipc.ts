@@ -61,6 +61,10 @@ import type {
   SummaryPreview,
   SummaryPreviewRequest,
   SummaryRequest,
+  CloudSummaryConfirmation,
+  CloudSummaryModel,
+  CloudSummaryModelInput,
+  CloudSummaryPreview,
   SummarySectionEdit,
   SummaryTemplate,
   SummaryTemplateInput,
@@ -187,7 +191,15 @@ export const ipc = {
   meetingGet: (id: string) => call<MeetingDetail>("meeting_get", { id }),
   /** The current transcript version; null while there is none. */
   transcriptGet: (meetingId: string) => call<Transcript | null>("transcript_get", { meetingId }),
-  summaryGenerate: (request: SummaryRequest) => call<JobView>("summary_generate", { request }),
+  cloudModelsList: () => call<CloudSummaryModel[]>("cloud_models_list"),
+  cloudModelSave: (id: string | undefined, input: CloudSummaryModelInput, key: string | undefined, consent: boolean) =>
+    call<CloudSummaryModel>("cloud_model_save", { id, input, key, consent }),
+  cloudModelDelete: (id: string) => call<void>("cloud_model_delete", { id }),
+  cloudModelTest: (id: string) => call<void>("cloud_model_test", { id }),
+  summaryCloudPreview: (request: SummaryRequest, anonymizeSpeakers: boolean) =>
+    call<CloudSummaryPreview>("summary_cloud_preview", { request, anonymizeSpeakers }),
+  summaryGenerate: (request: SummaryRequest, cloudConfirmation?: CloudSummaryConfirmation) =>
+    call<JobView>("summary_generate", { request, cloudConfirmation }),
   summaryGet: (meetingId: string, summaryId?: string) => call<SummaryView | null>("summary_get", { meetingId, summaryId }),
   summaryVersions: (meetingId: string) => call<SummaryVersion[]>("summary_versions", { meetingId }),
   summarySectionEdit: (edit: SummarySectionEdit) => call<void>("summary_section_edit", { edit }),

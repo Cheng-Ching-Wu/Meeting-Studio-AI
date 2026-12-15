@@ -259,6 +259,7 @@ pub fn run() {
             commands::job_dismiss,
             commands::audio_inspect,
             commands::meeting_import,
+            commands::meeting_import_parts,
             commands::meeting_transcribe,
             commands::meetings_list,
             commands::meetings_search,

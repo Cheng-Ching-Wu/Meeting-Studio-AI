@@ -365,9 +365,14 @@ impl Pipeline {
             return Err(AppError::coded("AUDIO_MISSING", "找不到這場會議的原始音訊檔，可能已被移動或刪除"));
         }
         let started = Instant::now();
-        ffmpeg::decode_for_asr(&dir, &src, &f.input, opts.channel, header_ms, ctx.cancel_flag(), &mut |p| {
-            ctx.progress("prepare", Some(offset + weight * p))
-        })?;
+        let parts = self.db.with(|c| super::import_parts::asr_parts(&self.paths, c, meeting_id))?;
+        let mut progress = |p| ctx.progress("prepare", Some(offset + weight * p));
+        let timings = if parts.is_empty() {
+            ffmpeg::decode_for_asr(&dir, &src, &f.input, opts.channel, header_ms, ctx.cancel_flag(), &mut progress)?;
+            Vec::new()
+        } else {
+            super::import_parts::prepare_asr(ctx, &dir, &parts, opts.channel, &f.input, &mut progress)?
+        };
         let decoded = ffmpeg::wav_duration_ms(&f.input, ffmpeg::ASR_SAMPLE_RATE)?;
         if decoded == 0 {
             return Err(AppError::coded("AUDIO_EMPTY", "這個檔案解碼後沒有任何音訊"));
@@ -399,6 +404,12 @@ impl Pipeline {
                 &format!("UPDATE audio_files SET duration_ms = ?2 WHERE meeting_id = ?1 AND {}", super::SOURCE_AUDIO),
                 rusqlite::params![meeting_id, decoded as i64],
             )?;
+            for (part, (start_ms, duration_ms)) in parts.iter().zip(timings) {
+                tx.execute(
+                    "UPDATE audio_files SET offset_ms = ?2, duration_ms = ?3 WHERE id = ?1",
+                    rusqlite::params![part.id, start_ms as i64, duration_ms as i64],
+                )?;
+            }
             tx.execute("DELETE FROM audio_files WHERE meeting_id = ?1 AND kind = 'asr_input'", [meeting_id])?;
             tx.execute(
                 "INSERT INTO audio_files (id, meeting_id, kind, path, container, codec, sample_rate, channels, duration_ms, size_bytes)

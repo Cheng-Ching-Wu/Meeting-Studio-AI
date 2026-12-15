@@ -23,6 +23,7 @@ import type {
   FfmpegStatus,
   HardwareReport,
   ImportRequest,
+  ImportPartsRequest,
   ImportResult,
   JobView,
   LocationRecovery,
@@ -168,6 +169,7 @@ export const ipc = {
   /** Reads the file only: format, length, duplicates. */
   audioInspect: (path: string) => call<AudioInspection>("audio_inspect", { path }),
   /** Copies the file into a new meeting and queues its transcription. */
+  meetingImportParts: (request: ImportPartsRequest) => call<JobView>("meeting_import_parts", { request }),
   meetingImport: (request: ImportRequest) => call<ImportResult>("meeting_import", { request }),
   /** Queue recognition for a meeting without a transcript (a finished recording). */
   meetingTranscribe: (meetingId: string, options: TranscribeOptions) =>

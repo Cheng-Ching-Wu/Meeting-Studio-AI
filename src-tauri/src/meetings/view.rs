@@ -107,11 +107,21 @@ pub struct VersionView {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AudioPartView {
+    pub part_index: i64,
+    pub file_name: String,
+    pub offset_ms: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MeetingDetail {
     #[serde(flatten)]
     pub summary: MeetingSummary,
     pub language: Option<String>,
     pub audio: Option<AudioView>,
+    pub parts: Vec<AudioPartView>,
     pub version: Option<VersionView>,
 }
 
@@ -198,7 +208,17 @@ pub fn detail(paths: &AppPaths, c: &Connection, id: &str) -> AppResult<MeetingDe
         )
         .optional()?;
 
-    Ok(MeetingDetail { summary, language, audio, version })
+    let mut statement = c.prepare(
+        "SELECT part_index, original_filename, offset_ms, coalesce(duration_ms, header_duration_ms)
+         FROM audio_files WHERE meeting_id = ?1 AND kind = 'import_part' ORDER BY part_index",
+    )?;
+    let parts = statement.query_map([id], |r| Ok(AudioPartView {
+        part_index: r.get(0)?,
+        file_name: r.get(1)?,
+        offset_ms: r.get(2)?,
+        duration_ms: r.get(3)?,
+    }))?.collect::<Result<_, _>>()?;
+    Ok(MeetingDetail { summary, language, audio, version, parts })
 }
 
 #[derive(Debug, Clone, Serialize)]

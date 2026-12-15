@@ -1,14 +1,12 @@
 <script setup lang="ts">
-// Import audio files (F-03): each file becomes its own meeting and is
-// queued for transcription. Files are read by the app (ffprobe), copied
-// into the meeting folder, and never changed.
+// Import audio files as separate meetings or as one sequential recording.
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "vue-sonner";
-import { AlertTriangle, FileAudio, Loader2, Upload, X } from "@lucide/vue";
+import { AlertTriangle, ArrowDown, ArrowUp, FileAudio, Loader2, Upload, X } from "@lucide/vue";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +17,7 @@ import { formatBytes, formatClock } from "@/lib/format";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import {
   AUDIO_EXTENSIONS,
+  compareAudioFileNames,
   hasAudioExtension,
   LANGUAGE_OPTIONS,
   parseTags,
@@ -49,17 +48,60 @@ interface PendingFile {
 }
 
 const files = ref<PendingFile[]>([]);
+const mode = ref<"separate" | "merge">("separate");
+const merging = computed(() => files.value.length > 1 && mode.value === "merge");
+const manualOrder = ref(false);
+const mergedTitle = ref("");
+const mergedDate = ref(today());
+const mergedChannel = ref("mix");
+const defaultMergedTitle = computed(() => titleFromFile(files.value[0]?.fileName ?? ""));
+const commonChannels = computed(() => {
+  const channels = files.value[0]?.inspection?.channels;
+  return channels && files.value.every((file) => file.inspection?.channels === channels) ? channels : 0;
+});
+const totalDuration = computed(() => files.value.reduce((sum, file) => sum + (file.inspection?.durationMs ?? 0), 0));
+const hasDurations = computed(() => files.value.every((file) => file.inspection?.durationMs != null));
+const estimatedBytes = computed(() =>
+  files.value.reduce((sum, file) => sum + (file.inspection?.sizeBytes ?? 0), 0) + totalDuration.value * 128,
+);
+const duplicateHashes = computed(() => {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const file of files.value) {
+    const hash = file.inspection?.sha256;
+    if (!hash) continue;
+    if (seen.has(hash)) duplicates.add(hash);
+    seen.add(hash);
+  }
+  return duplicates;
+});
+watch(commonChannels, () => { mergedChannel.value = "mix"; });
+watch(() => files.value.length, (count) => {
+  if (count < 2) mode.value = "separate";
+  if (count === 0) {
+    manualOrder.value = false;
+    mergedTitle.value = "";
+    mergedDate.value = today();
+  }
+});
+
+function move(index: number, step: -1 | 1) {
+  const reordered = [...files.value];
+  const target = index + step;
+  if (target < 0 || target >= reordered.length) return;
+  [reordered[index]!, reordered[target]!] = [reordered[target]!, reordered[index]!];
+  files.value = reordered;
+  manualOrder.value = true;
+}
+
+const fileDateFormat = new Intl.DateTimeFormat("zh-TW", { dateStyle: "short", timeStyle: "short" });
+
 let nextKey = 1;
 
 async function add(paths: string[]) {
-  const fresh = paths.filter((p) => !files.value.some((f) => f.path === p));
-  const unsupported = fresh.filter((p) => !hasAudioExtension(p));
-  if (unsupported.length) {
-    toast.error(`有 ${unsupported.length} 個檔案不是支援的音訊格式`, {
-      description: `支援：${AUDIO_EXTENSIONS.map((e) => e.toUpperCase()).join("、")}`,
-    });
-  }
-  for (const path of fresh.filter(hasAudioExtension)) {
+  if (busy.value) return;
+  const fresh = [...new Set(paths)].filter((p) => !files.value.some((f) => f.path === p));
+  for (const path of fresh) {
     const name = path.split(/[\\/]/).pop() ?? path;
     const item = reactive<PendingFile>({
       key: nextKey++,
@@ -73,6 +115,11 @@ async function add(paths: string[]) {
       channel: "mix",
     });
     files.value.push(item);
+    if (!hasAudioExtension(path)) {
+      item.state = "error";
+      item.error = "不支援這個音訊格式";
+      continue;
+    }
     ipc
       .audioInspect(path)
       .then((i) => {
@@ -84,6 +131,7 @@ async function add(paths: string[]) {
         item.state = "error";
       });
   }
+  if (!manualOrder.value) files.value.sort((a, b) => compareAudioFileNames(a.fileName, b.fileName));
 }
 
 async function pick() {
@@ -168,6 +216,12 @@ const blocker = computed(() => {
   if (speakerError.value) return speakerError.value;
   if (automaticSummary.value && !chosenSummary.value) return "自動摘要需要可用的本機 Ollama 模型";
   if (automaticSummary.value && !summaryTemplateId.value) return templateError.value ?? "正在讀取摘要範本";
+  if (merging.value) {
+    if (files.value.length > 50) return "一場會議最多可合併 50 個音檔";
+    if (files.value.some((f) => f.state === "error")) return "請移除無法讀取的音檔";
+    if (files.value.some((f) => f.state === "inspecting")) return "等待檔案檢查完成";
+    if (duplicateHashes.value.size) return "請移除本次選取中內容重複的音檔";
+  }
   if (!ready.value.length) return files.value.length ? "等待檔案檢查完成" : "請先加入音訊檔";
   return null;
 });
@@ -179,6 +233,33 @@ async function start() {
   const autoSummary = automaticSummary.value ? {
     modelId: chosenSummary.value, detailLevel: summaryDetail.value, templateId: summaryTemplateId.value || undefined,
   } : undefined;
+  const options = {
+    tags,
+    language: language.value,
+    asrModel: chosenAsr.value || null,
+    speakers: speakerHint(speakerMode.value, ...speakerFields()),
+    device: device.value === "default" ? null : device.value,
+    autoSummary,
+  };
+  if (merging.value) {
+    try {
+      await ipc.meetingImportParts({
+        ...options,
+        paths: files.value.map((file) => file.path),
+        title: mergedTitle.value.trim() || defaultMergedTitle.value,
+        meetingDate: mergedDate.value || null,
+        channel: mergedChannel.value === "mix" ? null : Number(mergedChannel.value),
+      });
+      files.value = [];
+      toast.success("已加入合併佇列", { description: "合併完成後會建立會議並排入語音辨識。" });
+      await router.push({ name: "history" });
+    } catch (e) {
+      toast.error(e instanceof IpcError ? e.message : "無法排入合併作業");
+    } finally {
+      busy.value = false;
+    }
+    return;
+  }
   const created: string[] = [];
   for (const f of [...ready.value]) {
     f.state = "importing";
@@ -187,13 +268,8 @@ async function start() {
         path: f.path,
         title: f.title.trim() || null,
         meetingDate: f.date || null,
-        tags,
-        language: language.value,
-        asrModel: chosenAsr.value || null,
-        speakers: speakerHint(speakerMode.value, ...speakerFields()),
+        ...options,
         channel: f.channel === "mix" ? null : Number(f.channel),
-        device: device.value === "default" ? null : device.value,
-        autoSummary,
       });
       created.push(r.meetingId);
       remove(f);
@@ -225,7 +301,7 @@ function describe(i: AudioInspection): string {
 
 <template>
   <div>
-    <PageHeader title="新增會議" description="匯入錄音檔，在本機辨識成繁體中文逐字稿。每個檔案建立一場會議，原始檔不會被修改。" />
+    <PageHeader title="新增會議" description="匯入錄音檔，在本機辨識成繁體中文逐字稿。原始檔不會被修改。" />
 
     <div class="flex max-w-4xl flex-col gap-6 px-8 py-6">
       <p v-if="!asrModels.length && models.models.length" role="alert" class="flex items-start gap-2 text-sm text-warning">
@@ -248,11 +324,26 @@ function describe(i: AudioInspection): string {
             <p class="text-sm">拖曳音訊檔到這裡，或</p>
             <p class="mt-1 text-xs text-muted-foreground">{{ AUDIO_EXTENSIONS.map((e) => e.toUpperCase()).join("、") }}，可一次選多個</p>
           </div>
-          <Button variant="outline" size="sm" :disabled="!inTauri()" @click="pick">選擇檔案</Button>
+          <Button variant="outline" size="sm" :disabled="!inTauri() || busy" @click="pick">選擇檔案</Button>
         </div>
 
+        <fieldset v-if="files.length > 1" :disabled="busy" class="grid gap-2 sm:grid-cols-2">
+          <legend class="mb-2 text-sm font-medium">這些檔案要怎麼建立會議？</legend>
+          <label class="flex cursor-pointer items-start gap-3 rounded-lg border p-3" :class="mode === 'separate' ? 'border-primary bg-accent/40' : 'border-border'">
+            <input v-model="mode" type="radio" name="import-mode" value="separate" class="mt-1 accent-primary" />
+            <span class="text-sm">每個檔案各自一場</span>
+          </label>
+          <label class="flex cursor-pointer items-start gap-3 rounded-lg border p-3" :class="mode === 'merge' ? 'border-primary bg-accent/40' : 'border-border'">
+            <input v-model="mode" type="radio" name="import-mode" value="merge" class="mt-1 accent-primary" />
+            <span class="text-sm">
+              合併 · 產生合併音檔
+              <span class="block text-xs text-muted-foreground">依清單順序接成一場，並保留各段原檔。</span>
+            </span>
+          </label>
+        </fieldset>
+
         <ul v-if="files.length" class="divide-y divide-border rounded-lg border border-border bg-card">
-          <li v-for="f in files" :key="f.key" class="flex flex-col gap-3 px-4 py-4">
+          <li v-for="(f, index) in files" :key="f.key" class="flex flex-col gap-3 px-4 py-4">
             <div class="flex items-start gap-3">
               <FileAudio class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <div class="min-w-0 flex-1">
@@ -261,6 +352,12 @@ function describe(i: AudioInspection): string {
                   <Loader2 class="size-3 animate-spin" aria-hidden="true" />檢查檔案中…
                 </p>
                 <p v-else-if="f.inspection" class="text-xs text-muted-foreground">{{ describe(f.inspection) }}</p>
+                <p v-if="files.length > 1 && f.inspection?.modifiedAt" class="text-xs text-muted-foreground">
+                  修改時間 {{ fileDateFormat.format(new Date(f.inspection.modifiedAt)) }}
+                </p>
+                <p v-if="merging && f.inspection && duplicateHashes.has(f.inspection.sha256)" class="text-xs text-warning">
+                  與本次選取的另一個檔案內容相同
+                </p>
                 <p v-if="f.error" role="alert" class="mt-1 text-xs text-destructive">{{ f.error }}</p>
                 <p v-if="f.inspection?.duplicates.length" class="mt-1 flex items-start gap-1.5 text-xs text-warning">
                   <AlertTriangle class="mt-px size-3.5 shrink-0" aria-hidden="true" />
@@ -274,11 +371,19 @@ function describe(i: AudioInspection): string {
                   </span>
                 </p>
               </div>
-              <Button variant="ghost" size="icon" class="size-7" :disabled="f.state === 'importing'" :aria-label="`移除 ${f.fileName}`" @click="remove(f)">
+              <div v-if="files.length > 1" class="flex items-center gap-1">
+                <Button variant="ghost" size="icon" class="size-7" :disabled="busy || index === 0" :aria-label="`上移 ${f.fileName}`" @click="move(index, -1)">
+                  <ArrowUp class="size-3.5" aria-hidden="true" />
+                </Button>
+                <Button variant="ghost" size="icon" class="size-7" :disabled="busy || index === files.length - 1" :aria-label="`下移 ${f.fileName}`" @click="move(index, 1)">
+                  <ArrowDown class="size-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+              <Button variant="ghost" size="icon" class="size-7" :disabled="busy" :aria-label="`移除 ${f.fileName}`" @click="remove(f)">
                 <X class="size-3.5" aria-hidden="true" />
               </Button>
             </div>
-            <div v-if="f.state === 'ready' || f.state === 'importing'" class="grid grid-cols-[1fr_10rem] gap-3 pl-7" :class="(f.inspection?.channels ?? 1) > 1 ? 'grid-cols-[1fr_10rem_10rem]' : ''">
+            <div v-if="!merging && (f.state === 'ready' || f.state === 'importing')" class="grid grid-cols-[1fr_10rem] gap-3 pl-7" :class="(f.inspection?.channels ?? 1) > 1 ? 'grid-cols-[1fr_10rem_10rem]' : ''">
               <div class="flex flex-col gap-1.5">
                 <Label :for="`title-${f.key}`" class="text-xs">會議名稱</Label>
                 <Input :id="`title-${f.key}`" v-model="f.title" maxlength="200" />
@@ -300,6 +405,41 @@ function describe(i: AudioInspection): string {
             </div>
           </li>
         </ul>
+
+        <div v-if="merging" class="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>{{ files.length }} 段 · {{ hasDurations ? formatClock(totalDuration) : "長度待確認" }}</span>
+            <span v-if="hasDurations">預估占用 {{ formatBytes(estimatedBytes) }}（含原檔與辨識音訊）</span>
+          </div>
+          <div v-if="hasDurations && totalDuration > 0" class="flex h-7 gap-px overflow-hidden rounded bg-border" aria-label="合併順序預覽">
+            <span
+              v-for="(f, index) in files" :key="f.key"
+              class="flex min-w-0 items-center justify-center overflow-hidden bg-primary/15 text-xs text-foreground even:bg-primary/25"
+              :style="{ flexGrow: f.inspection?.durationMs ?? 0, flexBasis: 0 }"
+              :title="f.fileName"
+            >{{ index + 1 }}</span>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
+            <div class="flex flex-col gap-1.5">
+              <Label for="merged-title" class="text-xs">會議名稱</Label>
+              <Input id="merged-title" v-model="mergedTitle" :placeholder="defaultMergedTitle" maxlength="200" :disabled="busy" />
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <Label for="merged-date" class="text-xs">會議日期</Label>
+              <Input id="merged-date" v-model="mergedDate" type="date" :disabled="busy" />
+            </div>
+            <div v-if="commonChannels > 1" class="flex flex-col gap-1.5">
+              <Label for="merged-channel" class="text-xs">聲道</Label>
+              <Select v-model="mergedChannel" :disabled="busy">
+                <SelectTrigger id="merged-channel" class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="mix">全部聲道混合</SelectItem>
+                  <SelectItem v-for="c in commonChannels" :key="c" :value="String(c - 1)">只用第 {{ c }} 聲道</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section aria-labelledby="options-title" class="flex flex-col gap-4">
@@ -422,7 +562,7 @@ function describe(i: AudioInspection): string {
         <span v-if="blocker" class="text-xs text-muted-foreground">{{ blocker }}</span>
         <Button :disabled="!!blocker || busy" @click="start">
           <Loader2 v-if="busy" class="size-4 animate-spin" aria-hidden="true" />
-          開始辨識{{ ready.length > 1 ? `（${ready.length} 個檔案）` : "" }}
+          {{ merging ? "開始合併與辨識" : ready.length > 1 ? `開始辨識（${ready.length} 個檔案）` : "開始辨識" }}
         </Button>
       </div>
     </div>

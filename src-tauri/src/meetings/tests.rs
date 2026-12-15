@@ -312,6 +312,51 @@ fn wait_for(queue: &JobQueue, id: &str, limit: Duration, done: impl Fn(&crate::j
     }
 }
 
+#[test]
+fn multi_file_import_merges_mixed_audio_and_preserves_order() {
+    let Some((ffmpeg, _)) = crate::ffmpeg::locate(None) else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(dir.path().join("data"));
+    paths.ensure().unwrap();
+    let db = Arc::new(Db::open(&paths.database).unwrap());
+    let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
+    queue.register(JobKind::Import, Arc::new(crate::recording::finalize::FinalizeJob {
+        db: db.clone(), paths: paths.clone(), resource_dir: None,
+    }));
+
+    let first = dir.path().join("first.wav");
+    make_tone(&ffmpeg, &first, 1);
+    let second = dir.path().join("second.flac");
+    let result = std::process::Command::new(ffmpeg.join("ffmpeg.exe"))
+        .args(["-v", "error", "-f", "lavfi", "-i", "sine=frequency=500:duration=2", "-ac", "2", "-ar", "48000"])
+        .arg(&second)
+        .status()
+        .unwrap();
+    assert!(result.success());
+
+    let job = import_parts::enqueue(&paths, &ffmpeg, &db, &queue, import_parts::ImportPartsRequest {
+        paths: vec![second.display().to_string(), first.display().to_string()],
+        title: None, meeting_date: None, tags: vec![],
+        options: TranscribeOptions { language: "zh".into(), ..Default::default() },
+    }).unwrap();
+    queue.start();
+    let done = wait_for(&queue, &job.id, Duration::from_secs(15), |j| !matches!(j.status.as_str(), "queued" | "running"));
+    queue.shutdown();
+    assert_eq!(done.status, "succeeded", "{:?}", done.error_code);
+
+    let (merged, parts) = db.with(|c| {
+        let (merged, _) = original_audio(&paths, c, &job.id)?;
+        Ok((merged, import_parts::asr_parts(&paths, c, &job.id)?))
+    }).unwrap();
+    assert_eq!(merged.file_name().unwrap(), "merged.flac");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(std::fs::read(&parts[0].path).unwrap(), std::fs::read(&second).unwrap());
+    assert_eq!(std::fs::read(&parts[1].path).unwrap(), std::fs::read(&first).unwrap());
+    let merged_ms = crate::ffmpeg::probe(&ffmpeg, &merged).unwrap().duration_ms.unwrap();
+    assert!(merged_ms.abs_diff(3_000) <= 50, "merged duration: {merged_ms} ms");
+    assert_eq!(inspect(&ffmpeg, &db, &first).unwrap().duplicates.len(), 1);
+}
+
 /// The whole pipeline on a real recording, with the real engine, models and
 /// FFmpeg; cancels once during recognition and resumes. Prints metrics only.
 ///

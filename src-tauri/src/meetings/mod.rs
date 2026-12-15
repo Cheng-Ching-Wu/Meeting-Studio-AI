@@ -7,6 +7,7 @@
 
 pub mod library;
 pub mod manage;
+pub mod import_parts;
 pub mod pipeline;
 pub mod retranscribe;
 pub mod segments;
@@ -48,6 +49,7 @@ pub struct AudioInspection {
     pub file_name: String,
     pub extension: String,
     pub size_bytes: u64,
+    pub modified_at: Option<String>,
     pub sha256: String,
     #[serde(flatten)]
     pub probe: AudioProbe,
@@ -185,7 +187,7 @@ pub fn sha256_file(path: &Path) -> AppResult<String> {
 fn duplicates(c: &Connection, sha: &str) -> AppResult<Vec<DuplicateRef>> {
     let mut st = c.prepare(
         "SELECT DISTINCT m.id, m.title FROM audio_files a JOIN meetings m ON m.id = a.meeting_id
-         WHERE a.sha256 = ?1 AND a.kind = 'original' ORDER BY m.created_at",
+         WHERE a.sha256 = ?1 AND a.kind IN ('original','import_part') ORDER BY m.created_at",
     )?;
     let rows = st.query_map([sha], |r| Ok(DuplicateRef { meeting_id: r.get(0)?, title: r.get(1)? }))?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -196,13 +198,16 @@ fn duplicates(c: &Connection, sha: &str) -> AppResult<Vec<DuplicateRef>> {
 pub fn inspect(ffmpeg_dir: &Path, db: &Db, path: &Path) -> AppResult<AudioInspection> {
     let ext = check_source(path)?;
     let probe = ffmpeg::probe(ffmpeg_dir, path)?;
-    let size_bytes = fs::metadata(path)?.len();
+    let metadata = fs::metadata(path)?;
+    let size_bytes = metadata.len();
+    let modified_at = metadata.modified().ok().map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
     let sha256 = sha256_file(path)?;
     let duplicates = db.with(|c| duplicates(c, &sha256))?;
     Ok(AudioInspection {
         file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         extension: ext,
         size_bytes,
+        modified_at,
         sha256,
         probe,
         duplicates,
@@ -326,8 +331,8 @@ pub fn import(paths: &AppPaths, ffmpeg_dir: &Path, db: &Db, req: &ImportRequest)
 }
 
 /// The audio a meeting is played and recognised from: an imported file's
-/// original, or a recording's mix. Use in `WHERE ... AND {SOURCE_AUDIO}`.
-pub const SOURCE_AUDIO: &str = "kind IN ('original','recording_mix')";
+/// original, a merged import, or a recording's mix. Use in `WHERE ... AND {SOURCE_AUDIO}`.
+pub const SOURCE_AUDIO: &str = "kind IN ('original','recording_mix','import_merged')";
 /// Order for [`SOURCE_AUDIO`] rows: the original wins.
 pub const SOURCE_AUDIO_ORDER: &str = "ORDER BY kind = 'original' DESC, created_at LIMIT 1";
 

@@ -385,6 +385,25 @@ pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, mut requ
     .await
 }
 
+/// Queue an import that creates one meeting from several sequential files.
+#[tauri::command]
+pub async fn meeting_import_parts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut request: meetings::import_parts::ImportPartsRequest,
+) -> AppResult<JobView> {
+    let resources = app.path().resource_dir().ok();
+    let (db, paths, jobs) = (state.db.clone(), state.paths.clone(), state.jobs.clone());
+    blocking("匯入多個音檔", move || {
+        if let Some(summary) = request.options.auto_summary.as_mut() {
+            db.with(|c| summary.freeze_template(c))?;
+        }
+        let ffmpeg = ffmpeg::require(resources.as_deref())?;
+        meetings::import_parts::enqueue(&paths, &ffmpeg, &db, &jobs, request)
+    })
+    .await
+}
+
 /// Queue recognition of a meeting that has no transcript yet (a finished
 /// recording waits for this unless automatic recognition is on).
 #[tauri::command]

@@ -77,3 +77,9 @@ export function speakerProblem(mode: SpeakerMode, count: number | null, min: num
   }
   return null;
 }
+
+const fileNameCollator = new Intl.Collator("zh-TW", { numeric: true, sensitivity: "base" });
+
+export function compareAudioFileNames(a: string, b: string): number {
+  return fileNameCollator.compare(a, b);
+}

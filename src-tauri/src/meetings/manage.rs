@@ -196,9 +196,9 @@ pub fn duplicate(c: &mut Connection, id: &str) -> AppResult<String> {
     let copy_title: String = format!("{title}（副本）").chars().take(MAX_TITLE_CHARS).collect();
     tx.execute(
         "INSERT INTO meetings(id, title, meeting_date, duration_ms, language, category_id, transcript_status,
-           summary_status, last_tab, notes)
+           summary_status, last_tab, notes, audio_layout)
          SELECT ?2, ?3, meeting_date, duration_ms, language, category_id, transcript_status,
-           summary_status, last_tab, notes FROM meetings WHERE id = ?1",
+           summary_status, last_tab, notes, audio_layout FROM meetings WHERE id = ?1",
         params![id, new_id, copy_title],
     )?;
     tx.execute("INSERT INTO meeting_tags(meeting_id, tag_id) SELECT ?2, tag_id FROM meeting_tags WHERE meeting_id = ?1", [id, &new_id])?;
@@ -220,9 +220,9 @@ pub fn duplicate(c: &mut Connection, id: &str) -> AppResult<String> {
             tx.prepare("SELECT id FROM audio_files WHERE meeting_id = ?1")?.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let mut write = tx.prepare(
             "INSERT INTO audio_files(id, meeting_id, kind, path, original_filename, sha256, container, codec, sample_rate,
-               channels, duration_ms, header_duration_ms, size_bytes, peaks_path, created_at)
+               channels, duration_ms, header_duration_ms, size_bytes, peaks_path, created_at, part_index, offset_ms)
              SELECT ?2, ?3, kind, path, original_filename, sha256, container, codec, sample_rate,
-               channels, duration_ms, header_duration_ms, size_bytes, peaks_path, created_at
+               channels, duration_ms, header_duration_ms, size_bytes, peaks_path, created_at, part_index, offset_ms
              FROM audio_files WHERE id = ?1",
         )?;
         for old in audio {

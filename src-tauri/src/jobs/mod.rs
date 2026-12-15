@@ -111,13 +111,16 @@ pub struct JobView {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub is_preview: bool,
+    pub is_merge_import: bool,
 }
 
 const VIEW_COLUMNS: &str = "id, kind, status, stage, progress, meeting_id, model_id, error_code, error_message,
      attempts, created_at, started_at, finished_at,
      (SELECT title FROM meetings WHERE meetings.id = processing_jobs.meeting_id),
      CASE WHEN kind = 'summarize' AND json_valid(params_json)
-       THEN json_type(params_json, '$.preview') IS NOT NULL ELSE 0 END";
+       THEN json_type(params_json, '$.preview') IS NOT NULL ELSE 0 END,
+     CASE WHEN kind = 'import' AND json_valid(params_json)
+       THEN coalesce(json_extract(params_json, '$.mode') = 'merge', 0) ELSE 0 END";
 
 fn view_from_row(r: &Row<'_>) -> rusqlite::Result<JobView> {
     let kind: String = r.get(1)?;
@@ -137,6 +140,7 @@ fn view_from_row(r: &Row<'_>) -> rusqlite::Result<JobView> {
         finished_at: r.get(12)?,
         meeting_title: r.get(13)?,
         is_preview: r.get(14)?,
+        is_merge_import: r.get(15)?,
     })
 }
 

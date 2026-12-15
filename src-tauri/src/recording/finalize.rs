@@ -445,6 +445,9 @@ impl FinalizeJob {
 
 impl JobHandler for FinalizeJob {
     fn run(&self, ctx: &JobContext) -> AppResult<()> {
+        if ctx.params.get("mode").and_then(Value::as_str) == Some("merge") {
+            return crate::meetings::import_parts::run(&self.paths, &self.db, self.resource_dir.as_deref(), ctx);
+        }
         let p: Params =
             serde_json::from_value(ctx.params.clone()).map_err(|_| AppError::InvalidInput("作業缺少錄音紀錄".into()))?;
         let session = self.db.with(|c| store::get(c, &p.session_id))?;
@@ -465,6 +468,10 @@ impl JobHandler for FinalizeJob {
 
     fn finished(&self, ctx: &JobContext, result: &AppResult<()>) {
         let Err(e) = result else { return };
+        if ctx.params.get("mode").and_then(Value::as_str) == Some("merge") {
+            crate::meetings::import_parts::cleanup(&self.paths, &self.db, &ctx.id);
+            return;
+        }
         if e.code() == BUSY {
             return; // another run owns the session
         }

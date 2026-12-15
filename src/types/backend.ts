@@ -253,6 +253,7 @@ export type JobStatus = "queued" | "running" | "paused" | "succeeded" | "failed"
 
 export interface JobView {
   isPreview?: boolean;
+  isMergeImport?: boolean;
   id: string;
   kind: JobKind;
   status: JobStatus;
@@ -289,6 +290,7 @@ export interface AudioInspection {
   extension: string;
   sizeBytes: number;
   sha256: string;
+  modifiedAt: string | null;
   /** From ffprobe: decides the real format, whatever the extension says. */
   formatName: string;
   codec: string | null;
@@ -319,6 +321,10 @@ export interface ImportRequest extends TranscribeOptions {
   /** YYYY-MM-DD; today when omitted. */
   meetingDate?: string | null;
   tags?: string[];
+}
+
+export interface ImportPartsRequest extends Omit<ImportRequest, "path"> {
+  paths: string[];
 }
 
 export interface ImportResult {
@@ -552,7 +558,15 @@ export interface TranscriptVersion {
   } | null;
 }
 
+export interface AudioPart {
+  partIndex: number;
+  fileName: string;
+  offsetMs: number | null;
+  durationMs: number | null;
+}
+
 export interface MeetingDetail extends MeetingSummary {
+  parts: AudioPart[];
   language: MeetingLanguage | null;
   audio: MeetingAudio | null;
   version: TranscriptVersion | null;

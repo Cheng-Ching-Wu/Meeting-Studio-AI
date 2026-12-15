@@ -107,7 +107,7 @@ async function exportNow() {
 }
 
 const CONTENT = [
-  { key: "includeInfo", label: "會議資訊", hint: "日期、長度、講者、標籤、備註" },
+  { key: "includeInfo", label: "會議資訊", hint: "日期、長度、講者、標籤、備註（JSON 另含多個音檔的各段資訊）" },
   { key: "includeSummary", label: "摘要" },
   { key: "includeTranscript", label: "逐字稿" },
 ] as const;

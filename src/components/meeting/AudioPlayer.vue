@@ -29,6 +29,8 @@ const props = defineProps<{
   durationMs: number | null;
   spans: PlayerSpan[];
   referenceRange?: { startMs: number; endMs: number } | null;
+  /** Where the files of a merged import meet: a line on the waveform each. */
+  boundaries?: { ms: number; label: string }[];
 }>();
 
 const emit = defineEmits<{ time: [ms: number]; playing: [playing: boolean] }>();
@@ -82,8 +84,26 @@ function drawSpans() {
   props.spans.forEach((s, i) => {
     regions!.addRegion({ id: `span-${i}`, start: s.startMs / 1000, end: s.endMs / 1000, color: tint(s.color), drag: false, resize: false });
   });
+  drawBoundaries();
   drawSelection();
   drawReference();
+}
+
+function drawBoundaries() {
+  if (!regions) return;
+  const color = cssVar("--foreground");
+  (props.boundaries ?? []).forEach((b, i) => {
+    const label = document.createElement("span");
+    label.textContent = b.label;
+    Object.assign(label.style, { fontSize: "10px", lineHeight: "1", padding: "2px 4px", color, whiteSpace: "nowrap" });
+    const region = regions!.addRegion({ id: `part-${i}`, start: b.ms / 1000, content: label, color, drag: false, resize: false });
+    const element = region.element;
+    if (element) {
+      // A guide only: clicks and drags still reach the waveform below.
+      Object.assign(element.style, { zIndex: "3", pointerEvents: "none", borderLeft: `1px dashed ${color}`, opacity: "0.7" });
+      element.setAttribute("aria-hidden", "true");
+    }
+  });
 }
 
 function drawReference() {
@@ -211,7 +231,7 @@ onMounted(() => {
   regions = w.registerPlugin(RegionsPlugin.create());
   regions.enableDragSelection({ color: tint(cssVar("--primary"), "59") }, 5);
   regions.on("region-created", (r) => {
-    if (r.id === SELECTION_ID || r.id === REFERENCE_ID || r.id.startsWith("span-")) return;
+    if (r.id === SELECTION_ID || r.id === REFERENCE_ID || r.id.startsWith("span-") || r.id.startsWith("part-")) return;
     // A fresh drag: it replaces the selection, drawn as our own region.
     const startMs = Math.round(r.start * 1000);
     const endMs = Math.round(r.end * 1000);
@@ -262,7 +282,7 @@ onBeforeUnmount(() => {
   audio.load();
 });
 
-watch(() => props.spans, drawSpans);
+watch(() => [props.spans, props.boundaries], drawSpans);
 watch(() => props.referenceRange, () => {
   drawReference();
   seekReference();

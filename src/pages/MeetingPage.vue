@@ -36,6 +36,8 @@ import {
   History,
   meetingLanguage,
   neighbourSegment,
+  partBoundaries,
+  partDividers,
   segmentAt,
   speakerColor,
   speakerName,
@@ -188,6 +190,9 @@ const inRange = computed(() => filterSegments(segments.value, { ...filter.value,
 const matches = computed(() => findMatches(inRange.value, query.value));
 const matchMap = computed(() => matchesBySegment(matches.value));
 const visible = computed(() => (filter.value.matchesOnly ? filterSegments(inRange.value, filter.value, matches.value) : inRange.value));
+/** Files of a merged import: lines on the waveform, dividers in the transcript. */
+const boundaries = computed(() => partBoundaries(meeting.value?.parts));
+const dividers = computed(() => partDividers(visible.value, meeting.value?.parts));
 const visibleActive = computed(() => {
   const playingId = segments.value[activeIndex.value]?.id;
   return playingId ? visible.value.findIndex((s) => s.id === playingId) : -1;
@@ -624,6 +629,7 @@ const runInfo = computed(() => {
         :peaks="null"
         :duration-ms="meeting.durationMs"
         :spans="[]"
+        :boundaries="boundaries"
       />
       <section aria-labelledby="start-title" class="flex max-w-xl flex-col gap-4 rounded-lg border border-border bg-card px-4 py-4">
         <div>
@@ -745,6 +751,7 @@ const runInfo = computed(() => {
           :duration-ms="meeting.durationMs"
           :spans="spans"
           :reference-range="activeCitation"
+          :boundaries="boundaries"
           @time="nowMs = $event"
           @playing="playing = $event"
         />
@@ -810,6 +817,7 @@ const runInfo = computed(() => {
         :active-index="visibleActive"
         :matches="matchMap"
         :current-match="currentMatch"
+        :dividers="dividers"
         @seek="seekTo"
         @play-segment="(s) => player?.playRange(s.startMs, s.endMs)"
         @commit="commit"

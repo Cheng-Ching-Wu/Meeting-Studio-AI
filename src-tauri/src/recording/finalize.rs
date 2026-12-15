@@ -445,7 +445,7 @@ impl FinalizeJob {
 
 impl JobHandler for FinalizeJob {
     fn run(&self, ctx: &JobContext) -> AppResult<()> {
-        if ctx.params.get("mode").and_then(Value::as_str) == Some("merge") {
+        if matches!(ctx.params.get("mode").and_then(Value::as_str), Some(crate::meetings::import_parts::MODE_MERGE | crate::meetings::import_parts::MODE_TRACKS)) {
             return crate::meetings::import_parts::run(&self.paths, &self.db, self.resource_dir.as_deref(), ctx);
         }
         let p: Params =
@@ -468,7 +468,7 @@ impl JobHandler for FinalizeJob {
 
     fn finished(&self, ctx: &JobContext, result: &AppResult<()>) {
         let Err(e) = result else { return };
-        if ctx.params.get("mode").and_then(Value::as_str) == Some("merge") {
+        if matches!(ctx.params.get("mode").and_then(Value::as_str), Some(crate::meetings::import_parts::MODE_MERGE | crate::meetings::import_parts::MODE_TRACKS)) {
             crate::meetings::import_parts::cleanup(&self.paths, &self.db, &ctx.id);
             return;
         }

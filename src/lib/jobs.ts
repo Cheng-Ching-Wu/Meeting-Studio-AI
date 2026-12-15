@@ -62,6 +62,7 @@ const STAGE_LABEL: Record<string, string> = {
 
 export function jobLabel(job: JobView): string {
   if (job.isMergeImport) return "合併音檔";
+  if (job.isTrackImport) return "匯入音軌";
   if (job.isPreview) return "摘要範本預覽";
   if (job.isRelocate) return "搬移資料";
   return job.kind === "summarize" && !job.meetingId ? "摘要生成測試" : KIND_LABEL[job.kind];

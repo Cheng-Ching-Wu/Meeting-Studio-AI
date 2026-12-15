@@ -48,8 +48,9 @@ interface PendingFile {
 }
 
 const files = ref<PendingFile[]>([]);
-const mode = ref<"separate" | "merge">("separate");
-const merging = computed(() => files.value.length > 1 && mode.value === "merge");
+const mode = ref<"separate" | "merge" | "tracks">("separate");
+/** One meeting from all the files: merged into one file, or kept as tracks. */
+const merging = computed(() => files.value.length > 1 && mode.value !== "separate");
 const manualOrder = ref(false);
 const mergedTitle = ref("");
 const mergedDate = ref(today());
@@ -61,8 +62,11 @@ const commonChannels = computed(() => {
 });
 const totalDuration = computed(() => files.value.reduce((sum, file) => sum + (file.inspection?.durationMs ?? 0), 0));
 const hasDurations = computed(() => files.value.every((file) => file.inspection?.durationMs != null));
+// Copies of the originals, the 16 kHz recognition WAV (32 bytes/ms) and,
+// when merging into one file, the merged FLAC at most (96 bytes/ms).
 const estimatedBytes = computed(() =>
-  files.value.reduce((sum, file) => sum + (file.inspection?.sizeBytes ?? 0), 0) + totalDuration.value * 128,
+  files.value.reduce((sum, file) => sum + (file.inspection?.sizeBytes ?? 0), 0) +
+  totalDuration.value * (mode.value === "tracks" ? 32 : 128),
 );
 const duplicateHashes = computed(() => {
   const seen = new Set<string>();
@@ -246,12 +250,14 @@ async function start() {
       await ipc.meetingImportParts({
         ...options,
         paths: files.value.map((file) => file.path),
+        layout: mode.value === "tracks" ? "tracks" : "merged",
         title: mergedTitle.value.trim() || defaultMergedTitle.value,
         meetingDate: mergedDate.value || null,
         channel: mergedChannel.value === "mix" ? null : Number(mergedChannel.value),
       });
       files.value = [];
-      toast.success("已加入合併佇列", { description: "合併完成後會建立會議並排入語音辨識。" });
+      if (mode.value === "tracks") toast.success("已加入匯入佇列", { description: "複製完成後會建立會議並排入語音辨識。" });
+      else toast.success("已加入合併佇列", { description: "合併完成後會建立會議並排入語音辨識。" });
       await router.push({ name: "history" });
     } catch (e) {
       toast.error(e instanceof IpcError ? e.message : "無法排入合併作業");
@@ -327,7 +333,7 @@ function describe(i: AudioInspection): string {
           <Button variant="outline" size="sm" :disabled="!inTauri() || busy" @click="pick">選擇檔案</Button>
         </div>
 
-        <fieldset v-if="files.length > 1" :disabled="busy" class="grid gap-2 sm:grid-cols-2">
+        <fieldset v-if="files.length > 1" :disabled="busy" class="grid gap-2 sm:grid-cols-3">
           <legend class="mb-2 text-sm font-medium">這些檔案要怎麼建立會議？</legend>
           <label class="flex cursor-pointer items-start gap-3 rounded-lg border p-3" :class="mode === 'separate' ? 'border-primary bg-accent/40' : 'border-border'">
             <input v-model="mode" type="radio" name="import-mode" value="separate" class="mt-1 accent-primary" />
@@ -338,6 +344,13 @@ function describe(i: AudioInspection): string {
             <span class="text-sm">
               合併 · 產生合併音檔
               <span class="block text-xs text-muted-foreground">依清單順序接成一場，並保留各段原檔。</span>
+            </span>
+          </label>
+          <label class="flex cursor-pointer items-start gap-3 rounded-lg border p-3" :class="mode === 'tracks' ? 'border-primary bg-accent/40' : 'border-border'">
+            <input v-model="mode" type="radio" name="import-mode" value="tracks" class="mt-1 accent-primary" />
+            <span class="text-sm">
+              合併 · 分開保存為多個音軌
+              <span class="block text-xs text-muted-foreground">依清單順序接成一場，各段分開保存，以多音軌播放。最省空間。</span>
             </span>
           </label>
         </fieldset>
@@ -409,7 +422,7 @@ function describe(i: AudioInspection): string {
         <div v-if="merging" class="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>{{ files.length }} 段 · {{ hasDurations ? formatClock(totalDuration) : "長度待確認" }}</span>
-            <span v-if="hasDurations">預估占用 {{ formatBytes(estimatedBytes) }}（含原檔與辨識音訊）</span>
+            <span v-if="hasDurations">預估占用 {{ formatBytes(estimatedBytes) }}（{{ mode === "tracks" ? "含原檔與辨識音訊" : "含原檔、合併檔與辨識音訊" }}）</span>
           </div>
           <div v-if="hasDurations && totalDuration > 0" class="flex h-7 gap-px overflow-hidden rounded bg-border" aria-label="合併順序預覽">
             <span

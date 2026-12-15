@@ -256,6 +256,7 @@ export interface JobView {
   /** A `backup` job copying the data for a move. */
   isRelocate?: boolean;
   isMergeImport?: boolean;
+  isTrackImport?: boolean;
   id: string;
   kind: JobKind;
   status: JobStatus;
@@ -325,8 +326,12 @@ export interface ImportRequest extends TranscribeOptions {
   tags?: string[];
 }
 
+/** How the files of one meeting are stored: one merged file, or each as its own track. */
+export type ImportLayout = "merged" | "tracks";
+
 export interface ImportPartsRequest extends Omit<ImportRequest, "path"> {
   paths: string[];
+  layout?: ImportLayout;
 }
 
 export interface ImportResult {
@@ -612,8 +617,27 @@ export interface AudioPart {
   durationMs: number | null;
 }
 
+/** One file of a meeting kept as tracks. */
+export interface AudioTrack {
+  partIndex: number;
+  /** Absolute path; played through the asset protocol (meetings folder only). */
+  path: string;
+  fileName: string;
+  /** Start on the meeting's timeline; null until recognition has prepared the audio. */
+  offsetMs: number | null;
+  /** Decoded length once prepared, else the container's claim. */
+  durationMs: number | null;
+}
+
+export type AudioLayout = "single" | "merged" | "tracks";
+
 export interface MeetingDetail extends MeetingSummary {
   parts: AudioPart[];
+  audioLayout: AudioLayout;
+  /** Each file of a meeting kept as tracks (empty otherwise). */
+  tracks: AudioTrack[];
+  /** 16 kHz recognition copy, when made: the fallback for audio that will not play. */
+  asrInputPath: string | null;
   language: MeetingLanguage | null;
   audio: MeetingAudio | null;
   version: TranscriptVersion | null;

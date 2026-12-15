@@ -2,6 +2,10 @@
 // Meeting audio player (F-09). The waveform comes from peaks computed by
 // the app (never decoded here); the audio streams from the meetings folder
 // through the asset protocol. Speaker turns tint the waveform.
+//
+// A meeting kept as tracks (`tracks`) shows one lane per file instead and
+// plays them through TrackPlayback, one file at a time. Either way the page
+// sees one timeline: seek, playRange and the time event are in meeting time.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import WaveSurfer from "wavesurfer.js";
@@ -10,8 +14,11 @@ import { Pause, Play, Repeat, RotateCcw, RotateCw, Volume2, VolumeX, X, ZoomIn }
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatClock, formatClockPrecise } from "@/lib/format";
+import { TrackPlayback } from "@/lib/trackPlayback";
+import { totalMs as tracksTotal, trackAt, trackLabel, type PlacedTrack } from "@/lib/tracks";
 import { useSettingsStore } from "@/stores/settings";
 import type { Peaks } from "@/types/backend";
+import TrackLanes from "./TrackLanes.vue";
 
 export interface PlayerSpan {
   startMs: number;
@@ -31,6 +38,8 @@ const props = defineProps<{
   referenceRange?: { startMs: number; endMs: number } | null;
   /** Where the files of a merged import meet: a line on the waveform each. */
   boundaries?: { ms: number; label: string }[];
+  /** A meeting kept as tracks: one lane and one file each, played in turn. */
+  tracks?: PlacedTrack[];
 }>();
 
 const emit = defineEmits<{ time: [ms: number]; playing: [playing: boolean] }>();
@@ -44,9 +53,14 @@ let regions: ReturnType<typeof RegionsPlugin.create> | null = null;
 const audio = new Audio();
 audio.preload = "metadata";
 
+// Fixed when mounted: a meeting does not change how its audio is kept.
+const multi = !!props.tracks?.length;
+let engine: TrackPlayback | null = null;
+let frame = 0;
+
 const playing = ref(false);
 const currentMs = ref(0);
-const totalMs = ref(props.durationMs ?? props.peaks?.durationMs ?? 0);
+const totalMs = ref(multi ? tracksTotal(props.tracks!) : (props.durationMs ?? props.peaks?.durationMs ?? 0));
 const rate = ref("1");
 const volume = ref(1);
 const muted = ref(false);
@@ -134,8 +148,12 @@ function drawReference() {
 }
 
 function seekReference() {
-  const w = ws.value;
   const range = props.referenceRange;
+  if (engine) {
+    if (range) seek(range.startMs);
+    return;
+  }
+  const w = ws.value;
   if (!w || !range) return;
   seek(range.startMs);
   const duration = w.getDuration();
@@ -181,6 +199,10 @@ function clearSelection() {
   drawSelection();
 }
 
+function select(range: { startMs: number; endMs: number }) {
+  selection.value = range;
+}
+
 function playSelection() {
   const sel = selection.value;
   if (!sel) return;
@@ -208,7 +230,42 @@ async function load(path: string) {
   }
 }
 
+/** Read the position every frame while playing, for a smooth playhead and exact stops. */
+function follow() {
+  cancelAnimationFrame(frame);
+  if (!engine || !playing.value) return;
+  engine.tick();
+  frame = requestAnimationFrame(follow);
+}
+
+function mountTracks() {
+  engine = new TrackPlayback(audio, convertFileSrc, {
+    time(ms) {
+      currentMs.value = Math.round(ms);
+      emit("time", currentMs.value);
+      // Looping: back to the start of the selection when playback passes its end.
+      const sel = selection.value;
+      if (looping.value && sel && playing.value && ms >= sel.endMs) engine?.seek(sel.startMs, true);
+    },
+    playing(p) {
+      if (playing.value === p) return;
+      playing.value = p;
+      emit("playing", p);
+      if (p) frame = requestAnimationFrame(follow);
+    },
+    track() {},
+    error(message) {
+      error.value = message;
+    },
+  });
+  engine.setRate(Number(rate.value));
+  engine.setVolume(volume.value, muted.value);
+  engine.setTracks(props.tracks!, props.fallbackPath ?? null);
+  seekReference();
+}
+
 onMounted(() => {
+  if (multi) return mountTracks();
   if (!container.value) return;
   const w = WaveSurfer.create({
     container: container.value,
@@ -277,42 +334,62 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  cancelAnimationFrame(frame);
+  engine?.destroy();
   ws.value?.destroy();
   audio.removeAttribute("src");
   audio.load();
 });
 
 watch(() => [props.spans, props.boundaries], drawSpans);
+watch(
+  () => [props.tracks, props.fallbackPath] as const,
+  ([tracks, fallback]) => {
+    if (engine && tracks?.length) {
+      engine.setTracks(tracks, fallback ?? null);
+      totalMs.value = tracksTotal(tracks);
+    }
+  },
+);
 watch(() => props.referenceRange, () => {
   drawReference();
   seekReference();
 });
 watch(() => settings.resolvedTheme, () => requestAnimationFrame(applyTheme));
-watch(rate, (r) => ws.value?.setPlaybackRate(Number(r), true));
+watch(rate, (r) => {
+  engine?.setRate(Number(r));
+  ws.value?.setPlaybackRate(Number(r), true);
+});
 watch([volume, muted], ([v, m]) => {
+  engine?.setVolume(v, m);
   ws.value?.setVolume(v);
   ws.value?.setMuted(m);
 });
+// The lanes read `zoom` themselves.
 watch(zoom, (z) => ws.value?.zoom(z));
 
 function toggle() {
+  if (engine) return engine.toggle();
   void ws.value?.playPause();
 }
 
 function skip(seconds: number) {
+  if (engine) return engine.skip(seconds);
   ws.value?.skip(seconds);
 }
 
-/** Jump to a time; keeps playing if it was. */
+/** Jump to a time (meeting time); keeps playing if it was. */
 function seek(ms: number, play = false) {
+  if (engine) return engine.seek(ms, play);
   const w = ws.value;
   if (!w) return;
   w.setTime(Math.max(0, ms / 1000));
   if (play && !w.isPlaying()) void w.play();
 }
 
-/** Play one stretch and stop at its end (segment playback). */
+/** Play one stretch and stop at its end (segment playback), across tracks if need be. */
 function playRange(startMs: number, endMs: number) {
+  if (engine) return engine.playRange(startMs, endMs);
   void ws.value?.play(startMs / 1000, endMs / 1000);
 }
 
@@ -324,11 +401,30 @@ function stepRate(dir: 1 | -1) {
 defineExpose({ toggle, skip, seek, playRange, stepRate, playing, currentMs });
 
 const clock = computed(() => `${formatClock(currentMs.value)} / ${formatClock(totalMs.value)}`);
+/** "音軌 2 · REC_0002.WAV 的 07:35": where the meeting time falls in the files. */
+const trackClock = computed(() => {
+  const t = props.tracks?.[trackAt(props.tracks, currentMs.value)];
+  return t ? `${trackLabel(t)} · ${t.fileName} 的 ${formatClock(Math.max(0, currentMs.value - t.startMs))}` : null;
+});
 </script>
 
 <template>
   <section aria-label="音訊播放器" class="flex flex-col gap-2">
-    <div ref="container" class="min-h-[72px] w-full" />
+    <TrackLanes
+      v-if="multi"
+      :tracks="tracks!"
+      :peaks="peaks"
+      :total-ms="totalMs"
+      :current-ms="currentMs"
+      :playing="playing"
+      :spans="spans"
+      :selection="selection"
+      :reference-range="referenceRange"
+      :zoom="zoom"
+      @seek="(ms) => seek(ms)"
+      @select="select"
+    />
+    <div v-else ref="container" class="min-h-[72px] w-full" />
     <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
     <p v-if="referenceRange" class="flex items-center gap-2 text-xs font-medium text-warning" role="status">
       <span class="h-2.5 w-1 rounded-sm bg-warning" aria-hidden="true" />
@@ -349,7 +445,10 @@ const clock = computed(() => `${formatClock(currentMs.value)} / ${formatClock(to
       </Button>
       <Button variant="ghost" size="icon" class="size-7" aria-label="取消選取" @click="clearSelection"><X class="size-3.5" aria-hidden="true" /></Button>
     </div>
-    <p v-else-if="!referenceRange" class="text-[11px] text-muted-foreground">點波形跳到該處；在波形上拖曳可選取一段來播放。</p>
+    <p v-else-if="!referenceRange" class="text-[11px] text-muted-foreground">
+      <template v-if="multi">點音軌任何位置跳到該處，拖曳可選取一段來播放；點音軌名稱跳到那一軌開頭。播完一軌會自動接下一軌。</template>
+      <template v-else>點波形跳到該處；在波形上拖曳可選取一段來播放。</template>
+    </p>
     <div class="flex flex-wrap items-center gap-2">
       <Button size="icon" class="size-9" :aria-label="playing ? '暫停（空白鍵）' : '播放（空白鍵）'" @click="toggle">
         <Pause v-if="playing" class="size-4" aria-hidden="true" />
@@ -362,6 +461,7 @@ const clock = computed(() => `${formatClock(currentMs.value)} / ${formatClock(to
         <RotateCw class="size-4" aria-hidden="true" />
       </Button>
       <span class="selectable font-mono text-xs tabular-nums text-muted-foreground" role="timer" aria-live="off">{{ clock }}</span>
+      <span v-if="trackClock" class="selectable rounded bg-muted px-2 py-0.5 text-xs tabular-nums">{{ trackClock }}</span>
 
       <div class="ml-auto flex items-center gap-3">
         <label class="flex items-center gap-2 text-xs text-muted-foreground">

@@ -336,7 +336,7 @@ fn multi_file_import_merges_mixed_audio_and_preserves_order() {
 
     let job = import_parts::enqueue(&paths, &ffmpeg, &db, &queue, import_parts::ImportPartsRequest {
         paths: vec![second.display().to_string(), first.display().to_string()],
-        title: None, meeting_date: None, tags: vec![],
+        title: None, meeting_date: None, tags: vec![], layout: Default::default(),
         options: TranscribeOptions { language: "zh".into(), ..Default::default() },
     }).unwrap();
     queue.start();
@@ -355,6 +355,48 @@ fn multi_file_import_merges_mixed_audio_and_preserves_order() {
     let merged_ms = crate::ffmpeg::probe(&ffmpeg, &merged).unwrap().duration_ms.unwrap();
     assert!(merged_ms.abs_diff(3_000) <= 50, "merged duration: {merged_ms} ms");
     assert_eq!(inspect(&ffmpeg, &db, &first).unwrap().duplicates.len(), 1);
+}
+
+#[test]
+fn multi_file_import_as_tracks_keeps_parts_without_a_merged_file() {
+    let Some((ffmpeg, _)) = crate::ffmpeg::locate(None) else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(dir.path().join("data"));
+    paths.ensure().unwrap();
+    let db = Arc::new(Db::open(&paths.database).unwrap());
+    let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
+    queue.register(JobKind::Import, Arc::new(crate::recording::finalize::FinalizeJob {
+        db: db.clone(), paths: paths.clone(), resource_dir: None,
+    }));
+
+    let first = dir.path().join("REC_0001.wav");
+    make_tone(&ffmpeg, &first, 1);
+    let second = dir.path().join("REC_0002.wav");
+    make_tone(&ffmpeg, &second, 2);
+
+    let job = import_parts::enqueue(&paths, &ffmpeg, &db, &queue, import_parts::ImportPartsRequest {
+        paths: vec![first.display().to_string(), second.display().to_string()],
+        title: None, meeting_date: None, tags: vec![], layout: import_parts::ImportLayout::Tracks,
+        options: TranscribeOptions { language: "zh".into(), ..Default::default() },
+    }).unwrap();
+    assert!(job.is_track_import && !job.is_merge_import);
+    queue.start();
+    let done = wait_for(&queue, &job.id, Duration::from_secs(15), |j| !matches!(j.status.as_str(), "queued" | "running"));
+    queue.shutdown();
+    assert_eq!(done.status, "succeeded", "{:?}", done.error_code);
+
+    let detail = db.with(|c| crate::meetings::view::detail(&paths, c, &job.id)).unwrap();
+    assert_eq!(detail.audio_layout, "tracks");
+    assert!(detail.audio.is_none(), "tracks have no single source file");
+    assert_eq!(detail.tracks.len(), 2);
+    assert_eq!(detail.tracks[0].file_name, "REC_0001.wav");
+    assert_eq!(detail.tracks[1].part_index, 2);
+    assert_eq!(std::fs::read(&detail.tracks[1].path).unwrap(), std::fs::read(&second).unwrap());
+    // Offsets come from recognition; until then the player estimates them.
+    assert!(detail.tracks.iter().all(|t| t.offset_ms.is_none() && t.duration_ms.is_some()));
+    assert!(!paths.meetings_dir.join(&job.id).join("audio").join("merged.flac").exists());
+    assert!(db.with(|c| original_audio(&paths, c, &job.id)).is_err());
+    assert_eq!(db.with(|c| import_parts::asr_parts(&paths, c, &job.id)).unwrap().len(), 2);
 }
 
 /// The whole pipeline on a real recording, with the real engine, models and

@@ -77,8 +77,9 @@ jobs:
         run: |
           gh release download build-deps --pattern "$FFMPEG_ZIP" --dir "$RUNNER_TEMP"
           echo "$FFMPEG_SHA256  $RUNNER_TEMP/$FFMPEG_ZIP" | sha256sum --check
-          mkdir -p .tools/ffmpeg
-          unzip -q "$RUNNER_TEMP/$FFMPEG_ZIP" -d .tools/ffmpeg
+          # The runner's bash has no unzip.
+          pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$RUNNER_TEMP/$FFMPEG_ZIP' -DestinationPath .tools/ffmpeg"
+          ls .tools/ffmpeg/*/bin
 
       - run: pnpm install --frozen-lockfile
 

@@ -5,13 +5,16 @@ import {
   History,
   meetingLanguage,
   neighbourSegment,
+  partBoundaries,
+  partDividers,
+  placedParts,
   segmentAt,
   segmentHint,
   speakerColor,
   speakerName,
   speakerSpans,
 } from "./transcript";
-import type { Segment } from "@/types/backend";
+import type { AudioPart, Segment } from "@/types/backend";
 
 function seg(startMs: number, endMs: number, speakerId: string | null = "a", extra: Partial<Segment> = {}): Segment {
   return {
@@ -118,5 +121,49 @@ describe("transcript", () => {
     expect(meetingLanguage({ requested: "ja" })).toBe("ja");
     expect(meetingLanguage({ requested: "auto", detected: "fr" })).toBe("zh");
     expect(meetingLanguage(undefined)).toBe("zh");
+  });
+});
+
+describe("merged import parts", () => {
+  const part = (partIndex: number, offsetMs: number | null): AudioPart => ({
+    partIndex,
+    fileName: `REC_000${partIndex}.WAV`,
+    offsetMs,
+    durationMs: 60_000,
+  });
+  const parts = [part(2, 60_000), part(1, 0), part(3, 120_000)];
+
+  it("ignores single files and parts without an offset", () => {
+    expect(placedParts([])).toEqual([]);
+    expect(placedParts(null)).toEqual([]);
+    expect(placedParts([part(1, 0)])).toEqual([]);
+    expect(placedParts([part(1, 0), part(2, null)])).toEqual([]);
+    expect(placedParts(parts).map((p) => p.partIndex)).toEqual([1, 2, 3]);
+  });
+
+  it("draws a line where each later part starts", () => {
+    expect(partBoundaries(parts)).toEqual([
+      { ms: 60_000, label: "第 2 段" },
+      { ms: 120_000, label: "第 3 段" },
+    ]);
+    expect(partBoundaries([part(1, 0)])).toEqual([]);
+  });
+
+  it("puts each divider above the first segment of its part", () => {
+    const segs = [seg(500, 4000), seg(50_000, 59_000), seg(59_900, 62_000), seg(70_000, 75_000), seg(121_000, 125_000)];
+    const out = partDividers(segs, parts);
+    expect([...out.keys()]).toEqual(["s500", "s59900", "s121000"]);
+    expect(out.get("s500")!.map((p) => p.partIndex)).toEqual([1]);
+    // 100 ms of padding before the boundary still belongs to part 2.
+    expect(out.get("s59900")!.map((p) => p.partIndex)).toEqual([2]);
+  });
+
+  it("shows a part with no segments above the next one", () => {
+    const out = partDividers([seg(1000, 2000), seg(130_000, 131_000)], parts);
+    expect(out.get("s130000")!.map((p) => p.partIndex)).toEqual([2, 3]);
+  });
+
+  it("returns nothing for a single-file meeting", () => {
+    expect(partDividers([seg(0, 1000)], [part(1, 0)]).size).toBe(0);
   });
 });

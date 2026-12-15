@@ -19,7 +19,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { formatClock } from "@/lib/format";
 import { highlightParts, type Match } from "@/lib/search";
 import { displayText, recognisedText, segmentHint, speakerColor, speakerName } from "@/lib/transcript";
-import type { Segment, Speaker } from "@/types/backend";
+import type { AudioPart, Segment, Speaker } from "@/types/backend";
 
 const props = defineProps<{
   segments: Segment[];
@@ -29,6 +29,8 @@ const props = defineProps<{
   /** Search matches by segment, and the selected one's index (-1 for none). */
   matches?: Map<string, (Match & { index: number })[]>;
   currentMatch?: number;
+  /** Merged-import file dividers to show above segments, by segment id. */
+  dividers?: Map<string, AudioPart[]>;
 }>();
 
 const emit = defineEmits<{
@@ -47,6 +49,10 @@ const emit = defineEmits<{
   /** The user scrolled the list themselves: stop following playback for a while. */
   userScroll: [];
 }>();
+
+function partLabel(p: AudioPart): string {
+  return `第 ${p.partIndex} 段，${p.fileName}，從 ${formatClock(p.offsetMs ?? 0)} 開始`;
+}
 
 const speakerList = computed(() => [...props.speakers.values()]);
 
@@ -143,6 +149,20 @@ defineExpose({ reveal, edit, editing: computed(() => editingId.value !== null) }
         class="absolute left-0 top-0 w-full px-8"
         :style="{ transform: `translateY(${row.start}px)` }"
       >
+          <div
+            v-for="p in dividers?.get(s.id) ?? []"
+            :key="`part-${p.partIndex}`"
+            role="separator"
+            :aria-label="partLabel(p)"
+            class="flex items-center gap-3 pb-2 pt-4 text-xs text-muted-foreground"
+          >
+            <span class="h-px flex-1 bg-border" aria-hidden="true" />
+            <span class="min-w-0 truncate" aria-hidden="true">
+              <span class="font-medium text-foreground">第 {{ p.partIndex }} 段</span>
+              · {{ p.fileName }} · 從 <span class="font-mono tabular-nums">{{ formatClock(p.offsetMs ?? 0) }}</span> 開始
+            </span>
+            <span class="h-px flex-1 bg-border" aria-hidden="true" />
+          </div>
           <article
             class="group flex gap-4 border-b border-border py-3"
             :class="row.index === activeIndex ? 'bg-accent/60' : ''"

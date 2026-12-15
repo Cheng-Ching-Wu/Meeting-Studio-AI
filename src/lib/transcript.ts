@@ -1,6 +1,6 @@
 // Transcript workspace logic that does not touch the DOM (F-08).
 
-import type { MeetingLanguage, Segment, Speaker } from "@/types/backend";
+import type { AudioPart, MeetingLanguage, Segment, Speaker } from "@/types/backend";
 
 /** What the reader sees: the user's edit, else the normalised text, else the raw output. */
 export function displayText(s: Segment): string {
@@ -170,4 +170,45 @@ export function segmentHint(s: Segment): { label: string; tone: "warning" | "mut
   if (s.flags?.hallucination) return { label: "疑似誤判", tone: "warning" };
   if (s.avgLogprob != null && s.avgLogprob < -1.0) return { label: "辨識信心低", tone: "muted" };
   return null;
+}
+
+/**
+ * Parts of a merged import that have a known start, in play order. Empty
+ * for a meeting made from one file: dividers mean nothing there.
+ */
+export function placedParts(parts: readonly AudioPart[] | null | undefined): AudioPart[] {
+  const placed = (parts ?? []).filter((p) => p.offsetMs != null).sort((a, b) => a.partIndex - b.partIndex);
+  return placed.length > 1 ? placed : [];
+}
+
+/** Where one part ends and the next begins, for lines on the waveform. */
+export function partBoundaries(parts: readonly AudioPart[] | null | undefined): { ms: number; label: string }[] {
+  return placedParts(parts)
+    .slice(1)
+    .map((p) => ({ ms: p.offsetMs!, label: `第 ${p.partIndex} 段` }));
+}
+
+/**
+ * The part dividers to show above each segment, by segment id. A part goes
+ * above the first segment that starts in it; recognition pads speech a
+ * little, so a segment starting up to `slackMs` before a part's start counts
+ * as that part's. A part with no segment of its own (silence, or filtered
+ * out) is shown above the next segment that has one, so no file is hidden;
+ * parts after the last segment are not shown.
+ */
+export function partDividers(
+  segments: readonly Segment[],
+  parts: readonly AudioPart[] | null | undefined,
+  slackMs = 250,
+): Map<string, AudioPart[]> {
+  const placed = placedParts(parts);
+  const out = new Map<string, AudioPart[]>();
+  let next = 0;
+  for (const s of segments) {
+    const here: AudioPart[] = [];
+    while (next < placed.length && placed[next]!.offsetMs! - slackMs <= s.startMs) here.push(placed[next++]!);
+    if (here.length) out.set(s.id, here);
+    if (next >= placed.length) break;
+  }
+  return out;
 }

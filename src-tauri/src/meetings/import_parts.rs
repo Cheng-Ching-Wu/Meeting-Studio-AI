@@ -16,6 +16,19 @@ use crate::paths::AppPaths;
 const MAX_PARTS: usize = 50;
 const MERGED_NAME: &str = "merged.flac";
 const MERGED_RATE: u32 = 48_000;
+/// Job `mode` for an import that writes one merged file.
+pub const MODE_MERGE: &str = "merge";
+/// Job `mode` for an import that keeps each file as its own track.
+pub const MODE_TRACKS: &str = "tracks";
+
+/// How the files of one meeting are stored (`meetings.audio_layout`).
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportLayout {
+    #[default]
+    Merged,
+    Tracks,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +38,8 @@ pub struct ImportPartsRequest {
     pub meeting_date: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub layout: ImportLayout,
     #[serde(flatten)]
     pub options: TranscribeOptions,
 }
@@ -61,6 +76,10 @@ struct Merge {
 }
 
 impl Merge {
+    fn tracks(&self) -> bool {
+        self.mode == MODE_TRACKS
+    }
+
     fn expected_ms(&self) -> u64 {
         self.sources.iter().map(|s| s.header_ms.unwrap_or(0)).sum()
     }
@@ -70,7 +89,9 @@ impl Merge {
         // Budget the FLAC at its uncompressed size, plus the output ASR WAV
         // and its largest temporary segment.
         let largest = self.sources.iter().filter_map(|s| s.header_ms).max().unwrap_or(0);
-        let needed = raw + self.expected_ms() * 128 + largest * 32 + 200_000_000;
+        // Tracks need no merged file: the copies, then the ASR WAV.
+        let merged = if self.tracks() { 0 } else { self.expected_ms() * 96 };
+        let needed = raw + merged + self.expected_ms() * 32 + largest * 32 + 200_000_000;
         if crate::hardware::free_space(&paths.meetings_dir).is_some_and(|free| free < needed) {
             return Err(AppError::coded("DISK_FULL", format!("磁碟空間不足：需要約 {:.1} GB", needed as f64 / 1e9)));
         }
@@ -105,7 +126,7 @@ pub fn enqueue(paths: &AppPaths, ffmpeg_dir: &Path, db: &Db, jobs: &JobQueue, re
     }
     req.options.validate(channels)?;
     let merge = Merge {
-        mode: "merge".into(), title: clean_title(req.title.as_deref(), &sources[0].name),
+        mode: match req.layout { ImportLayout::Merged => MODE_MERGE, ImportLayout::Tracks => MODE_TRACKS }.into(), title: clean_title(req.title.as_deref(), &sources[0].name),
         date, tags: req.tags, options: req.options, sources,
     };
     merge.check_space(paths)?;
@@ -174,19 +195,26 @@ pub fn run(paths: &AppPaths, db: &Db, resources: Option<&Path>, ctx: &JobContext
         copy_cancelled(Path::new(&source.path), &audio_dir.join(source.stored_name(index)), &source.sha256, ctx)?;
         ctx.progress("import_copy", Some((index + 1) as f64 / merge.sources.len() as f64 * 0.2));
     }
-    ctx.progress("import_merge", Some(0.2));
-    merge_flac(&ffmpeg_dir, &audio_dir, &merge, ctx)?;
-    let output = audio_dir.join(MERGED_NAME);
-    let ms = ffmpeg::probe(&ffmpeg_dir, &output)?.duration_ms.filter(|d| *d > 0)
-        .ok_or_else(|| AppError::coded("AUDIO_EMPTY", "合併後的檔案沒有音訊"))?;
-    let bytes = fs::metadata(&output)?.len();
+    // Tracks: nothing to merge; recognition fixes the real length and offsets.
+    let merged = if merge.tracks() {
+        None
+    } else {
+        ctx.progress("import_merge", Some(0.2));
+        merge_flac(&ffmpeg_dir, &audio_dir, &merge, ctx)?;
+        let output = audio_dir.join(MERGED_NAME);
+        let ms = ffmpeg::probe(&ffmpeg_dir, &output)?.duration_ms.filter(|d| *d > 0)
+            .ok_or_else(|| AppError::coded("AUDIO_EMPTY", "合併後的檔案沒有音訊"))?;
+        Some((ms, fs::metadata(&output)?.len()))
+    };
+    let ms = merged.map_or_else(|| merge.expected_ms(), |(ms, _)| ms);
+    let layout = if merge.tracks() { "tracks" } else { "merged" };
     let transcribe = serde_json::to_value(&merge.options).map_err(|e| AppError::Internal(e.to_string()))?;
     let job = db.with(|c| {
         let tx = c.transaction()?;
         tx.execute(
             "INSERT INTO meetings (id, title, meeting_date, duration_ms, language, transcript_status, audio_layout)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 'merged')",
-            params![id, merge.title, merge.date, ms as i64, merge.options.language],
+             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)",
+            params![id, merge.title, merge.date, ms as i64, merge.options.language, layout],
         )?;
         for (index, src) in merge.sources.iter().enumerate() {
             let stored = format!("meetings/{id}/audio/{}", src.stored_name(index));
@@ -198,12 +226,14 @@ pub fn run(paths: &AppPaths, db: &Db, resources: Option<&Path>, ctx: &JobContext
                         src.sample_rate, src.channels, src.header_ms.map(|ms| ms as i64), src.bytes as i64, index as i64 + 1],
             )?;
         }
-        tx.execute(
-            "INSERT INTO audio_files (id, meeting_id, kind, path, original_filename, container, codec,
-                sample_rate, channels, header_duration_ms, size_bytes)
-             VALUES (?1, ?2, 'import_merged', ?3, ?4, 'flac', 'flac', ?5, 1, ?6, ?7)",
-            params![db::new_id(), id, format!("meetings/{id}/audio/{MERGED_NAME}"), MERGED_NAME, MERGED_RATE, ms as i64, bytes as i64],
-        )?;
+        if let Some((ms, bytes)) = merged {
+            tx.execute(
+                "INSERT INTO audio_files (id, meeting_id, kind, path, original_filename, container, codec,
+                    sample_rate, channels, header_duration_ms, size_bytes)
+                 VALUES (?1, ?2, 'import_merged', ?3, ?4, 'flac', 'flac', ?5, 1, ?6, ?7)",
+                params![db::new_id(), id, format!("meetings/{id}/audio/{MERGED_NAME}"), MERGED_NAME, MERGED_RATE, ms as i64, bytes as i64],
+            )?;
+        }
         link_tags(&tx, id, &merge.tags)?;
         tx.execute("UPDATE processing_jobs SET meeting_id = ?1 WHERE id = ?1", [id])?;
         let job = JobQueue::insert_queued(&tx, JobKind::Transcribe, Some(id), None, &transcribe)?;

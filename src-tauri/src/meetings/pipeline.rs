@@ -360,18 +360,33 @@ impl Pipeline {
         let (offset, weight) = span("prepare");
         ctx.progress("prepare", Some(offset));
         let dir = ffmpeg::require(self.resource_dir.as_deref())?;
-        let (src, header_ms) = self.db.with(|c| super::original_audio(&self.paths, c, meeting_id))?;
-        if !src.is_file() {
-            return Err(AppError::coded("AUDIO_MISSING", "找不到這場會議的原始音訊檔，可能已被移動或刪除"));
-        }
-        let started = Instant::now();
+        // A merged import is recognised from its parts; a meeting kept as
+        // tracks has no single source file at all.
         let parts = self.db.with(|c| super::import_parts::asr_parts(&self.paths, c, meeting_id))?;
-        let mut progress = |p| ctx.progress("prepare", Some(offset + weight * p));
-        let timings = if parts.is_empty() {
-            ffmpeg::decode_for_asr(&dir, &src, &f.input, opts.channel, header_ms, ctx.cancel_flag(), &mut progress)?;
-            Vec::new()
+        let source = if parts.is_empty() {
+            let (src, header_ms) = self.db.with(|c| super::original_audio(&self.paths, c, meeting_id))?;
+            if !src.is_file() {
+                return Err(AppError::coded("AUDIO_MISSING", "找不到這場會議的原始音訊檔，可能已被移動或刪除"));
+            }
+            Some((src, header_ms))
         } else {
-            super::import_parts::prepare_asr(ctx, &dir, &parts, opts.channel, &f.input, &mut progress)?
+            if let Some(index) = parts.iter().position(|p| !p.path.is_file()) {
+                return Err(AppError::coded("AUDIO_MISSING", format!("找不到第 {} 段音檔，可能已被移動或刪除", index + 1)));
+            }
+            None
+        };
+        let header_ms = match &source {
+            Some((_, header_ms)) => *header_ms,
+            None => parts.iter().map(|p| p.header_ms).sum::<Option<u64>>(),
+        };
+        let started = Instant::now();
+        let mut progress = |p| ctx.progress("prepare", Some(offset + weight * p));
+        let timings = match &source {
+            Some((src, header_ms)) => {
+                ffmpeg::decode_for_asr(&dir, src, &f.input, opts.channel, *header_ms, ctx.cancel_flag(), &mut progress)?;
+                Vec::new()
+            }
+            None => super::import_parts::prepare_asr(ctx, &dir, &parts, opts.channel, &f.input, &mut progress)?,
         };
         let decoded = ffmpeg::wav_duration_ms(&f.input, ffmpeg::ASR_SAMPLE_RATE)?;
         if decoded == 0 {

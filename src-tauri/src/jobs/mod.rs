@@ -114,6 +114,7 @@ pub struct JobView {
     /// A `backup` job copying the data for a move.
     pub is_relocate: bool,
     pub is_merge_import: bool,
+    pub is_track_import: bool,
 }
 
 const VIEW_COLUMNS: &str = "id, kind, status, stage, progress, meeting_id, model_id, error_code, error_message,
@@ -124,7 +125,9 @@ const VIEW_COLUMNS: &str = "id, kind, status, stage, progress, meeting_id, model
      CASE WHEN kind = 'backup' AND json_valid(params_json)
        THEN json_extract(params_json, '$.mode') IS 'relocate' ELSE 0 END,
      CASE WHEN kind = 'import' AND json_valid(params_json)
-       THEN coalesce(json_extract(params_json, '$.mode') = 'merge', 0) ELSE 0 END";
+       THEN coalesce(json_extract(params_json, '$.mode') = 'merge', 0) ELSE 0 END,
+     CASE WHEN kind = 'import' AND json_valid(params_json)
+       THEN coalesce(json_extract(params_json, '$.mode') = 'tracks', 0) ELSE 0 END";
 
 fn view_from_row(r: &Row<'_>) -> rusqlite::Result<JobView> {
     let kind: String = r.get(1)?;
@@ -146,6 +149,7 @@ fn view_from_row(r: &Row<'_>) -> rusqlite::Result<JobView> {
         is_preview: r.get(14)?,
         is_relocate: r.get(15)?,
         is_merge_import: r.get(16)?,
+        is_track_import: r.get(17)?,
     })
 }
 

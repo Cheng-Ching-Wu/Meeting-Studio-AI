@@ -114,6 +114,20 @@ pub struct AudioPartView {
     pub duration_ms: Option<i64>,
 }
 
+/// One file of a meeting kept as tracks, played on its own.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackView {
+    pub part_index: i64,
+    /// Absolute path, for the asset protocol (scoped to the meetings folder).
+    pub path: String,
+    pub file_name: String,
+    /// Start on the meeting's timeline; known once recognition has prepared the audio.
+    pub offset_ms: Option<i64>,
+    /// Decoded length once prepared, else the container's claim.
+    pub duration_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingDetail {
@@ -122,6 +136,12 @@ pub struct MeetingDetail {
     pub language: Option<String>,
     pub audio: Option<AudioView>,
     pub parts: Vec<AudioPartView>,
+    /// `single`, `merged` or `tracks`.
+    pub audio_layout: String,
+    /// Each file of a meeting kept as tracks (empty otherwise).
+    pub tracks: Vec<TrackView>,
+    /// The 16 kHz recognition copy: a fallback for audio that will not play.
+    pub asr_input_path: Option<String>,
     pub version: Option<VersionView>,
 }
 
@@ -137,11 +157,15 @@ fn absolute(paths: &AppPaths, stored: &str) -> AppResult<String> {
 }
 
 pub fn detail(paths: &AppPaths, c: &Connection, id: &str) -> AppResult<MeetingDetail> {
-    let (summary, language) = c
+    let (summary, language, audio_layout) = c
         .query_row(
-            &format!("SELECT {SUMMARY_COLUMNS}, m.language FROM meetings m WHERE m.id = ?1"),
+            &format!("SELECT {SUMMARY_COLUMNS}, m.language, m.audio_layout FROM meetings m WHERE m.id = ?1"),
             [id],
-            |r| Ok((summary_from_row(r)?, r.get::<_, Option<String>>(SUMMARY_COLUMN_COUNT)?)),
+            |r| Ok((
+                summary_from_row(r)?,
+                r.get::<_, Option<String>>(SUMMARY_COLUMN_COUNT)?,
+                r.get::<_, String>(SUMMARY_COLUMN_COUNT + 1)?,
+            )),
         )
         .map_err(not_found)?;
 
@@ -218,7 +242,22 @@ pub fn detail(paths: &AppPaths, c: &Connection, id: &str) -> AppResult<MeetingDe
         offset_ms: r.get(2)?,
         duration_ms: r.get(3)?,
     }))?.collect::<Result<_, _>>()?;
-    Ok(MeetingDetail { summary, language, audio, version, parts })
+    let tracks = if audio_layout == "tracks" {
+        let mut statement = c.prepare(
+            "SELECT part_index, path, original_filename, offset_ms, coalesce(duration_ms, header_duration_ms)
+             FROM audio_files WHERE meeting_id = ?1 AND kind = 'import_part' ORDER BY part_index",
+        )?;
+        let rows = statement.query_map([id], |r| Ok((
+            r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get(3)?, r.get(4)?,
+        )))?;
+        rows.map(|row| {
+            let (part_index, stored, file_name, offset_ms, duration_ms) = row?;
+            Ok(TrackView { part_index, path: absolute(paths, &stored)?, file_name, offset_ms, duration_ms })
+        }).collect::<AppResult<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
+    Ok(MeetingDetail { summary, language, audio, version, parts, audio_layout, tracks, asr_input_path })
 }
 
 #[derive(Debug, Clone, Serialize)]

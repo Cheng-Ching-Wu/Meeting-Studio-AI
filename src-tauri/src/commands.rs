@@ -568,6 +568,53 @@ pub async fn transcript_get(state: State<'_, AppState>, meeting_id: String) -> A
 }
 
 #[tauri::command]
+pub async fn chatgpt_accounts(state: State<'_, AppState>) -> AppResult<Vec<crate::chatgpt::AccountView>> {
+    let db = state.db.clone();
+    blocking("讀取 ChatGPT 帳號", move || crate::chatgpt::accounts(&db)).await
+}
+
+#[tauri::command]
+pub async fn chatgpt_sign_in(app: AppHandle, state: State<'_, AppState>, id: Option<String>, consent: bool) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("ChatGPT 登入", move || crate::chatgpt::sign_in(&app, &db, id, consent)).await
+}
+
+#[tauri::command]
+pub fn chatgpt_cancel_sign_in() {
+    crate::chatgpt::cancel_sign_in();
+}
+
+#[tauri::command]
+pub async fn chatgpt_select(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("切換 ChatGPT 帳號", move || crate::chatgpt::select(&db, &id)).await
+}
+
+#[tauri::command]
+pub async fn chatgpt_sign_out(state: State<'_, AppState>, id: String) -> AppResult<bool> {
+    let db = state.db.clone();
+    blocking("登出 ChatGPT", move || crate::chatgpt::sign_out(&db, &id)).await
+}
+
+#[tauri::command]
+pub async fn chatgpt_welcome_seen(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("已讀 ChatGPT 方案提示", move || crate::chatgpt::seen_welcome(&db, &id)).await
+}
+
+#[tauri::command]
+pub async fn chatgpt_models(state: State<'_, AppState>) -> AppResult<Vec<crate::chatgpt::ModelChoice>> {
+    let db = state.db.clone();
+    blocking("讀取 ChatGPT 方案模型", move || crate::chatgpt::models(&db)).await
+}
+
+#[tauri::command]
+pub async fn chatgpt_clear_usage_limit(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("重新開放 ChatGPT 摘要", move || crate::chatgpt::clear_usage_limit(&db, &id)).await
+}
+
+#[tauri::command]
 pub async fn cloud_models_list(state: State<'_, AppState>) -> AppResult<Vec<crate::cloud_summary::Model>> {
     let db = state.db.clone();
     blocking("讀取雲端模型", move || db.with(|c| crate::cloud_summary::list(c))).await
@@ -616,7 +663,7 @@ pub async fn summary_generate(
         if let Some(approval) = cloud_confirmation {
             return summaries::cloud::enqueue(&db, &jobs, request, approval);
         }
-        if request.options.model_id.starts_with("cloud-") {
+        if request.options.model_id.starts_with("cloud-") || request.options.model_id.starts_with("chatgpt:") {
             return Err(summaries::cloud::consent_required());
         }
         ollama::summary_model(&request.options.model_id)?;

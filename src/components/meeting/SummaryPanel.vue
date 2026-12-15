@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import { ChevronDown, Copy, Pencil } from "@lucide/vue";
 import { toast } from "vue-sonner";
+import ExternalLink from "@/components/patterns/ExternalLink.vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -17,7 +18,7 @@ import { displaySpeakerNames, editedSpeakerNamesChanged, sectionSpeakerIds, sect
 import { speakerName } from "@/lib/transcript";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
-import type { CloudSummaryConfirmation, CloudSummaryModel, CloudSummaryPreview, SummaryRequest, Speaker, SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryTemplate, SummaryVersion, SummaryView } from "@/types/backend";
+import type { ChatGptModel, CloudSummaryConfirmation, CloudSummaryModel, CloudSummaryPreview, SummaryRequest, Speaker, SummaryCitation, SummaryDetailLevel, SummarySection, SummarySectionEdit, SummaryTemplate, SummaryVersion, SummaryView } from "@/types/backend";
 
 const props = defineProps<{ meetingId: string; versionId: string; title: string; date: string; hasAudio: boolean; speakers: Speaker[] }>();
 const emit = defineEmits<{ seek: [citation: SummaryCitation]; clearCitation: [] }>();
@@ -55,13 +56,29 @@ const installed = computed(() => models.summaryModels);
 const cloudModels = ref<CloudSummaryModel[]>([]);
 const cloudModelsError = ref<string | null>(null);
 const cloudLoading = ref(true);
-const hasModels = computed(() => installed.value.length > 0 || cloudModels.value.length > 0);
-const selectedCloudModel = computed(() => cloudModels.value.find((model) => model.id === modelId.value));
-watch([installed, cloudModels], ([local, cloud]) => {
-  if (![...local, ...cloud].some((model) => model.id === modelId.value)) {
-    modelId.value = models.defaultSummaryId || cloud[0]?.id || "";
+const chatgptModels = ref<ChatGptModel[]>([]);
+const chatgptModelsError = ref<string | null>(null);
+const chatgptLoading = ref(true);
+const hasModels = computed(() => installed.value.length > 0 || cloudModels.value.length > 0 || chatgptModels.value.length > 0);
+const usesChatGpt = computed(() => chatgptModels.value.some((model) => model.id === modelId.value));
+const usesCloud = computed(() => usesChatGpt.value || cloudModels.value.some((model) => model.id === modelId.value));
+watch([installed, cloudModels, chatgptModels], ([local, cloud, chatgpt]) => {
+  if (![...local, ...cloud, ...chatgpt].some((model) => model.id === modelId.value)) {
+    modelId.value = models.defaultSummaryId || cloud[0]?.id || chatgpt[0]?.id || "";
   }
 }, { immediate: true });
+
+async function loadChatGptModels() {
+  chatgptLoading.value = true;
+  chatgptModelsError.value = null;
+  try {
+    chatgptModels.value = await ipc.chatgptModels();
+  } catch (e) {
+    chatgptModelsError.value = e instanceof IpcError ? e.message : "無法讀取 ChatGPT 方案模型";
+  } finally {
+    chatgptLoading.value = false;
+  }
+}
 
 async function loadCloudModels() {
   cloudLoading.value = true;
@@ -103,6 +120,7 @@ async function load() {
 onMounted(() => {
   void models.refresh();
   void loadCloudModels();
+  void loadChatGptModels();
   void load();
   void ipc.templatesList().then((list) => {
     templates.value = list;
@@ -130,6 +148,7 @@ const pendingCloud = ref<SummaryRequest | null>(null);
 const anonymize = ref(true);
 const cloudPreview = ref<CloudSummaryPreview | null>(null);
 const previewError = ref<string | null>(null);
+const previewUsageLimit = ref(false);
 let previewAttempt = 0;
 
 async function loadCloudPreview() {
@@ -138,11 +157,15 @@ async function loadCloudPreview() {
   const attempt = ++previewAttempt;
   cloudPreview.value = null;
   previewError.value = null;
+  previewUsageLimit.value = false;
   try {
     const result = await ipc.summaryCloudPreview(request, anonymize.value);
     if (attempt === previewAttempt) cloudPreview.value = result;
   } catch (e) {
-    if (attempt === previewAttempt) previewError.value = e instanceof IpcError ? e.message : "無法預覽會傳送的內容";
+    if (attempt === previewAttempt) {
+      previewError.value = e instanceof IpcError ? e.message : "無法預覽會傳送的內容";
+      previewUsageLimit.value = e instanceof IpcError && e.code === "CHATGPT_USAGE_LIMIT";
+    }
   }
 }
 
@@ -171,6 +194,7 @@ async function queue(request: SummaryRequest, confirmation?: CloudSummaryConfirm
     if (confirmation && pendingCloud.value) {
       cloudPreview.value = null;
       previewError.value = message;
+      previewUsageLimit.value = e instanceof IpcError && e.code === "CHATGPT_USAGE_LIMIT";
     } else {
       error.value = message;
     }
@@ -185,7 +209,7 @@ async function generate() {
     meetingId: props.meetingId, versionId: props.versionId, modelId: modelId.value,
     detailLevel: detailLevel.value, templateId: templateId.value,
   };
-  if (selectedCloudModel.value) {
+  if (usesCloud.value) {
     error.value = null;
     pendingCloud.value = request;
     await loadCloudPreview();
@@ -270,6 +294,9 @@ async function saveEdit() {
             <optgroup v-if="cloudModels.length" label="雲端">
               <option v-for="model in cloudModels" :key="model.id" :value="model.id">{{ model.name }}（雲端）</option>
             </optgroup>
+            <optgroup v-if="chatgptModels.length" label="ChatGPT 方案（實驗功能）">
+              <option v-for="model in chatgptModels" :key="model.id" :value="model.id">{{ model.name }}</option>
+            </optgroup>
           </select>
         </label>
         <label v-if="templates.length" class="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -288,11 +315,18 @@ async function saveEdit() {
           {{ summary ? "重新產生摘要" : "產生摘要" }}
         </Button>
         <Button v-if="job && active" size="sm" variant="outline" @click="jobs.cancel(job)">取消</Button>
-        <template v-if="!hasModels && !models.loading && !cloudLoading">
+        <template v-if="!hasModels && !models.loading && !cloudLoading && !chatgptLoading">
           <p class="text-sm text-muted-foreground">請在 <RouterLink :to="{ name: 'models' }" class="underline underline-offset-2">模型管理</RouterLink> 設定摘要模型。</p>
-          <Button variant="outline" size="sm" @click="() => { void models.refresh(); void loadCloudModels(); }">重新檢查</Button>
+          <Button variant="outline" size="sm" @click="() => { void models.refresh(); void loadCloudModels(); void loadChatGptModels(); }">重新檢查</Button>
         </template>
       </div>
+      <p v-if="usesChatGpt" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>使用 ChatGPT 方案</span><ExternalLink href="https://chatgpt.com/settings/usage">管理用量</ExternalLink>
+      </p>
+      <p v-if="chatgptModelsError" class="text-sm text-destructive" role="alert">
+        {{ chatgptModelsError }}
+        <RouterLink :to="{ name: 'models', hash: '#chatgpt-plan' }" class="underline underline-offset-2">管理 ChatGPT 帳號</RouterLink>
+      </p>
       <p v-if="cloudModelsError" class="text-sm text-destructive" role="alert">{{ cloudModelsError }}</p>
       <p v-if="templateError" class="text-sm text-destructive" role="alert">{{ templateError }}</p>
 
@@ -302,6 +336,10 @@ async function saveEdit() {
           <span v-if="active && stageLabel(job.stage)"> · {{ stageLabel(job.stage) }}</span>
           <span v-if="job.status === 'failed' && job.errorMessage"> · {{ job.errorMessage }}</span>
         </p>
+        <div v-if="job.errorCode === 'CHATGPT_USAGE_LIMIT'" class="flex flex-wrap gap-3">
+          <ExternalLink href="https://chatgpt.com/settings/usage" class="font-medium">管理用量</ExternalLink>
+          <RouterLink :to="{ name: 'models', hash: '#chatgpt-plan' }" class="text-muted-foreground underline underline-offset-2">管理 ChatGPT 帳號</RouterLink>
+        </div>
         <Progress v-if="active && job.progress !== null" :model-value="job.progress * 100" class="h-1.5" aria-label="摘要生成進度" />
       </div>
       <Dialog :open="pendingCloud !== null" @update:open="(open) => { if (!open) closeCloudPreview(); }">
@@ -312,6 +350,9 @@ async function saveEdit() {
           </DialogHeader>
           <dl v-if="cloudPreview" class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
             <dt class="text-muted-foreground">服務</dt><dd>{{ cloudPreview.service }}</dd>
+            <template v-if="cloudPreview.accountLabel">
+              <dt class="text-muted-foreground">ChatGPT 帳號</dt><dd class="break-all">{{ cloudPreview.accountLabel }}</dd>
+            </template>
             <dt class="text-muted-foreground">端點網址</dt><dd class="break-all">{{ cloudPreview.endpoint }}</dd>
             <dt class="text-muted-foreground">預估送出字數</dt><dd>約 {{ cloudPreview.estimatedChars.toLocaleString("zh-TW") }} 字（含提示與範本）</dd>
           </dl>
@@ -323,7 +364,8 @@ async function saveEdit() {
           </label>
           <DialogFooter>
             <Button variant="outline" :disabled="starting" @click="closeCloudPreview">取消</Button>
-            <Button v-if="previewError" @click="loadCloudPreview">重新讀取</Button>
+            <ExternalLink v-if="previewUsageLimit" href="https://chatgpt.com/settings/usage" class="text-sm font-medium">管理用量</ExternalLink>
+            <Button v-else-if="previewError" @click="loadCloudPreview">重新讀取</Button>
             <Button v-else :disabled="!cloudPreview || starting || active" @click="sendCloud">傳送</Button>
           </DialogFooter>
         </DialogContent>

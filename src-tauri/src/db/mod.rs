@@ -10,6 +10,9 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::error::{AppError, AppResult};
 
+const IMPORT_PARTS_SQL: &str = include_str!("../../migrations/0006_import_parts.sql");
+const CHATGPT_ACCOUNTS_SQL: &str = include_str!("../../migrations/0007_chatgpt_accounts.sql");
+
 /// Ordered migrations. Never edit a shipped entry: add a new one.
 const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_init", include_str!("../../migrations/0001_init.sql")),
@@ -17,7 +20,9 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0003_summary_templates", include_str!("../../migrations/0003_summary_templates.sql")),
     ("0004_recording", include_str!("../../migrations/0004_recording.sql")),
     ("0005_cloud_summary", include_str!("../../migrations/0005_cloud_summary.sql")),
-    ("0006_import_parts", include_str!("../../migrations/0006_import_parts.sql")),
+    ("0006_import_parts", IMPORT_PARTS_SQL),
+    ("0007_chatgpt_accounts", CHATGPT_ACCOUNTS_SQL),
+    ("0008_restore_cloud_summary_models", include_str!("../../migrations/0008_restore_cloud_summary_models.sql")),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -62,6 +67,7 @@ fn migrate(conn: &mut Connection) -> AppResult<()> {
     if current > SCHEMA_VERSION {
         return Err(AppError::SchemaTooNew { found: current, supported: SCHEMA_VERSION });
     }
+    let current = reconcile_development_schema(conn, current)?;
     for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = i as i64 + 1;
         tracing::info!(migration = name, version, "applying migration");
@@ -71,6 +77,29 @@ fn migrate(conn: &mut Connection) -> AppResult<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+// Development builds used overlapping schema numbers for import and sign-in.
+fn reconcile_development_schema(conn: &mut Connection, current: i64) -> AppResult<i64> {
+    if !(5..=7).contains(&current) {
+        return Ok(current);
+    }
+    let tx = conn.transaction()?;
+    let has_import_parts: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('meetings') WHERE name = 'audio_layout')",
+        [], |r| r.get(0),
+    )?;
+    let has_chatgpt_accounts: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'chatgpt_accounts')",
+        [], |r| r.get(0),
+    )?;
+    if has_chatgpt_accounts && !has_import_parts {
+        tx.execute_batch(IMPORT_PARTS_SQL)?;
+    }
+    let canonical_version = if has_chatgpt_accounts { 7 } else if has_import_parts { 6 } else { current };
+    tx.pragma_update(None, "user_version", canonical_version)?;
+    tx.commit()?;
+    Ok(canonical_version)
 }
 
 pub fn new_id() -> String {
@@ -107,6 +136,69 @@ mod tests {
         let db = Db::open(&p).unwrap(); // second open must not re-run migrations
         let v: i64 = db.with(|c| Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)).unwrap();
         assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn upgrades_development_databases_with_overlapping_schema_versions() {
+        for (version, has_cloud, has_parts, has_accounts) in [
+            (5, true, false, false),  // cloud summary
+            (5, false, true, false),  // original multi-file import
+            (6, true, true, false),  // multi-file import on main
+            (6, true, false, true),  // early ChatGPT sign-in
+            (6, false, true, true),  // original multi-file import, then sign-in
+            (7, true, false, true),  // ChatGPT sign-in after its cloud repair
+            (7, true, true, true),   // ChatGPT sign-in on main
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            for (_, sql) in &MIGRATIONS[..4] {
+                conn.execute_batch(sql).unwrap();
+            }
+            if has_cloud {
+                conn.execute_batch(MIGRATIONS[4].1).unwrap();
+                conn.execute_batch(
+                    "INSERT INTO cloud_summary_models(id, name, provider, endpoint, model, context, output, revision)
+                     VALUES ('cloud-fixture', 'Fixture', 'open_ai', 'https://example.test/v1/chat/completions',
+                       'fixture-model', 8192, 1024, 'r');",
+                ).unwrap();
+            }
+            if has_parts {
+                conn.execute_batch(IMPORT_PARTS_SQL).unwrap();
+            }
+            add_meeting(&conn, "meeting", "Fixture");
+            conn.execute(
+                "INSERT INTO audio_files(id, meeting_id, kind, path) VALUES ('audio', 'meeting', 'original', 'audio.wav')",
+                [],
+            ).unwrap();
+            if has_parts {
+                conn.execute(
+                    "INSERT INTO audio_files(id, meeting_id, kind, path, part_index, offset_ms)
+                     VALUES ('part', 'meeting', 'import_part', 'part.wav', 2, 42000)",
+                    [],
+                ).unwrap();
+            }
+            if has_accounts {
+                conn.execute_batch(CHATGPT_ACCOUNTS_SQL).unwrap();
+                conn.execute(
+                    "INSERT INTO chatgpt_accounts(id, client_id, subject, label, revision, active)
+                     VALUES ('a', 'oaiapp_fixture', 'fixture-subject', 'Fixture', 'r', 1)",
+                    [],
+                ).unwrap();
+            }
+            conn.pragma_update(None, "user_version", version).unwrap();
+
+            let db = Db::init(conn).unwrap();
+            db.with(|c| {
+                assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, SCHEMA_VERSION);
+                assert_eq!(c.query_row("SELECT count(*) FROM cloud_summary_models", [], |r| r.get::<_, i64>(0))?, i64::from(has_cloud));
+                assert_eq!(c.query_row("SELECT count(*) FROM chatgpt_accounts WHERE active = 1", [], |r| r.get::<_, i64>(0))?, i64::from(has_accounts));
+                assert_eq!(c.query_row("SELECT path FROM audio_files WHERE id = 'audio'", [], |r| r.get::<_, String>(0))?, "audio.wav");
+                if has_parts {
+                    assert_eq!(c.query_row("SELECT part_index, offset_ms FROM audio_files WHERE id = 'part'", [],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?, (2, 42000));
+                }
+                Ok(())
+            }).unwrap();
+        }
     }
 
     #[test]

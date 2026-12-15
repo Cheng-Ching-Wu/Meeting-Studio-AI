@@ -192,6 +192,12 @@
 - **不支援 `temperature`、`max_output_tokens`**、`top_p`、`metadata`、`user` 等欄位，摘要長度只能靠提示詞控制。
 - 不支援音訊輸入與轉錄 API。這與「雲端只用在摘要」的決定一致。
 
+實作查核補充（2026-12-15）：
+
+- 註冊依帳號及工作區分開保存，重新授權沿用已核發的 client ID，登出清除本機權杖前會嘗試撤銷更新權杖。UUIDv4 主機 ID 仍受支援，官方也提供較優先推薦的 JWK thumbprint 選項。 [帳號與工作階段](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [開源整合](https://developers.openai.com/siwc/token-sharing-open-source)
+- 用帳號的 bearer token 讀取模型清單，只顯示該帳號可見的模型。Responses 串流必須收到完成事件後才採用結果。 [模型與推論](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+- 使用官方按鈕圖示。首次授權顯示方案說明，選擇 ChatGPT 模型時標示使用方案。收到方案用量限制後會暫停新請求，並提供 ChatGPT 用量設定入口。 [UI／UX 指引](https://developers.openai.com/siwc/ui-ux-guidelines)
+
 ---
 
 ## 3. 建議順序

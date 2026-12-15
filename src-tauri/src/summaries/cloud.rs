@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::chatgpt;
 use crate::cloud_summary::{self, Model, Session};
 use crate::jobs::{JobKind, JobQueue};
 
@@ -17,11 +18,60 @@ pub struct Preview {
     service: String,
     endpoint: String,
     estimated_chars: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_label: Option<String>,
     confirmation: Confirmation,
 }
 
+enum Target {
+    Cloud(Model),
+    ChatGpt(chatgpt::Selection),
+}
+
+struct ModelInfo<'a> {
+    name: &'a str,
+    endpoint: &'a str,
+    model: &'a str,
+    revision: &'a str,
+    context: usize,
+    output: usize,
+    account_label: Option<&'a str>,
+}
+
+impl Target {
+    fn info(&self, detail: DetailLevel) -> ModelInfo<'_> {
+        match self {
+            Self::Cloud(model) => ModelInfo {
+                name: &model.input.name,
+                endpoint: &model.input.endpoint,
+                model: &model.input.model,
+                revision: &model.revision,
+                context: model.input.context,
+                output: model.input.output,
+                account_label: None,
+            },
+            Self::ChatGpt(selected) => ModelInfo {
+                name: "ChatGPT",
+                endpoint: chatgpt::RESPONSES_URL,
+                model: &selected.slug,
+                revision: &selected.revision,
+                context: 64_000,
+                output: detail.output_tokens(),
+                account_label: Some(&selected.label),
+            },
+        }
+    }
+
+    fn session(&self, db: &Arc<Db>) -> AppResult<Box<dyn SummaryModel>> {
+        match self {
+            Self::Cloud(model) => Ok(Box::new(Session::open(model)?)),
+            Self::ChatGpt(selected) => Ok(Box::new(chatgpt::Session(db.clone(), selected.clone()))),
+        }
+    }
+}
+
 struct Prepared {
-    model: Model,
+    target: Target,
     template: Template,
     rows: Vec<SourceRow>,
     prompt: String,
@@ -75,10 +125,15 @@ fn swap_names(text: &str, replacements: &[(String, String)]) -> String {
 }
 
 fn prepare(c: &Connection, request: &SummaryRequest, anonymize: bool) -> AppResult<Prepared> {
-    let model = cloud_summary::find(c, &request.options.model_id)?;
+    let target = if request.options.model_id.starts_with("chatgpt:") {
+        Target::ChatGpt(chatgpt::resolve(c, &request.options.model_id)?)
+    } else {
+        Target::Cloud(cloud_summary::find(c, &request.options.model_id)?)
+    };
     let rows = source_rows(c, request)?;
     let template = request.options.template(c)?;
     let detail = request.options.detail_level;
+    let model = target.info(detail);
     let mut stmt = c.prepare(
         "SELECT id, display_name FROM speakers WHERE meeting_id = ?1 AND display_name IS NOT NULL",
     )?;
@@ -129,8 +184,8 @@ fn prepare(c: &Connection, request: &SummaryRequest, anonymize: bool) -> AppResu
         &outbound,
         &prompt_template,
         detail,
-        model.input.context,
-        model.input.output,
+        model.context,
+        model.output,
         &legend,
         schema.to_string().len(),
     )?;
@@ -141,14 +196,14 @@ fn prepare(c: &Connection, request: &SummaryRequest, anonymize: bool) -> AppResu
         ));
     }
     let payload = json!({
-        "meetingId": request.meeting_id, "versionId": request.version_id, "model": model.id,
+        "meetingId": request.meeting_id, "versionId": request.version_id, "model": request.options.model_id,
         "revision": model.revision, "template": template, "detail": detail, "anonymize": anonymize,
         "rows": rows, "prompt": prompt, "aliases": aliases, "schema": schema,
         "inputs": chunks.iter().map(|chunk| chunk.input.as_str()).collect::<Vec<_>>(),
     });
     let fingerprint = hex::encode(Sha256::digest(payload.to_string()));
     Ok(Prepared {
-        model,
+        target,
         template,
         rows,
         prompt,
@@ -172,9 +227,11 @@ pub fn preview(
         .iter()
         .map(|chunk| chunk.input.chars().count() + prompt_chars)
         .sum();
+    let model = prepared.target.info(request.options.detail_level);
     Ok(Preview {
-        service: prepared.model.input.name,
-        endpoint: prepared.model.input.endpoint,
+        service: model.name.into(),
+        endpoint: model.endpoint.into(),
+        account_label: model.account_label.map(str::to_owned),
         estimated_chars,
         confirmation: Confirmation {
             fingerprint: prepared.fingerprint,
@@ -204,7 +261,7 @@ pub fn enqueue(
 }
 
 pub(super) fn run(
-    db: &Db,
+    db: &Arc<Db>,
     ctx: &JobContext,
     request: &SummaryRequest,
     approval: &Confirmation,
@@ -228,14 +285,14 @@ pub(super) fn run(
         if prepared.fingerprint != approval.fingerprint {
             return Err(consent_required());
         }
-        let session = Session::open(&prepared.model)?;
+        let session = prepared.target.session(db)?;
         Ok(Some((prepared, session)))
     })?;
     let Some((prepared, session)) = run else {
         return Ok(());
     };
     let detail = request.options.detail_level;
-    let model = &prepared.model.input;
+    let model = prepared.target.info(detail);
     let mut completed: Vec<ModelOutput> = ctx
         .checkpoint
         .as_ref()
@@ -264,7 +321,7 @@ pub(super) fn run(
     }
     let mut combined = Combined::default();
     combined.stats.chunks = prepared.chunks.len();
-    combined.stats.cloud_service = Some(model.name.clone());
+    combined.stats.cloud_service = Some(model.name.into());
     for (mut output, chunk) in completed.into_iter().zip(&prepared.chunks) {
         for item in &mut output.items {
             item.text = swap_names(&item.text, &prepared.aliases);
@@ -284,7 +341,7 @@ pub(super) fn run(
             c,
             &ctx.id,
             request,
-            &model.model,
+            model.model,
             &prepared.rows,
             &combined,
             &prepared.template,

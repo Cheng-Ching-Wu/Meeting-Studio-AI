@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   preview: vi.fn(),
   generate: vi.fn(),
   cloudModelsList: vi.fn(),
+  chatgptModels: vi.fn(),
   templatesList: vi.fn(),
 }));
 
@@ -16,6 +17,7 @@ vi.mock("@/lib/ipc", () => ({
     summaryCloudPreview: mocks.preview,
     summaryGenerate: mocks.generate,
     cloudModelsList: mocks.cloudModelsList,
+    chatgptModels: mocks.chatgptModels,
     templatesList: mocks.templatesList,
     summaryGet: async () => null,
     summaryVersions: async () => [],
@@ -54,6 +56,7 @@ function panel() {
 describe("cloud summary consent", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.chatgptModels.mockResolvedValue([{ id: "chatgpt:account:test", name: "Test ChatGPT" }]);
     mocks.cloudModelsList.mockResolvedValue([{ id: "cloud-fixture", name: "測試服務" }]);
     mocks.templatesList.mockResolvedValue([{ id: "general", name: "一般摘要", detailLevel: "standard", isDefault: true }]);
     mocks.preview.mockImplementation(async (_request, anonymizeSpeakers: boolean) => ({
@@ -88,6 +91,23 @@ describe("cloud summary consent", () => {
     expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
       { meetingId: "meeting", versionId: "v1", modelId: "cloud-fixture", detailLevel: "standard", templateId: "general" },
       { fingerprint: "named", anonymizeSpeakers: false },
+    );
+    wrapper.unmount();
+  });
+
+  it("requires the same confirmation when using a ChatGPT plan", async () => {
+    const wrapper = panel();
+    await flushPromises();
+    await wrapper.get("select").setValue("chatgpt:account:test");
+    expect(wrapper.text()).toContain("使用 ChatGPT 方案");
+    await wrapper.findAll("button").find((item) => item.text() === "產生摘要")!.trigger("click");
+    await flushPromises();
+    expect(mocks.generate).not.toHaveBeenCalled();
+    await wrapper.findAll("button").find((item) => item.text() === "傳送")!.trigger("click");
+    await flushPromises();
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ modelId: "chatgpt:account:test" }),
+      { fingerprint: "masked", anonymizeSpeakers: true },
     );
     wrapper.unmount();
   });

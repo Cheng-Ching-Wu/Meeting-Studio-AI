@@ -491,7 +491,23 @@ export interface CloudSummaryConfirmation {
   anonymizeSpeakers: boolean;
 }
 
+export interface ChatGptAccount {
+  id: string;
+  label: string;
+  active: boolean;
+  connected: boolean;
+  planEnabled: boolean;
+  limited: boolean;
+  showWelcome: boolean;
+}
+
+export interface ChatGptModel {
+  id: string;
+  name: string;
+}
+
 export interface CloudSummaryPreview {
+  accountLabel?: string;
   service: string;
   endpoint: string;
   estimatedChars: number;

@@ -14,6 +14,9 @@ const ENDPOINTS: Record<CloudSummaryProvider, string> = {
 };
 const PROVIDERS: Record<CloudSummaryProvider, string> = { open_ai: "OpenAI 相容", anthropic: "Anthropic" };
 
+// Saved or deleted: first-run setup re-checks whether summaries are available.
+const emit = defineEmits<{ changed: [] }>();
+
 const models = ref<CloudSummaryModel[]>([]);
 const draft = ref<CloudSummaryModelInput | null>(null);
 const original = ref<CloudSummaryModel | null>(null);
@@ -143,6 +146,7 @@ async function save(consent = false) {
     models.value = [...models.value.filter((item) => item.id !== model.id), model].sort((a, b) => a.name.localeCompare(b.name));
     draft.value = null;
     toast.success("已儲存雲端模型");
+    emit("changed");
   } catch (e) {
     formError.value = e instanceof IpcError ? e.message : "無法儲存雲端模型";
     consentStep.value = false;
@@ -174,6 +178,7 @@ async function remove() {
     await ipc.cloudModelDelete(model.id);
     models.value = models.value.filter((item) => item.id !== model.id);
     toast.success("已刪除雲端模型");
+    emit("changed");
   } catch (e) {
     error.value = e instanceof IpcError ? e.message : "無法刪除雲端模型";
   } finally {

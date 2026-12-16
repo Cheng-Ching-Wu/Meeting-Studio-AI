@@ -13,6 +13,9 @@ export default {
   },
   status: {
     aiEngine: "AI 引擎",
+    processing: "AI 處理",
+    cloud: "雲端（{name}）",
+    cloudNoKey: "雲端（未設定金鑰）",
     engineNotInstalled: "未安裝",
     engineStopped: "已停止",
     engineStarting: "啟動中…",

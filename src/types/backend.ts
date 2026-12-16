@@ -252,17 +252,34 @@ export type JobKind = "import" | "transcribe" | "diarize" | "summarize" | "model
 export type JobStatus = "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
 /** Cloud transcription setup (`cloud_asr_status`). Keys never reach the frontend. */
+/** One hour of batch audio, in US dollars, from the built-in price table. */
+export interface CloudAsrPrice {
+  model: string;
+  perHour: number;
+  diarizationPerHour: number;
+  keytermsPerHour: number;
+  /** When the price was read (YYYY-MM-DD). */
+  asOf: string;
+  source: string;
+}
+
 export interface CloudAsrProvider {
   id: string;
   name: string;
   hasKey: boolean;
+  price: CloudAsrPrice;
 }
 
 export interface CloudAsrStatus {
-  /** New transcriptions run in the cloud (setting `processing.mode`). */
+  /** New transcriptions run in the cloud (setting `processing.mode`; new installs default to cloud). */
   cloud: boolean;
   provider: string;
   providers: CloudAsrProvider[];
+  /** "first": confirm the first upload, then only show a notice. "always": confirm every upload. */
+  confirm: "first" | "always";
+  confirmed: boolean;
+  /** Dictionary terms are sent as key terms, which the provider prices extra. */
+  keyterms: boolean;
 }
 
 export interface JobView {
@@ -329,6 +346,8 @@ export interface TranscribeOptions {
   /** Overrides the compute strategy setting. */
   device?: "cuda" | "cpu" | null;
   autoSummary?: SummaryOptions;
+  /** Cloud or local for this meeting only; the `processing.mode` setting when omitted. */
+  engine?: "cloud" | "local" | null;
 }
 
 export interface ImportRequest extends TranscribeOptions {

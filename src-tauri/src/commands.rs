@@ -320,6 +320,7 @@ pub struct CloudAsrProviderView {
     pub id: &'static str,
     pub name: &'static str,
     pub has_key: bool,
+    pub price: crate::cloud_asr::pricing::Price,
 }
 
 #[derive(Serialize)]
@@ -329,17 +330,35 @@ pub struct CloudAsrStatus {
     pub cloud: bool,
     pub provider: &'static str,
     pub providers: Vec<CloudAsrProviderView>,
+    /// `"first"` or `"always"` (`cloud_asr.confirm`).
+    pub confirm: String,
+    /// The first upload has been confirmed.
+    pub confirmed: bool,
+    /// The dictionary has terms that are sent as key terms (priced extra).
+    pub keyterms: bool,
 }
 
 /// Cloud transcription setup. Keys never leave the backend.
 #[tauri::command]
 pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus> {
-    let (cloud, provider) = state.db.with(|c| Ok((crate::cloud_asr::cloud_selected(c)?, crate::cloud_asr::selected_provider(c)?)))?;
-    let providers = crate::cloud_asr::ProviderId::ALL
+    use crate::cloud_asr::{self, pricing, CONFIRMED_KEY, CONFIRM_KEY};
+    let (cloud, provider, confirm, confirmed, keyterms) = state.db.with(|c| {
+        let text = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_str().map(str::to_string)));
+        Ok((
+            cloud_asr::cloud_selected(c)?,
+            cloud_asr::selected_provider(c)?,
+            text(CONFIRM_KEY)?.filter(|v| v == "always").unwrap_or_else(|| "first".into()),
+            settings::get(c, CONFIRMED_KEY)?.and_then(|v| v.as_bool()).unwrap_or(false),
+            !Dictionary::load(c)?.prompt_terms.is_empty(),
+        ))
+    })?;
+    let providers = cloud_asr::ProviderId::ALL
         .iter()
-        .map(|p| Ok(CloudAsrProviderView { id: p.as_str(), name: p.name(), has_key: crate::cloud_asr::has_key(*p)? }))
+        .map(|p| {
+            Ok(CloudAsrProviderView { id: p.as_str(), name: p.name(), has_key: cloud_asr::has_key(*p)?, price: pricing::price(*p) })
+        })
         .collect::<AppResult<Vec<_>>>()?;
-    Ok(CloudAsrStatus { cloud, provider: provider.as_str(), providers })
+    Ok(CloudAsrStatus { cloud, provider: provider.as_str(), providers, confirm, confirmed, keyterms })
 }
 
 /// Check a key with the provider, then store it.

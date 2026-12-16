@@ -1,109 +1,103 @@
 <script setup lang="ts">
-// Cloud transcription (Settings page): turn it on, store the provider's key.
-// A preview until the first-run flow offers it (plan phase 2).
-import { computed, onMounted, ref } from "vue";
+// "AI 處理方式" (Settings page, docs/CLOUD_DEFAULT_PLAN.md 4.1): where new
+// transcriptions run, the cloud provider's key, and when to confirm uploads.
+import { onMounted, ref } from "vue";
 import { toast } from "vue-sonner";
-import { Button } from "@/components/ui/button";
+import { RouterLink } from "vue-router";
+import CloudAsrProviderPanel from "@/components/settings/CloudAsrProviderPanel.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
-import { IpcError, ipc } from "@/lib/ipc";
+import { IpcError } from "@/lib/ipc";
 import { useCloudAsrStore } from "@/stores/cloudAsr";
+import { useSystemStore } from "@/stores/system";
+import { cn } from "@/lib/utils";
 
 const cloud = useCloudAsrStore();
-const provider = computed(() => cloud.provider);
-const key = ref("");
+const system = useSystemStore();
 const busy = ref(false);
 
 onMounted(() => void cloud.refresh().catch(() => {}));
 
-async function run(action: () => Promise<void>, done: string, failed: string) {
+async function run(action: () => Promise<void>, done: string) {
   busy.value = true;
   try {
     await action();
     toast.success(done);
   } catch (e) {
-    toast.error(e instanceof IpcError ? e.message : failed);
+    toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
   } finally {
     busy.value = false;
   }
 }
 
-function toggle(on: boolean) {
-  void run(() => cloud.setCloud(on), on ? "新的辨識會使用雲端服務" : "新的辨識會在這台電腦執行", "設定沒有儲存");
+function setMode(on: boolean) {
+  if (on === cloud.cloudMode) return;
+  void run(() => cloud.setCloud(on), on ? "新的辨識會使用雲端服務" : "新的辨識會在這台電腦執行");
 }
 
-function saveKey() {
-  const p = provider.value;
-  if (!p || !key.value.trim()) return;
-  void run(
-    async () => {
-      await cloud.setKey(p.id, key.value);
-      key.value = "";
-    },
-    "金鑰已驗證並儲存",
-    "金鑰沒有儲存",
-  );
+function setConfirm(event: Event) {
+  const value = (event.target as HTMLSelectElement).value === "always" ? "always" : "first";
+  void run(() => cloud.setConfirm(value), "已更新上傳確認方式");
 }
 
-function test() {
-  const p = provider.value;
-  if (p) void run(() => ipc.cloudAsrTest(p.id), "連線正常", "連線測試失敗");
-}
-
-function removeKey() {
-  const p = provider.value;
-  if (p) void run(() => cloud.deleteKey(p.id), "金鑰已刪除", "金鑰沒有刪除");
-}
+const MODES = [
+  { cloud: true, title: "雲端（推薦）", text: "錄音上傳到語音辨識服務處理，不需要下載 AI 引擎與模型。依音訊長度向你的服務帳戶收費。" },
+  { cloud: false, title: "本機", text: "錄音不離開這台電腦，免費。需要下載 AI 引擎（約 8 GB）與模型（2–5 GB），速度取決於顯示卡。" },
+];
 </script>
 
 <template>
 <Card class="gap-3 py-4">
   <CardHeader class="px-4">
-    <CardTitle class="text-sm">雲端語音辨識（預覽）</CardTitle>
-    <CardDescription>
-      開啟後，新的辨識會把錄音上傳到所選的服務處理，不需要在這台電腦安裝 AI 引擎與模型。服務依音訊長度向你的帳戶收費；處理完成後，程式會要求服務刪除這份音檔與結果。
-    </CardDescription>
+    <CardTitle class="text-sm">AI 處理方式</CardTitle>
+    <CardDescription>只影響之後開始的辨識；已完成的會議不變。新增會議時也可以只針對那一場改用另一種方式。</CardDescription>
   </CardHeader>
-  <CardContent v-if="cloud.status && provider" class="flex flex-col gap-3 px-4 text-sm">
-    <div class="flex items-center justify-between gap-4">
-      <div>
-        <label for="cloud-asr-mode">使用雲端語音辨識</label>
-        <p class="text-xs text-muted-foreground">
-          只影響之後開始的辨識；已完成的會議不變。單段重新辨識與重新分離講者仍需要本機的 AI 引擎。
-        </p>
-      </div>
-      <Switch
-        id="cloud-asr-mode"
-        :model-value="cloud.status.cloud"
-        :disabled="busy || (!cloud.status.cloud && !provider.hasKey)"
-        @update:model-value="toggle"
-      />
+  <CardContent v-if="cloud.status" class="flex flex-col gap-3 px-4 text-sm">
+    <div role="radiogroup" aria-label="AI 處理方式" class="grid gap-2 sm:grid-cols-2">
+      <button
+        v-for="m in MODES"
+        :key="m.title"
+        type="button"
+        role="radio"
+        :aria-checked="cloud.cloudMode === m.cloud"
+        :disabled="busy"
+        :class="cn(
+          'flex flex-col gap-1 rounded-md border p-3 text-left transition-colors disabled:opacity-60',
+          cloud.cloudMode === m.cloud ? 'border-primary bg-primary/5' : 'border-border hover:bg-accent/50',
+        )"
+        @click="setMode(m.cloud)"
+      >
+        <span class="font-medium">{{ m.title }}</span>
+        <span class="text-xs text-muted-foreground">{{ m.text }}</span>
+      </button>
     </div>
-    <p v-if="!provider.hasKey" class="text-xs text-muted-foreground">先輸入 {{ provider.name }} 的 API 金鑰，才能開啟。</p>
 
-    <div class="flex flex-col gap-2 rounded-md border border-border p-3">
-      <p class="font-medium">{{ provider.name }}</p>
-      <p class="text-xs text-muted-foreground">
-        支援講者分離與逐字時間，含台灣華語。到 assemblyai.com 註冊後，在 Dashboard 的 API Keys 建立金鑰。金鑰只存在 Windows 認證管理員。
-      </p>
-      <p v-if="provider.hasKey" class="text-success" role="status">已設定金鑰</p>
-      <form class="flex gap-2" @submit.prevent="saveKey">
-        <Input
-          v-model="key"
-          type="password"
-          autocomplete="off"
-          :placeholder="provider.hasKey ? '輸入新金鑰以取代' : 'API 金鑰'"
-          :aria-label="`${provider.name} API 金鑰`"
+    <template v-if="cloud.cloudMode">
+      <CloudAsrProviderPanel />
+      <p v-if="!cloud.configured" class="text-xs text-warning" role="status">還沒有金鑰，新的辨識會無法開始。</p>
+      <label class="flex flex-wrap items-center justify-between gap-2">
+        <span>
+          上傳前確認
+          <span class="block text-xs text-muted-foreground">開始辨識前都會顯示上傳到哪裡與預估金額。</span>
+        </span>
+        <select
+          :value="cloud.status.confirm"
           :disabled="busy"
-        />
-        <Button type="submit" size="sm" :disabled="busy || !key.trim()">驗證並儲存</Button>
-      </form>
-      <div v-if="provider.hasKey" class="flex gap-2">
-        <Button variant="outline" size="sm" :disabled="busy" @click="test">測試連線</Button>
-        <Button variant="outline" size="sm" :disabled="busy" @click="removeKey">刪除金鑰</Button>
-      </div>
-    </div>
+          class="h-9 rounded-md border border-input bg-background px-2"
+          @change="setConfirm"
+        >
+          <option value="first">只有第一次要確認</option>
+          <option value="always">每次都要確認</option>
+        </select>
+      </label>
+      <p class="text-xs text-muted-foreground">
+        處理完成後，程式會要求服務刪除這份音檔與結果。單段重新辨識與重新分離講者目前仍需要本機的 AI 引擎。
+      </p>
+    </template>
+    <p v-else-if="system.engine?.state === 'notInstalled'" class="text-xs text-warning" role="status">
+      還沒安裝 AI 引擎。請到
+      <RouterLink :to="{ name: 'models' }" class="underline underline-offset-2">模型管理</RouterLink>
+      安裝引擎並下載模型。
+    </p>
   </CardContent>
   <CardContent v-else class="px-4 text-sm text-muted-foreground">需在桌面應用程式中執行才能設定。</CardContent>
 </Card>

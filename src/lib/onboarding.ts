@@ -1,6 +1,7 @@
 // First-run setup: the steps, and which features work with what is set up
 // right now. Every step can be skipped, so each one says what the user
-// would go without.
+// would go without. The cloud route (docs/CLOUD_DEFAULT_PLAN.md 4.2) never
+// shows the engine, model, Ollama or Hugging Face steps.
 
 import type { ComputeVerdict } from "@/lib/engine";
 import type { ModelKind, ModelView } from "@/types/backend";
@@ -8,10 +9,18 @@ import type { ModelKind, ModelView } from "@/types/backend";
 /** localStorage key: the step to reopen after a restart started from setup. */
 export const RESUME_KEY = "onboarding.resume";
 
-export type StepId = "welcome" | "hardware" | "storage" | "engine" | "ffmpeg" | "ollama" | "token" | "models" | "test";
+export type Mode = "cloud" | "local";
 
-export const STEPS: { id: StepId; title: string }[] = [
-  { id: "welcome", title: "歡迎" },
+export type StepId =
+  | "welcome" | "mode" | "cloud" | "summary"
+  | "hardware" | "storage" | "engine" | "ffmpeg" | "ollama" | "token" | "models" | "test";
+
+export interface Step {
+  id: StepId;
+  title: string;
+}
+
+const LOCAL_STEPS: Step[] = [
   { id: "hardware", title: "硬體偵測" },
   // Before the engine and the models: they are the bulk of the data.
   { id: "storage", title: "資料位置" },
@@ -20,10 +29,26 @@ export const STEPS: { id: StepId; title: string }[] = [
   { id: "ollama", title: "Ollama" },
   { id: "token", title: "Hugging Face Token" },
   { id: "models", title: "模型下載" },
-  { id: "test", title: "環境測試" },
 ];
 
+/** The steps of the route `mode` takes. */
+export function stepsFor(mode: Mode): Step[] {
+  const head: Step[] = [{ id: "welcome", title: "歡迎" }, { id: "mode", title: "處理方式" }];
+  const route: Step[] = mode === "cloud"
+    ? [{ id: "cloud", title: "語音辨識服務" }, { id: "summary", title: "摘要方式" }]
+    : LOCAL_STEPS;
+  return [...head, ...route, { id: "test", title: mode === "cloud" ? "完成" : "環境測試" }];
+}
+
+/** Every step of both routes, for lookups by id (a resumed step). */
+export const ALL_STEPS: Step[] = [...stepsFor("cloud"), ...LOCAL_STEPS];
+
 export interface SetupState {
+  mode: Mode;
+  /** The cloud transcription provider has a key. */
+  cloudKey: boolean;
+  /** A cloud summary model is set up, or a ChatGPT plan is signed in. */
+  cloudSummary: boolean;
   engineReady: boolean;
   verdict: ComputeVerdict["kind"];
   ffmpegReady: boolean;
@@ -54,6 +79,26 @@ function hasReady(models: ModelView[], kind: ModelKind): boolean {
 
 /** Each feature and what it still needs. An empty `missing` means it works. */
 export function features(s: SetupState): Feature[] {
+  return s.mode === "cloud" ? cloudFeatures(s) : localFeatures(s);
+}
+
+function cloudFeatures(s: SetupState): Feature[] {
+  const key: Missing[] = s.cloudKey ? [] : [{ step: "cloud", text: "尚未設定語音辨識服務的 API 金鑰" }];
+  const transcribe: Missing[] = [...key];
+  if (!s.ffmpegReady) transcribe.push({ step: "ffmpeg", text: "找不到 FFmpeg，無法讀取音訊檔" });
+  const localSummary = s.ollamaRunning && hasReady(s.models, "summary");
+  const summary: Missing[] = s.cloudSummary || localSummary
+    ? []
+    : [{ step: "summary", text: "尚未設定雲端摘要模型或 ChatGPT 方案" }];
+  return [
+    { id: "transcribe", label: "匯入音訊與轉錄", missing: transcribe },
+    { id: "diarize", label: "講者分離", missing: [...key] },
+    { id: "align", label: "字詞時間對齊", missing: [...key] },
+    { id: "summary", label: "AI 摘要", missing: summary },
+  ];
+}
+
+function localFeatures(s: SetupState): Feature[] {
   const engine: Missing[] = s.engineReady ? [] : [{ step: "engine", text: "AI 引擎尚未就緒" }];
 
   const transcribe: Missing[] = [...engine];

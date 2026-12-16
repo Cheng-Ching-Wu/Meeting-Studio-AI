@@ -9,6 +9,7 @@ import { toast } from "vue-sonner";
 import { AlertTriangle, ArrowDown, ArrowUp, FileAudio, Loader2, Upload, X } from "@lucide/vue";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -29,7 +30,7 @@ import {
   type SpeakerMode,
 } from "@/lib/meetings";
 import { useModelsStore } from "@/stores/models";
-import { useCloudAsrStore } from "@/stores/cloudAsr";
+import { formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
 import type { AudioInspection, MeetingLanguage, SummaryDetailLevel, SummaryTemplate } from "@/types/backend";
 
 const router = useRouter();
@@ -212,6 +213,18 @@ const chosenSummary = computed(() =>
 const asrModels = computed(() => models.models.filter((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
 const asrModel = ref<string>("");
 const chosenAsr = computed(() => asrModel.value || asrModels.value.find((m) => m.isDefault)?.id || asrModels.value[0]?.id || "");
+// Cloud or local for this import; the global setting unless changed here.
+const engineChoice = ref<"cloud" | "local" | null>(null);
+const useCloud = computed(() => (engineChoice.value ?? (cloudAsr.cloudMode ? "cloud" : "local")) === "cloud");
+/** Both ways can run, so the page offers the choice. */
+const bothReady = computed(() => cloudAsr.configured && asrModels.value.length > 0);
+const uploadNotice = computed(() => {
+  const name = cloudAsr.provider?.name ?? "雲端服務";
+  if (!hasDurations.value || !totalDuration.value) return `將上傳到 ${name}，檔案檢查完成後顯示預估金額。`;
+  const usd = cloudAsr.estimate(totalDuration.value);
+  const cost = usd === null ? "" : `，預估 ${formatUsd(usd)}（以服務商帳單為準）`;
+  return `將上傳到 ${name}（約 ${formatClock(totalDuration.value)}${cost}）`;
+});
 const diarizationReady = computed(() =>
   models.models.some((m) => m.kind === "diarization" && (m.status === "ready" || m.status === "bundled")),
 );
@@ -220,7 +233,8 @@ const speakerError = computed(() => speakerProblem(speakerMode.value, ...speaker
 const ready = computed(() => files.value.filter((f) => f.state === "ready"));
 const busy = ref(false);
 const blocker = computed(() => {
-  if (!cloudAsr.ready && !asrModels.value.length) return "還沒有可用的語音辨識模型";
+  if (useCloud.value && !cloudAsr.configured) return "雲端語音辨識還沒有 API 金鑰，請到系統設定填入";
+  if (!useCloud.value && !asrModels.value.length) return "還沒有可用的語音辨識模型";
   if (speakerError.value) return speakerError.value;
   if (automaticSummary.value && !chosenSummary.value) return "自動摘要需要可用的本機 Ollama 模型";
   if (automaticSummary.value && !summaryTemplateId.value) return templateError.value ?? "正在讀取摘要範本";
@@ -234,6 +248,26 @@ const blocker = computed(() => {
   return null;
 });
 
+// The first upload (or every upload, if so set) is confirmed in a dialog.
+const confirming = ref(false);
+async function requestStart() {
+  if (blocker.value || busy.value) return;
+  if (useCloud.value && cloudAsr.needsConfirm) {
+    confirming.value = true;
+    return;
+  }
+  await start();
+}
+async function confirmUpload() {
+  confirming.value = false;
+  try {
+    await cloudAsr.markConfirmed();
+  } catch {
+    // Only decides whether to ask again next time.
+  }
+  await start();
+}
+
 async function start() {
   if (blocker.value || busy.value) return;
   busy.value = true;
@@ -244,7 +278,8 @@ async function start() {
   const options = {
     tags,
     language: language.value,
-    asrModel: cloudAsr.ready ? null : chosenAsr.value || null,
+    asrModel: useCloud.value ? null : chosenAsr.value || null,
+    engine: (useCloud.value ? "cloud" : "local") as "cloud" | "local",
     speakers: speakerHint(speakerMode.value, ...speakerFields()),
     device: device.value === "default" ? null : device.value,
     autoSummary,
@@ -311,10 +346,10 @@ function describe(i: AudioInspection): string {
 
 <template>
   <div>
-    <PageHeader title="新增會議" description="匯入錄音檔，在本機辨識成繁體中文逐字稿。原始檔不會被修改。" />
+    <PageHeader title="新增會議" :description="useCloud ? '匯入錄音檔，用雲端服務辨識成繁體中文逐字稿。原始檔不會被修改。' : '匯入錄音檔，在本機辨識成繁體中文逐字稿。原始檔不會被修改。'" />
 
     <div class="flex max-w-4xl flex-col gap-6 px-8 py-6">
-      <p v-if="!cloudAsr.ready && !asrModels.length && models.models.length" role="alert" class="flex items-start gap-2 text-sm text-warning">
+      <p v-if="!useCloud && !asrModels.length && models.models.length" role="alert" class="flex items-start gap-2 text-sm text-warning">
         <AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span>
           還沒有可用的語音辨識模型。請到
@@ -477,11 +512,25 @@ function describe(i: AudioInspection): string {
             </Select>
           </div>
           <div class="flex flex-col gap-1.5">
-            <Label class="text-xs">語音辨識模型</Label>
-            <p v-if="cloudAsr.ready" class="flex h-9 items-center text-sm" role="status">
+            <Label class="text-xs">語音辨識</Label>
+            <Select
+              v-if="bothReady"
+              :model-value="useCloud ? 'cloud' : 'local'"
+              @update:model-value="engineChoice = $event === 'cloud' ? 'cloud' : 'local'"
+            >
+              <SelectTrigger class="w-full" aria-label="辨識方式"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="cloud">雲端：{{ cloudAsr.provider?.name }}</SelectItem>
+                <SelectItem value="local">本機模型</SelectItem>
+              </SelectContent>
+            </Select>
+            <p v-if="useCloud && !bothReady" class="flex h-9 items-center text-sm" role="status">
               雲端：{{ cloudAsr.provider?.name }}<span class="ml-1 text-xs text-muted-foreground">（錄音會上傳處理）</span>
             </p>
-            <Select v-else :model-value="chosenAsr" :disabled="!asrModels.length" @update:model-value="asrModel = String($event)">
+          </div>
+          <div v-if="!useCloud" class="flex flex-col gap-1.5">
+            <Label class="text-xs">語音辨識模型</Label>
+            <Select :model-value="chosenAsr" :disabled="!asrModels.length" @update:model-value="asrModel = String($event)">
               <SelectTrigger class="w-full" aria-label="語音辨識模型"><SelectValue placeholder="沒有可用的模型" /></SelectTrigger>
               <SelectContent>
                 <SelectItem v-for="m in asrModels" :key="m.id" :value="m.id">{{ m.name }}<span v-if="m.isDefault" class="text-muted-foreground">（預設）</span></SelectItem>
@@ -507,13 +556,13 @@ function describe(i: AudioInspection): string {
               </template>
             </div>
             <p v-if="speakerError && speakerMode !== 'auto'" role="alert" class="text-xs text-destructive">{{ speakerError }}</p>
-            <p v-else-if="!cloudAsr.ready && !diarizationReady && models.models.length" class="text-xs text-muted-foreground">
+            <p v-else-if="!useCloud && !diarizationReady && models.models.length" class="text-xs text-muted-foreground">
               講者分離模型尚未下載，逐字稿會只有一位講者。可到
               <RouterLink :to="{ name: 'models' }" class="underline underline-offset-2">模型管理</RouterLink>
               下載。
             </p>
           </div>
-          <div class="flex flex-col gap-1.5">
+          <div v-if="!useCloud" class="flex flex-col gap-1.5">
             <Label class="text-xs">運算裝置</Label>
             <Select v-model="device">
               <SelectTrigger class="w-full" aria-label="運算裝置"><SelectValue /></SelectTrigger>
@@ -578,13 +627,33 @@ function describe(i: AudioInspection): string {
         </div>
       </section>
 
-      <div class="flex items-center justify-end gap-3">
+      <div class="flex flex-wrap items-center justify-end gap-3">
         <span v-if="blocker" class="text-xs text-muted-foreground">{{ blocker }}</span>
-        <Button :disabled="!!blocker || busy" @click="start">
+        <span v-else-if="useCloud" class="text-xs text-muted-foreground" role="status">{{ uploadNotice }}</span>
+        <Button :disabled="!!blocker || busy" @click="requestStart">
           <Loader2 v-if="busy" class="size-4 animate-spin" aria-hidden="true" />
           {{ merging ? "開始合併與辨識" : ready.length > 1 ? `開始辨識（${ready.length} 個檔案）` : "開始辨識" }}
         </Button>
       </div>
     </div>
+
+    <Dialog :open="confirming" @update:open="(open) => { if (!open) confirming = false; }">
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>上傳錄音到 {{ cloudAsr.provider?.name }}？</DialogTitle>
+          <DialogDescription>{{ uploadNotice }}</DialogDescription>
+        </DialogHeader>
+        <ul class="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>錄音會壓縮後上傳，由服務辨識並依音訊長度向你的帳戶收費。</li>
+          <li>完成後，程式會要求服務刪除這份音檔與結果。</li>
+          <li v-if="cloudAsr.status?.keyterms">字典中的關鍵詞會一起送出，以提高專有名詞的正確率。</li>
+          <li v-if="cloudAsr.status?.confirm !== 'always'">之後只會顯示提示，不再詢問；可在系統設定改成每次都確認。</li>
+        </ul>
+        <DialogFooter>
+          <Button variant="outline" @click="confirming = false">取消</Button>
+          <Button @click="confirmUpload">上傳並開始辨識</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

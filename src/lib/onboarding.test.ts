@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { features, unavailableAt, type SetupState } from "./onboarding";
+import { features, stepsFor, unavailableAt, type SetupState } from "./onboarding";
 import type { ModelView } from "@/types/backend";
 
 function model(kind: ModelView["kind"], status: ModelView["status"]): ModelView {
@@ -7,6 +7,9 @@ function model(kind: ModelView["kind"], status: ModelView["status"]): ModelView 
 }
 
 const everything: SetupState = {
+  mode: "local",
+  cloudKey: false,
+  cloudSummary: false,
   engineReady: true,
   verdict: "gpu",
   ffmpegReady: true,
@@ -37,5 +40,24 @@ describe("onboarding features", () => {
   it("does not count a download in progress as ready", () => {
     const s = { ...everything, models: [model("asr", "downloading")] };
     expect(features(s).find((f) => f.id === "transcribe")?.missing.map((m) => m.step)).toEqual(["models"]);
+  });
+
+  it("needs only a key and FFmpeg in cloud mode", () => {
+    const fresh: SetupState = {
+      mode: "cloud", cloudKey: false, cloudSummary: false, engineReady: false, verdict: "none",
+      ffmpegReady: true, ollamaRunning: false, tokenConfigured: false, models: [],
+    };
+    const all = features(fresh);
+    expect(unavailableAt("cloud", all).map((f) => f.label)).toEqual(["匯入音訊與轉錄", "講者分離", "字詞時間對齊"]);
+    expect(unavailableAt("summary", all).map((f) => f.label)).toEqual(["AI 摘要"]);
+    expect(unavailableAt("engine", all)).toEqual([]);
+    const ready = features({ ...fresh, cloudKey: true, cloudSummary: true });
+    expect(ready.every((f) => f.missing.length === 0)).toBe(true);
+  });
+
+  it("keeps the engine and model steps off the cloud route", () => {
+    const cloud = stepsFor("cloud").map((s) => s.id);
+    expect(cloud).toEqual(["welcome", "mode", "cloud", "summary", "test"]);
+    expect(stepsFor("local").map((s) => s.id)).toContain("engine");
   });
 });

@@ -9,6 +9,7 @@
 pub mod assemble;
 pub mod assemblyai;
 mod http;
+pub mod pricing;
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -22,8 +23,14 @@ use crate::db::settings;
 use crate::error::{AppError, AppResult};
 use crate::meetings::SpeakerHint;
 
-/// Setting: `"local"` (the engine; the default for now) or `"cloud"`.
+/// Setting: `"cloud"` (the default for a new install) or `"local"` (the engine).
 pub const MODE_KEY: &str = "processing.mode";
+/// Setting: `"first"` (confirm the first upload, then only show a notice) or
+/// `"always"` (confirm every upload).
+pub const CONFIRM_KEY: &str = "cloud_asr.confirm";
+/// Setting: the user has confirmed an upload once.
+pub const CONFIRMED_KEY: &str = "cloud_asr.confirmed";
+const ONBOARDED_KEY: &str = "onboarding.completed";
 /// Setting: which provider cloud transcription uses.
 pub const PROVIDER_KEY: &str = "cloud_asr.provider";
 
@@ -58,9 +65,24 @@ impl ProviderId {
     }
 }
 
-/// Whether new transcriptions run in the cloud.
+/// Whether new transcriptions run in the cloud. Unset means a new install,
+/// which defaults to the cloud; see [`settle_mode`] for existing users.
 pub fn cloud_selected(c: &Connection) -> AppResult<bool> {
-    Ok(settings::get(c, MODE_KEY)?.and_then(|v| v.as_str().map(|s| s == "cloud")).unwrap_or(false))
+    Ok(settings::get(c, MODE_KEY)?.and_then(|v| v.as_str().map(|s| s != "local")).unwrap_or(true))
+}
+
+/// Run at start. A user who finished (or skipped) setup before cloud mode
+/// existed keeps working locally: nothing starts uploading after an update.
+/// Returns whether the mode was written.
+pub fn settle_mode(c: &Connection) -> AppResult<bool> {
+    if settings::get(c, MODE_KEY)?.is_some() {
+        return Ok(false);
+    }
+    let onboarded = settings::get(c, ONBOARDED_KEY)?.and_then(|v| v.as_bool()).unwrap_or(false);
+    if onboarded {
+        settings::set(c, MODE_KEY, &Value::from("local"))?;
+    }
+    Ok(onboarded)
 }
 
 pub fn selected_provider(c: &Connection) -> AppResult<ProviderId> {
@@ -201,5 +223,25 @@ mod tests {
             assert_eq!(serde_json::to_value(p).unwrap(), serde_json::json!(p.as_str()));
         }
         assert!(ProviderId::parse("nope").is_err());
+    }
+
+    #[test]
+    fn new_installs_default_to_cloud_and_existing_users_stay_local() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.with(|c| {
+            // New install: nothing set, nothing written.
+            assert!(!settle_mode(c)?);
+            assert!(cloud_selected(c)?);
+            // Set up before cloud mode existed: pinned to local.
+            settings::set(c, ONBOARDED_KEY, &Value::from(true))?;
+            assert!(settle_mode(c)?);
+            assert!(!cloud_selected(c)?);
+            // A choice the user made is never changed.
+            settings::set(c, MODE_KEY, &Value::from("cloud"))?;
+            assert!(!settle_mode(c)?);
+            assert!(cloud_selected(c)?);
+            Ok(())
+        })
+        .unwrap();
     }
 }

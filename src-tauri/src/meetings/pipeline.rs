@@ -295,7 +295,11 @@ impl Pipeline {
         let cloud = match cp.engine.as_deref() {
             Some(engine) => engine == "cloud",
             None => {
-                let cloud = !opts.rediarize && self.db.with(|c| cloud_asr::cloud_selected(c))?;
+                let cloud = !opts.rediarize
+                    && match opts.engine.as_deref() {
+                        Some(engine) => engine == "cloud",
+                        None => self.db.with(|c| cloud_asr::cloud_selected(c))?,
+                    };
                 cp.engine = Some(if cloud { "cloud" } else { "local" }.into());
                 save(cp)?;
                 cloud
@@ -579,7 +583,14 @@ impl Pipeline {
         ctx.check_cancelled()?;
         let detected = cloud_asr::our_language(recognition.language.as_deref());
         let asr_id = cloud_model_id(&recognition);
-        let extra = json!({ "engine": "cloud", "provider": provider_id.as_str(), "device": Value::Null });
+        // What the job cost by the built-in table; the provider's bill decides.
+        let keyterms = !self.db.with(|c| Dictionary::load(c))?.prompt_terms.is_empty();
+        let audio_ms = recognition.audio_ms.or(cp.duration_ms).unwrap_or(0);
+        let estimate = json!({
+            "usd": (cloud_asr::pricing::estimate(provider_id, audio_ms, keyterms) * 10_000.0).round() / 10_000.0,
+            "asOf": cloud_asr::pricing::price(provider_id).as_of,
+        });
+        let extra = json!({ "engine": "cloud", "provider": provider_id.as_str(), "device": Value::Null, "estimatedCost": estimate });
         self.commit(ctx, meeting_id, opts, f, cp, detected, asr_id, extra, cloud_span("save").0)
     }
 
@@ -898,6 +909,7 @@ impl Pipeline {
             device: None,
             rediarize: true,
             auto_summary: None,
+            engine: Some("local".into()),
         };
         opts.validate(None)?;
         Ok(opts)

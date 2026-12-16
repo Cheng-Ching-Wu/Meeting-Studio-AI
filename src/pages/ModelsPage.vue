@@ -17,11 +17,28 @@ import HfTokenCard from "@/components/models/HfTokenCard.vue";
 import ModelItem from "@/components/models/ModelItem.vue";
 import EngineCard from "@/components/models/EngineCard.vue";
 import { useModelsStore } from "@/stores/models";
+import { useCloudAsrStore } from "@/stores/cloudAsr";
+import { toast } from "vue-sonner";
+import { IpcError } from "@/lib/ipc";
 import type { GpuInfo, ModelKind } from "@/types/backend";
 
 const system = useSystemStore();
-// Local engine and models on one tab, cloud services on the other.
+// Local engine and models on one tab, cloud services on the other. In cloud
+// mode the cloud tab comes first; the local tab says local mode is off.
+const cloudAsr = useCloudAsrStore();
 const tab = ref<"local" | "cloud">("local");
+const switching = ref(false);
+async function useLocalMode() {
+  switching.value = true;
+  try {
+    await cloudAsr.setCloud(false);
+    toast.success("新的辨識會在這台電腦執行");
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
+  } finally {
+    switching.value = false;
+  }
+}
 
 // The local tab is long, so it is split again: hardware, engine, then one tab per model kind.
 const MODEL_TABS: { value: string; label: string; kinds: ModelKind[] }[] = [
@@ -86,6 +103,9 @@ const otherOllama = computed(() => {
 });
 
 onMounted(() => {
+  void cloudAsr.refresh().then(() => {
+    if (cloudAsr.cloudMode) tab.value = "cloud";
+  }).catch(() => {});
   if (!system.ollama) system.refreshOllama();
   system.refreshEngine();
   models.start();
@@ -115,6 +135,19 @@ onMounted(() => {
         </TabsContent>
 
         <TabsContent value="local" class="flex flex-col gap-4">
+          <div
+            v-if="cloudAsr.cloudMode"
+            class="flex flex-wrap items-center gap-3 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm"
+            role="status"
+          >
+            <div class="mr-auto">
+              <p class="font-medium">本機模式未啟用</p>
+              <p class="text-xs text-muted-foreground">
+                目前用雲端服務辨識。本機模式需要約 8 GB 的 AI 引擎與 2–5 GB 模型，錄音不會離開這台電腦。可以先在下面安裝，之後再切換。
+              </p>
+            </div>
+            <Button size="sm" variant="outline" :disabled="switching" @click="useLocalMode">改用本機模式</Button>
+          </div>
           <p v-if="system.hardwareError" class="text-sm text-destructive" role="alert">{{ system.hardwareError }}</p>
 
           <Tabs v-model="localTab" class="gap-4">

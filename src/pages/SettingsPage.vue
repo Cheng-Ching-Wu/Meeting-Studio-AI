@@ -70,6 +70,8 @@ onMounted(async () => {
   <div>
     <PageHeader title="系統設定" />
     <div class="flex max-w-3xl flex-col gap-4 px-8 py-6">
+      <CloudAsrCard />
+
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">
           <CardTitle class="text-sm">外觀</CardTitle>
@@ -97,7 +99,7 @@ onMounted(async () => {
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">
           <CardTitle class="text-sm">資料儲存</CardTitle>
-          <CardDescription>所有會議、音訊、模型與 AI 引擎都儲存在這台電腦的同一個資料夾，不會上傳。</CardDescription>
+          <CardDescription>所有會議、音訊、模型與 AI 引擎都儲存在這台電腦的同一個資料夾，雲端模式只在辨識時上傳該場錄音。</CardDescription>
           <CardAction v-if="info">
             <Button variant="outline" size="sm" @click="openData"><FolderOpen class="size-4" />開啟資料夾</Button>
           </CardAction>
@@ -114,8 +116,6 @@ onMounted(async () => {
       </Card>
 
       <BackupCard />
-
-      <CloudAsrCard />
 
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">
@@ -165,7 +165,9 @@ onMounted(async () => {
           <ul class="list-disc space-y-1 pl-5">
             <li>不收集使用資料，沒有遙測與雲端同步。</li>
             <li>自動摘要只使用本機 Ollama。手動摘要可選擇雲端模型，每次都須確認才會傳送逐字稿與範本。</li>
-            <li>音訊、語音辨識與講者分離留在本機。API 金鑰與 ChatGPT 權杖存於 Windows 認證管理員。</li>
+            <li>雲端模式：辨識時把該場錄音上傳到所選的語音辨識服務，完成後要求服務刪除；開始前會顯示預估金額。</li>
+            <li>本機模式：音訊、語音辨識與講者分離都留在這台電腦。</li>
+            <li>API 金鑰與 ChatGPT 權杖存於 Windows 認證管理員。</li>
             <li>在 <RouterLink :to="{ name: 'models', hash: '#chatgpt-plan' }" class="underline underline-offset-2">模型管理</RouterLink> 管理 ChatGPT 方案登入。</li>
             <li>紀錄檔不包含逐字稿內容或任何憑證。</li>
             <li>檢查更新只連到 github.com 查詢版本，可在上方「更新」關閉。</li>

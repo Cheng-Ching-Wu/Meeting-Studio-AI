@@ -110,6 +110,9 @@ pub struct TranscribeOptions {
     /// Schedule one summary when the imported transcript is committed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_summary: Option<crate::summaries::SummaryOptions>,
+    /// "cloud" or "local" for this meeting only; the global setting when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 impl TranscribeOptions {
@@ -129,6 +132,9 @@ impl TranscribeOptions {
         }
         if self.device.as_deref().is_some_and(|d| !matches!(d, "cuda" | "cpu")) {
             return Err(AppError::InvalidInput("不支援的運算裝置".into()));
+        }
+        if self.engine.as_deref().is_some_and(|e| !matches!(e, "cloud" | "local")) {
+            return Err(AppError::InvalidInput("不支援的辨識方式".into()));
         }
         if let Some(summary) = &self.auto_summary {
             crate::ollama::summary_model(&summary.model_id)?;

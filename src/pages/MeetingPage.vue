@@ -50,7 +50,7 @@ import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/li
 import { filterSegments, findMatches, matchesBySegment, NO_FILTER, replaceText, type Filter } from "@/lib/search";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
-import { useCloudAsrStore } from "@/stores/cloudAsr";
+import { formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
 import type { MeetingDetail, MeetingLanguage, Peaks, Segment, Speaker, SummaryCitation, Transcript, WorkspaceTab } from "@/types/backend";
 
 const route = useRoute();
@@ -134,9 +134,29 @@ const models = useModelsStore();
 onMounted(() => models.start());
 const cloudAsr = useCloudAsrStore();
 onMounted(() => void cloudAsr.refresh().catch(() => {}));
-const asrReady = computed(
-  () => cloudAsr.ready || models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")),
+// Follows the processing mode: cloud needs a key, local a downloaded model.
+const asrReady = computed(() =>
+  cloudAsr.cloudMode
+    ? cloudAsr.configured
+    : models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")),
 );
+const uploadNotice = computed(() => {
+  const name = cloudAsr.provider?.name ?? "雲端服務";
+  const ms = meeting.value?.durationMs;
+  if (!ms) return `將上傳到 ${name}。`;
+  const usd = cloudAsr.estimate(ms);
+  return `將上傳到 ${name}（約 ${formatClock(ms)}${usd === null ? "" : `，預估 ${formatUsd(usd)}，以服務商帳單為準`}）`;
+});
+const confirmingUpload = ref(false);
+function requestTranscription() {
+  if (cloudAsr.cloudMode && cloudAsr.needsConfirm) confirmingUpload.value = true;
+  else void startTranscription();
+}
+async function confirmUpload() {
+  confirmingUpload.value = false;
+  await cloudAsr.markConfirmed().catch(() => {});
+  await startTranscription();
+}
 const startLanguage = ref<MeetingLanguage>("zh");
 const startSpeakerMode = ref<"auto" | "exact">("auto");
 // Number inputs give undefined when empty.
@@ -703,7 +723,9 @@ const runInfo = computed(() => {
             <AudioLines class="size-4 text-primary" aria-hidden="true" />
             {{ meeting.transcriptStatus === "failed" ? "語音辨識失敗，可以重新開始" : "還沒有逐字稿" }}
           </h2>
-          <p class="mt-1 text-xs text-muted-foreground">確認錄音內容後，開始在本機辨識成逐字稿。</p>
+          <p class="mt-1 text-xs text-muted-foreground">
+            {{ cloudAsr.cloudMode ? uploadNotice : "確認錄音內容後，開始在本機辨識成逐字稿。" }}
+          </p>
         </div>
         <div class="grid grid-cols-[6rem_1fr] items-center gap-x-4 gap-y-3">
           <label for="start-language" class="text-sm">語言</label>
@@ -733,14 +755,19 @@ const runInfo = computed(() => {
             />
           </div>
         </div>
-        <p v-if="!asrReady && models.models.length" role="alert" class="text-xs text-warning">
+        <p v-if="!asrReady && cloudAsr.cloudMode" role="alert" class="text-xs text-warning">
+          雲端語音辨識還沒有 API 金鑰，請到
+          <RouterLink :to="{ name: 'settings' }" class="underline underline-offset-2">系統設定</RouterLink>
+          填入。
+        </p>
+        <p v-else-if="!asrReady && models.models.length" role="alert" class="text-xs text-warning">
           還沒有可用的語音辨識模型，請到
           <RouterLink :to="{ name: 'models' }" class="underline underline-offset-2">模型管理</RouterLink>
           下載一個。
         </p>
         <p v-else-if="startProblem" role="alert" class="text-xs text-destructive">{{ startProblem }}</p>
         <div class="flex justify-end">
-          <Button size="sm" :disabled="starting || !!startProblem || !asrReady" @click="startTranscription">
+          <Button size="sm" :disabled="starting || !!startProblem || !asrReady" @click="requestTranscription">
             <Loader2 v-if="starting" class="size-4 animate-spin" aria-hidden="true" />
             開始辨識
           </Button>
@@ -976,6 +1003,21 @@ const runInfo = computed(() => {
           <Button :disabled="working" @click="createVersion">
             <Loader2 v-if="working" class="size-4 animate-spin" aria-hidden="true" />保存
           </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog :open="confirmingUpload" @update:open="(open) => { if (!open) confirmingUpload = false; }">
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>上傳錄音到 {{ cloudAsr.provider?.name }}？</DialogTitle>
+          <DialogDescription>{{ uploadNotice }}</DialogDescription>
+        </DialogHeader>
+        <p class="text-sm text-muted-foreground">
+          錄音會壓縮後上傳，由服務辨識並依音訊長度向你的帳戶收費；完成後程式會要求服務刪除這份音檔與結果。
+        </p>
+        <DialogFooter>
+          <Button variant="outline" @click="confirmingUpload = false">取消</Button>
+          <Button @click="confirmUpload">上傳並開始辨識</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

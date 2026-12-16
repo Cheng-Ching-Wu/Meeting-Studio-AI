@@ -434,6 +434,8 @@ fn run_import_e2e(auto_summary: bool) {
     let paths = AppPaths::new(dir.path().join("data"));
     paths.ensure().unwrap();
     let db = Arc::new(Db::open(&paths.database).unwrap());
+    // A new database defaults to cloud transcription; this test runs the engine.
+    db.with(|c| crate::db::settings::set(c, crate::cloud_asr::MODE_KEY, &json!("local"))).unwrap();
     let launch = Launch::resolve(None, models_dir.clone(), paths.meetings_dir.clone(), paths.cache_dir.clone()).unwrap();
     let engine = EngineManager::new(Ok(launch), Box::new(|_: &EngineState| {}), None);
     engine.start().unwrap();

@@ -71,8 +71,7 @@ pub fn form(request: &Request) -> Form {
         .text("tag_audio_events", "false");
     match request.language.as_str() {
         "auto" | "" => {}
-        // Mixed Chinese and English: Mandarin, which keeps English terms.
-        "zh" | "zh-en" => form = form.text("language_code", "zh"),
+        "zh-en" => form = form.text("language_code", "zh").text("secondary_language_codes", "en"),
         other => form = form.text("language_code", other),
     }
     let speakers = match request.speakers {
@@ -145,12 +144,18 @@ mod tests {
         let body = String::from_utf8(form(&request).file("file", "a.ogg", "audio/ogg", b"x").bytes_for_test()).unwrap();
         assert!(body.contains("name=\"model_id\"\r\n\r\nscribe_v3\r\n"));
         assert!(body.contains("name=\"language_code\"\r\n\r\nzh\r\n"));
+        assert!(body.contains("name=\"secondary_language_codes\"\r\n\r\nen\r\n"));
         assert!(body.contains("name=\"num_speakers\"\r\n\r\n32\r\n"));
         assert_eq!(body.matches("name=\"keyterms\"").count(), 1);
         assert!(body.contains("name=\"keyterms\"\r\n\r\nMeeting Studio\r\n"));
         let auto = Request { language: "auto".into(), ..Default::default() };
         let body = String::from_utf8(form(&auto).bytes_for_test()).unwrap();
         assert!(!body.contains("language_code") && !body.contains("num_speakers"));
+
+        let mandarin = Request { language: "zh".into(), ..Default::default() };
+        let body = String::from_utf8(form(&mandarin).bytes_for_test()).unwrap();
+        assert!(body.contains("name=\"language_code\"\r\n\r\nzh\r\n"));
+        assert!(!body.contains("secondary_language_codes"));
     }
 
     #[test]

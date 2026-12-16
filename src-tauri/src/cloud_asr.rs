@@ -338,9 +338,8 @@ pub fn open(provider: ProviderId, timeout: Duration, compat: Option<&CompatConfi
     open_with_key(provider, &key, timeout, compat)
 }
 
-/// Recognise a compressed recording with a synchronous provider: in one
-/// request, or in equal pieces when it is over the provider's upload limit
-/// (each piece cut from `compressed` with FFmpeg, its times shifted back).
+/// Recognise a compressed recording with a synchronous provider. Split
+/// oversized uploads near quiet intervals and restore the global timestamps.
 pub fn transcribe_file(
     provider: &dyn Provider,
     ffmpeg_dir: &Path,
@@ -351,19 +350,49 @@ pub fn transcribe_file(
 ) -> AppResult<Recognition> {
     let bytes = std::fs::metadata(compressed)?.len();
     let limit = provider.max_upload_bytes().unwrap_or(u64::MAX);
-    if bytes <= limit || duration_ms == 0 {
+    if bytes <= limit {
         return provider.transcribe(compressed, request, duration_ms, cancel);
     }
-    let pieces = pieces(duration_ms, bytes, limit);
-    tracing::info!(pieces = pieces.len(), bytes, limit, "cloud transcription in pieces");
+    let too_large = || AppError::coded("CLOUD_ASR_TOO_LARGE", "無法將音訊切到雲端服務允許的大小");
+    if duration_ms == 0 || limit == 0 {
+        return Err(too_large());
+    }
+
+    http::check_cancelled(cancel)?;
+    let silence = match crate::ffmpeg::silence_ranges(ffmpeg_dir, compressed, duration_ms, cancel) {
+        Ok(ranges) => ranges,
+        Err(e) if e.code() == "CANCELLED" => return Err(e),
+        Err(e) => {
+            tracing::warn!(code = e.code(), "falling back to equal cloud upload pieces");
+            Vec::new()
+        }
+    };
+    let mut pending = pieces(duration_ms, bytes, limit, &silence);
+    tracing::info!(pieces = pending.len(), bytes, limit, "cloud transcription in pieces");
+    pending.reverse();
+    let piece = compressed.with_extension("piece.ogg");
     let mut merged: Option<Recognition> = None;
-    for (index, (start, end)) in pieces.into_iter().enumerate() {
+    while let Some((start, end)) = pending.pop() {
         http::check_cancelled(cancel)?;
-        let piece = compressed.with_file_name(format!("cloud_piece_{index}.ogg"));
-        let result = crate::ffmpeg::encode_range_for_upload(ffmpeg_dir, compressed, &piece, start as i64, end as i64, cancel)
-            .and_then(|()| provider.transcribe(&piece, request, end - start, cancel));
+        let result = (|| {
+            crate::ffmpeg::encode_range_for_upload(ffmpeg_dir, compressed, &piece, start as i64, end as i64, cancel)?;
+            if std::fs::metadata(&piece)?.len() > limit {
+                return Ok(None);
+            }
+            provider.transcribe(&piece, request, end - start, cancel).map(Some)
+        })();
         let _ = std::fs::remove_file(&piece);
-        let mut part = result?;
+        let Some(mut part) = result? else {
+            // Opus encoding and container overhead can exceed the estimate.
+            // Stop once the range is down to one default Opus frame.
+            if end - start <= 20 {
+                return Err(too_large());
+            }
+            let mid = quiet_cut(start, start.midpoint(end), end, &silence);
+            pending.push((mid, end));
+            pending.push((start, mid));
+            continue;
+        };
         for w in &mut part.words {
             w.start_ms += start;
             w.end_ms += start;
@@ -376,11 +405,38 @@ pub fn transcribe_file(
     merged.ok_or_else(|| AppError::Internal("沒有可上傳的音訊".into()))
 }
 
-/// Equal stretches small enough for `limit`, with a tenth to spare.
-fn pieces(duration_ms: u64, bytes: u64, limit: u64) -> Vec<(u64, u64)> {
+/// Start from equal stretches with 10% size headroom, then shift the
+/// internal cut points without dropping or repeating any input.
+fn pieces(duration_ms: u64, bytes: u64, limit: u64, silence: &[(u64, u64)]) -> Vec<(u64, u64)> {
     let count = (bytes as f64 / (limit as f64 * 0.9)).ceil().max(1.0) as u64;
     let length = duration_ms.div_ceil(count);
-    (0..count).map(|i| (i * length, ((i + 1) * length).min(duration_ms))).filter(|(a, b)| b > a).collect()
+    let mut start = 0;
+    let mut ranges = Vec::new();
+    for target in (length..duration_ms).step_by(length as usize) {
+        let end = quiet_cut(target - length, target, (target + length).min(duration_ms), silence);
+        ranges.push((start, end));
+        start = end;
+    }
+    ranges.push((start, duration_ms));
+    ranges
+}
+
+fn quiet_cut(start: u64, target: u64, end: u64, silence: &[(u64, u64)]) -> u64 {
+    // Keep the cut within five seconds and a quarter of each adjacent piece.
+    let radius = 5000.min((target - start).min(end - target) / 4);
+    if radius == 0 {
+        return target;
+    }
+    let low = target - radius;
+    let high = target + radius;
+    silence.iter()
+        .filter_map(|&(a, b)| {
+            let a = a.max(low);
+            let b = b.min(high);
+            (a < b).then(|| a.midpoint(b))
+        })
+        .min_by_key(|&cut| cut.abs_diff(target))
+        .unwrap_or(target)
 }
 
 pub fn has_key(provider: ProviderId) -> AppResult<bool> {
@@ -423,11 +479,22 @@ mod tests {
 
     #[test]
     fn long_inputs_split_into_equal_pieces_under_the_limit() {
-        assert_eq!(pieces(60_000, 10, 100), vec![(0, 60_000)]);
+        assert_eq!(pieces(60_000, 10, 100, &[]), vec![(0, 60_000)]);
         // 50 MB against 25 MB (22.5 usable): three pieces.
-        let p = pieces(7_200_000, 50_000_000, 25_000_000);
+        let p = pieces(7_200_000, 50_000_000, 25_000_000, &[]);
         assert_eq!(p, vec![(0, 2_400_000), (2_400_000, 4_800_000), (4_800_000, 7_200_000)]);
-        assert_eq!(pieces(10_001, 300, 100).last().unwrap().1, 10_001);
+        assert_eq!(pieces(10_001, 300, 100, &[]).last().unwrap().1, 10_001);
+    }
+
+    #[test]
+    fn cuts_at_nearby_silence_and_keeps_the_entire_timeline() {
+        let silence = [(10_000, 12_000), (18_000, 18_800), (20_200, 21_000), (50_000, 52_000)];
+        assert_eq!(
+            pieces(60_000, 250, 100, &silence),
+            vec![(0, 20_600), (20_600, 40_000), (40_000, 60_000)]
+        );
+        // Also use a pause that extends beyond the search window.
+        assert_eq!(quiet_cut(0, 20_000, 40_000, &[(7_000, 19_000)]), 17_000);
     }
 
     #[test]

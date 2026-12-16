@@ -1184,7 +1184,8 @@ impl crate::cloud_asr::Provider for Arc<FakeSync> {
         _: &std::sync::atomic::AtomicBool,
     ) -> AppResult<crate::cloud_asr::Recognition> {
         use crate::cloud_asr::{ProviderId, Recognition, Word};
-        assert!(std::fs::metadata(file).unwrap().len() > 0);
+        let bytes = std::fs::metadata(file).unwrap().len();
+        assert!((1..=self.max_upload_bytes().unwrap()).contains(&bytes), "{bytes}");
         let mut pieces = self.pieces.lock().unwrap();
         pieces.push(duration_ms);
         let n = pieces.len();
@@ -1245,7 +1246,7 @@ fn a_synchronous_provider_gets_long_input_in_pieces() {
     })
     .unwrap();
     let work = super::work_dir(&paths, &meeting);
-    assert!(std::fs::read_dir(&work).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("cloud_piece_")));
+    assert!(!work.join("cloud_input.piece.ogg").exists());
     assert!(!work.join("cloud_input.ogg").exists());
 }
 

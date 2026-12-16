@@ -184,11 +184,21 @@ pub enum Ran {
 /// `expected_ms` and killing it when `cancel` is set (then `cancelled()`).
 /// FFmpeg's error text can name files, so only its length is logged.
 pub fn run(
-    mut cmd: Command,
+    cmd: Command,
     expected_ms: Option<u64>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(f64),
 ) -> AppResult<Ran> {
+    run_with_output(cmd, cancel, |line| {
+        if let Some(total) = expected_ms.filter(|&ms| ms > 0)
+            && let Some(us) = line.strip_prefix("out_time_us=").and_then(|n| n.trim().parse::<u64>().ok())
+        {
+            on_progress((us as f64 / 1000.0 / total as f64).min(1.0));
+        }
+    })
+}
+
+fn run_with_output(mut cmd: Command, cancel: &AtomicBool, mut on_line: impl FnMut(&str)) -> AppResult<Ran> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
 
     // Lines arrive on a reader thread so the cancel flag can be checked
@@ -216,15 +226,7 @@ pub fn run(
             return Err(crate::jobs::cancelled());
         }
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(line) => {
-                if let (Some(total), Some(us)) = (expected_ms, line.strip_prefix("out_time_us=")) {
-                    if let Ok(us) = us.trim().parse::<u64>() {
-                        if total > 0 {
-                            on_progress((us as f64 / 1000.0 / total as f64).min(1.0));
-                        }
-                    }
-                }
-            }
+            Ok(line) => on_line(&line),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait()?,
         }
@@ -236,6 +238,45 @@ pub fn run(
         tracing::warn!(code = status.code(), stderr_len = err_len, "ffmpeg run failed");
         Ok(Ran::Failed)
     }
+}
+
+/// Quiet intervals on the actual upload audio, in milliseconds.
+pub(crate) fn silence_ranges(
+    dir: &Path,
+    src: &Path,
+    duration_ms: u64,
+    cancel: &AtomicBool,
+) -> AppResult<Vec<(u64, u64)>> {
+    let mut cmd = command(&dir.join("ffmpeg.exe"));
+    cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
+        .arg(src)
+        .args([
+            "-map", "0:a:0", "-af", "silencedetect=noise=-35dB:d=0.3,ametadata=mode=print:file=-", "-f", "null", "-",
+        ]);
+    let mut ranges = Vec::new();
+    let mut start = None;
+    let parse_ms = |value: &str| {
+        value.trim().parse::<f64>().ok().filter(|s| s.is_finite())
+            .map(|s| ((s * 1000.0).round() as u64).min(duration_ms))
+    };
+    let outcome = run_with_output(cmd, cancel, |line| {
+        if let Some(value) = line.strip_prefix("lavfi.silence_start=") {
+            start = parse_ms(value);
+        } else if let Some(value) = line.strip_prefix("lavfi.silence_end=")
+            && let (Some(start), Some(end)) = (start.take(), parse_ms(value))
+            && start < end
+        {
+            ranges.push((start, end));
+        }
+    })?;
+    if outcome == Ran::Failed {
+        return Err(AppError::coded("SILENCE_DETECTION_FAILED", "無法偵測音訊的靜音區間"));
+    }
+    // FFmpeg emits end metadata on the first frame after a silence.
+    if let Some(start) = start.filter(|&start| start < duration_ms) {
+        ranges.push((start, duration_ms));
+    }
+    Ok(ranges)
 }
 
 /// Below this much free space where FFmpeg was writing, a failed run is
@@ -490,6 +531,22 @@ mod tests {
         let cancelled = decode_for_asr(&dir, &src, &tmp.path().join("x.wav"), None, None, &AtomicBool::new(true), &mut |_| {});
         assert_eq!(cancelled.unwrap_err().code(), "CANCELLED");
         assert!(!tmp.path().join("x.wav").exists() && !tmp.path().join("x.wav.partial").exists());
+    }
+
+    #[test]
+    fn finds_internal_and_trailing_silence_if_ffmpeg_is_present() {
+        let Some((dir, _)) = locate(None) else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("pauses.wav");
+        let signal = r"aevalsrc=if(between(t\,0.5\,1.2)+gte(t\,1.5)\,0\,0.1*sin(2*PI*440*t)):s=16000:d=2";
+        let status = command(&dir.join("ffmpeg.exe"))
+            .args(["-v", "error", "-f", "lavfi", "-i", signal])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let ranges = silence_ranges(&dir, &src, 2000, &AtomicBool::new(false)).unwrap();
+        assert_eq!(ranges, [(500, 1200), (1500, 2000)]);
     }
 
     /// In a debug build on a machine with `.tools/ffmpeg`, the real tools run.

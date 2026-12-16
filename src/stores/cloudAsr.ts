@@ -8,10 +8,13 @@ import { inTauri, ipc } from "@/lib/ipc";
 import type { CloudAsrCompat, CloudAsrProvider, CloudAsrStatus } from "@/types/backend";
 
 /** Estimated cost of `durationMs` of audio, in US dollars; null when the price is unknown. */
-export function estimateUsd(provider: CloudAsrProvider, durationMs: number, keyterms: boolean): number | null {
+export function estimateUsd(
+  provider: CloudAsrProvider, durationMs: number, keyterms: boolean, language?: string,
+): number | null {
   const p = provider.price;
   if (!p.known) return null;
-  const perHour = p.perHour + p.diarizationPerHour + (keyterms ? p.keytermsPerHour : 0);
+  const base = language === "zh-en" ? (p.multilingualPerHour ?? p.perHour) : p.perHour;
+  const perHour = base + p.diarizationPerHour + (keyterms ? p.keytermsPerHour : 0);
   return (perHour * durationMs) / 3_600_000;
 }
 
@@ -84,9 +87,9 @@ export const useCloudAsrStore = defineStore("cloudAsr", () => {
   }
 
   /** Estimated cost with the selected provider, or null before the status is known or without a price. */
-  function estimate(durationMs: number): number | null {
+  function estimate(durationMs: number, language?: string): number | null {
     const p = provider.value;
-    return p && status.value ? estimateUsd(p, durationMs, status.value.keyterms) : null;
+    return p && status.value ? estimateUsd(p, durationMs, status.value.keyterms, language) : null;
   }
 
   return {

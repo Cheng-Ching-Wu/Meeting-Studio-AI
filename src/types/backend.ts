@@ -256,6 +256,7 @@ export type JobStatus = "queued" | "running" | "paused" | "succeeded" | "failed"
 export interface CloudAsrPrice {
   model: string;
   perHour: number;
+  multilingualPerHour: number | null;
   diarizationPerHour: number;
   keytermsPerHour: number;
   /** When the price was read (YYYY-MM-DD). */
@@ -297,6 +298,7 @@ export interface CloudAsrStatus {
   keyterms: boolean;
   /** Recordings are queued for transcription as soon as they are finalized. */
   autoTranscribe: boolean;
+  recordingLanguage: MeetingLanguage;
   /** The user agreed that those recordings upload without a confirmation (cloud mode only). */
   autoConsent: boolean;
   /** The OpenAI-compatible endpoint's settings, once entered. */

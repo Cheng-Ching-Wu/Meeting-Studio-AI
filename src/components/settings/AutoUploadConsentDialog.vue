@@ -12,7 +12,7 @@ const emit = defineEmits<{ agree: []; decline: [] }>();
 
 const cloud = useCloudAsrStore();
 const perHour = computed(() => {
-  const usd = cloud.estimate(3_600_000);
+  const usd = cloud.estimate(3_600_000, cloud.status?.recordingLanguage);
   return usd === null ? null : formatUsd(usd);
 });
 </script>

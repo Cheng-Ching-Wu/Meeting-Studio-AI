@@ -24,10 +24,11 @@ const props = defineProps<{
   /** Recognised in the cloud: no local recognition to reuse, so the whole meeting is recognised again. */
   cloud?: boolean;
   durationMs?: number | null;
+  language?: string;
 }>();
 const cloudAsr = useCloudAsrStore();
 const cost = computed(() => {
-  const usd = props.durationMs ? cloudAsr.estimate(props.durationMs) : null;
+  const usd = props.durationMs ? cloudAsr.estimate(props.durationMs, props.language) : null;
   return usd === null ? "" : `，預估 ${formatUsd(usd)}（以服務商帳單為準）`;
 });
 const open = defineModel<boolean>("open", { required: true });

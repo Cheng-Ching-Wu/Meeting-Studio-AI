@@ -38,7 +38,7 @@ const cloudAsr = useCloudAsrStore();
 const autoUploadNotice = computed(() => {
   if (cloudAsr.autoWaiting) return { warn: true, text: "錄完不會自動上傳：自動辨識在雲端模式下還沒取得同意，請到系統設定確認，或錄完到會議頁按「開始辨識」。" };
   if (!cloudAsr.autoUpload) return null;
-  const usd = cloudAsr.estimate(3_600_000);
+  const usd = cloudAsr.estimate(3_600_000, cloudAsr.status?.recordingLanguage);
   const price = usd === null ? "" : `（每小時約 ${formatUsd(usd)}）`;
   return { warn: false, text: `錄完會自動上傳到 ${cloudAsr.provider?.name ?? "雲端服務"} 辨識${price}。` };
 });

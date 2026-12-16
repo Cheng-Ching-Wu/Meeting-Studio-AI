@@ -614,11 +614,14 @@ impl Pipeline {
         let keyterms = !self.db.with(|c| Dictionary::load(c))?.prompt_terms.is_empty();
         let audio_ms = recognition.audio_ms.or(cp.duration_ms).unwrap_or(0);
         let price = self.db.with(|c| cloud_asr::pricing::price_for(c, provider_id))?;
-        let estimate = match cloud_asr::pricing::estimate(&price, audio_ms, keyterms) {
-            Some(usd) => json!({ "usd": (usd * 10_000.0).round() / 10_000.0, "asOf": price.as_of }),
-            None => Value::Null,
-        };
-        let extra = json!({ "engine": "cloud", "provider": provider_id.as_str(), "device": Value::Null, "estimatedCost": estimate });
+        let estimated_usd = cloud_asr::pricing::estimate(&price, audio_ms, keyterms, &opts.language)
+            .map(|usd| (usd * 10_000.0).round() / 10_000.0);
+        let estimated_cost = estimated_usd.map(|usd| json!({ "usd": usd, "asOf": price.as_of }));
+        let extra = json!({
+            "engine": "cloud", "provider": provider_id.as_str(), "device": Value::Null,
+            "cloud": { "estimatedUsd": estimated_usd },
+            "estimatedCost": estimated_cost,
+        });
         self.commit(ctx, meeting_id, opts, f, cp, detected, asr_id, extra, cloud_span("save").0)
     }
 

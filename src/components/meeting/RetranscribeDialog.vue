@@ -26,16 +26,16 @@ const props = defineProps<{
 const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ applied: []; play: [startMs: number, endMs: number] }>();
 
+const language = ref<MeetingLanguage>(props.defaultLanguage);
 const cloudAsr = useCloudAsrStore();
 /** Cloud mode sends the stretch to the provider, which bills it. */
 const cloudNotice = computed(() => {
   const s = props.segment;
   if (!cloudAsr.cloudMode || !s) return null;
-  const usd = cloudAsr.estimate(Math.max(0, s.endMs - s.startMs));
+  const usd = cloudAsr.estimate(Math.max(0, s.endMs - s.startMs), language.value);
   const cost = usd === null ? "" : `，預估 ${formatUsd(usd)}`;
   return `這一段會上傳到 ${cloudAsr.provider?.name ?? "雲端服務"} 辨識，並依長度計費${cost}。`;
 });
-const language = ref<MeetingLanguage>(props.defaultLanguage);
 const running = ref(false);
 const result = ref<RetranscribePreview | null>(null);
 const error = ref<string | null>(null);

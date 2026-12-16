@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::pipeline::{Checkpoint, Pipeline, TranscribeJob, commit_transcript, pick_device};
 use super::store::{self, TranscriptFile, save_transcript, speaker_label};
 use super::*;
+use crate::cloud_asr::ProviderId;
 use crate::engine::{EngineManager, EngineState, Launch, ProbeReport};
 use crate::jobs::{JobEvent, JobKind, JobQueue};
 use crate::models::{ModelEvent, ModelManager};
@@ -1042,7 +1043,7 @@ impl crate::cloud_asr::Provider for Arc<FakeCloud> {
 
 /// Imports a 2 s tone and transcribes it with `fake` in cloud mode; returns
 /// the job and the meeting.
-fn cloud_run<P>(fake: P) -> Option<(crate::jobs::JobView, String, Arc<Db>, AppPaths, tempfile::TempDir)>
+fn cloud_run<P>(fake: P, provider: ProviderId) -> Option<(crate::jobs::JobView, String, Arc<Db>, AppPaths, tempfile::TempDir)>
 where
     P: crate::cloud_asr::Provider + Clone + Send + Sync + 'static,
 {
@@ -1053,6 +1054,7 @@ where
     let db = Arc::new(Db::open(&paths.database).unwrap());
     db.with(|c| {
         crate::db::settings::set(c, crate::cloud_asr::MODE_KEY, &json!("cloud"))?;
+        crate::db::settings::set(c, crate::cloud_asr::PROVIDER_KEY, &json!(provider.as_str()))?;
         c.execute("INSERT INTO vocabulary (id, kind, term, enabled) VALUES ('v1', 'prompt', 'Meeting Studio', 1)", [])?;
         Ok(())
     })
@@ -1083,7 +1085,7 @@ where
 #[test]
 fn cloud_transcription_needs_no_engine_and_saves_a_normal_version() {
     let fake = Arc::new(FakeCloud::default());
-    let Some((job, meeting, db, paths, _dir)) = cloud_run(fake.clone()) else { return };
+    let Some((job, meeting, db, paths, _dir)) = cloud_run(fake.clone(), ProviderId::AssemblyAi) else { return };
     assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
     assert_eq!(
         *fake.calls.lock().unwrap(),
@@ -1118,7 +1120,7 @@ fn cloud_transcription_needs_no_engine_and_saves_a_normal_version() {
 
 #[test]
 fn cloud_meetings_redo_segments_and_speakers_in_the_cloud() {
-    let Some((job, meeting, db, paths, dir)) = cloud_run(Arc::new(FakeCloud::default())) else { return };
+    let Some((job, meeting, db, paths, dir)) = cloud_run(Arc::new(FakeCloud::default()), ProviderId::AssemblyAi) else { return };
     assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
     let fake = Arc::new(FakeCloud::default());
     let opener = fake.clone();
@@ -1214,7 +1216,7 @@ impl crate::cloud_asr::Provider for Arc<FakeSync> {
 #[test]
 fn a_synchronous_provider_gets_long_input_in_pieces() {
     let fake = Arc::new(FakeSync::default());
-    let Some((job, meeting, db, paths, _dir)) = cloud_run(fake.clone()) else { return };
+    let Some((job, meeting, db, paths, _dir)) = cloud_run(fake.clone(), ProviderId::Deepgram) else { return };
     assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
     let pieces = fake.pieces.lock().unwrap().clone();
     assert!(pieces.len() >= 2, "{pieces:?}");
@@ -1235,6 +1237,10 @@ fn a_synchronous_provider_gets_long_input_in_pieces() {
         let settings: Value = serde_json::from_str(&settings).unwrap();
         assert_eq!(settings["engine"], "cloud");
         assert_eq!(settings["asrModel"], "deepgram:nova-3");
+        assert_eq!(settings["provider"], "deepgram");
+        assert_eq!(settings["language"]["requested"], "zh-en");
+        assert_eq!(settings["cloud"]["estimatedUsd"], 0.0002);
+        assert_eq!(settings["estimatedCost"]["usd"], settings["cloud"]["estimatedUsd"]);
         Ok(())
     })
     .unwrap();
@@ -1246,7 +1252,7 @@ fn a_synchronous_provider_gets_long_input_in_pieces() {
 #[test]
 fn a_failed_cloud_job_starts_over_on_retry() {
     let fake = Arc::new(FakeCloud { fail: true, ..Default::default() });
-    let Some((job, _meeting, db, _paths, _dir)) = cloud_run(fake) else { return };
+    let Some((job, _meeting, db, _paths, _dir)) = cloud_run(fake, ProviderId::AssemblyAi) else { return };
     assert_eq!(job.status, "failed");
     assert_eq!(job.error_code.as_deref(), Some("CLOUD_ASR_FAILED"));
     let checkpoint: String = db

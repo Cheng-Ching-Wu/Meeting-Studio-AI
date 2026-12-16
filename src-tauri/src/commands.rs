@@ -340,6 +340,8 @@ pub struct CloudAsrStatus {
     pub keyterms: bool,
     /// Finished recordings are transcribed on their own (`recording.auto_transcribe`).
     pub auto_transcribe: bool,
+    /// The language used for automatic transcription of recordings.
+    pub recording_language: String,
     /// The user agreed that those recordings upload without asking.
     pub auto_consent: bool,
     /// The OpenAI-compatible endpoint's settings, once entered.
@@ -350,21 +352,23 @@ pub struct CloudAsrStatus {
 #[tauri::command]
 pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus> {
     use crate::cloud_asr::{self, pricing, AUTO_CONSENT_KEY, AUTO_TRANSCRIBE_KEY, CONFIRMED_KEY, CONFIRM_KEY};
-    let (cloud, provider, confirm, confirmed, keyterms, auto_transcribe, auto_consent, compat, prices) = state.db.with(|c| {
-        let text = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_str().map(str::to_string)));
-        let flag = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_bool()).unwrap_or(false));
-        Ok((
-            cloud_asr::cloud_selected(c)?,
-            cloud_asr::selected_provider(c)?,
-            text(CONFIRM_KEY)?.filter(|v| v == "always").unwrap_or_else(|| "first".into()),
-            flag(CONFIRMED_KEY)?,
-            !Dictionary::load(c)?.prompt_terms.is_empty(),
-            flag(AUTO_TRANSCRIBE_KEY)?,
-            flag(AUTO_CONSENT_KEY)?,
-            cloud_asr::compat_config(c)?,
-            cloud_asr::ProviderId::ALL.iter().map(|p| pricing::price_for(c, *p)).collect::<AppResult<Vec<_>>>()?,
-        ))
-    })?;
+    let (cloud, provider, confirm, confirmed, keyterms, auto_transcribe, recording_language, auto_consent, compat, prices) =
+        state.db.with(|c| {
+            let text = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_str().map(str::to_string)));
+            let flag = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_bool()).unwrap_or(false));
+            Ok((
+                cloud_asr::cloud_selected(c)?,
+                cloud_asr::selected_provider(c)?,
+                text(CONFIRM_KEY)?.filter(|v| v == "always").unwrap_or_else(|| "first".into()),
+                flag(CONFIRMED_KEY)?,
+                !Dictionary::load(c)?.prompt_terms.is_empty(),
+                flag(AUTO_TRANSCRIBE_KEY)?,
+                crate::recording::finalize::default_language(c)?,
+                flag(AUTO_CONSENT_KEY)?,
+                cloud_asr::compat_config(c)?,
+                cloud_asr::ProviderId::ALL.iter().map(|p| pricing::price_for(c, *p)).collect::<AppResult<Vec<_>>>()?,
+            ))
+        })?;
     let providers = cloud_asr::ProviderId::ALL
         .iter()
         .zip(prices)
@@ -373,7 +377,7 @@ pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus>
         })
         .collect::<AppResult<Vec<_>>>()?;
     Ok(CloudAsrStatus {
-        cloud, provider: provider.as_str(), providers, confirm, confirmed, keyterms, auto_transcribe, auto_consent, compat,
+        cloud, provider: provider.as_str(), providers, confirm, confirmed, keyterms, auto_transcribe, recording_language, auto_consent, compat,
     })
 }
 

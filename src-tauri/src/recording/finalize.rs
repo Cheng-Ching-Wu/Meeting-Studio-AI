@@ -372,10 +372,7 @@ impl FinalizeJob {
         let queued = self.db.with(|c| {
             // Fixed now, so a later mode switch does not move a queued job.
             let auto = crate::cloud_asr::auto_transcribe_engine(c)?;
-            let language = settings::get(c, "asr.default_language")?
-                .and_then(|v| v.as_str().map(str::to_string))
-                .filter(|l| crate::meetings::LANGUAGES.contains(&l.as_str()))
-                .unwrap_or_else(|| "zh".into());
+            let language = default_language(c)?;
             let tx = c.transaction()?;
             tx.execute(
                 "INSERT INTO meetings (id, title, meeting_date, duration_ms, language, transcript_status)
@@ -490,6 +487,13 @@ impl JobHandler for FinalizeJob {
             tracing::warn!(code = e.code(), "finalize failure not recorded: {e}");
         }
     }
+}
+
+/// The configured language used when a finalized recording queues recognition.
+pub(crate) fn default_language(c: &rusqlite::Connection) -> AppResult<String> {
+    Ok(settings::get(c, "asr.default_language")?
+        .and_then(|v| v.as_str().filter(|l| crate::meetings::LANGUAGES.contains(l)).map(str::to_string))
+        .unwrap_or_else(|| "zh".into()))
 }
 
 #[cfg(test)]

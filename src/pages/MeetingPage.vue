@@ -162,7 +162,7 @@ const uploadNotice = computed(() => {
   const name = cloudAsr.provider?.name ?? "雲端服務";
   const ms = meeting.value?.durationMs;
   if (!ms) return `將上傳到 ${name}。`;
-  const usd = cloudAsr.estimate(ms);
+  const usd = cloudAsr.estimate(ms, startLanguage.value);
   return `將上傳到 ${name}（約 ${formatClock(ms)}${usd === null ? "" : `，預估 ${formatUsd(usd)}，以服務商帳單為準`}）`;
 });
 const confirmingUpload = ref(false);
@@ -1023,6 +1023,7 @@ const runInfo = computed(() => {
       :has-changes="hasChanges"
       :cloud="settings?.engine === 'cloud'"
       :duration-ms="meeting?.durationMs ?? null"
+      :language="settings?.language?.requested"
     />
 
     <RetranscribeDialog

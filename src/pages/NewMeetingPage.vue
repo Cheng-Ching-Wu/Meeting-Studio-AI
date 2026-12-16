@@ -198,7 +198,7 @@ const bothReady = computed(() => cloudAsr.configured && asrModels.value.length >
 const uploadNotice = computed(() => {
   const name = cloudAsr.provider?.name ?? "雲端服務";
   if (!hasDurations.value || !totalDuration.value) return `將上傳到 ${name}，檔案檢查完成後顯示預估金額。`;
-  const usd = cloudAsr.estimate(totalDuration.value);
+  const usd = cloudAsr.estimate(totalDuration.value, language.value);
   const cost = usd === null ? "" : `，預估 ${formatUsd(usd)}（以服務商帳單為準）`;
   return `將上傳到 ${name}（約 ${formatClock(totalDuration.value)}${cost}）`;
 });

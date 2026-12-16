@@ -30,6 +30,10 @@ pub const MODE_KEY: &str = "processing.mode";
 pub const CONFIRM_KEY: &str = "cloud_asr.confirm";
 /// Setting: the user has confirmed an upload once.
 pub const CONFIRMED_KEY: &str = "cloud_asr.confirmed";
+/// Setting: the user agreed that finished recordings upload on their own.
+pub const AUTO_CONSENT_KEY: &str = "cloud_asr.auto_consent";
+/// Setting: queue recognition when a recording is finalized.
+pub const AUTO_TRANSCRIBE_KEY: &str = "recording.auto_transcribe";
 const ONBOARDED_KEY: &str = "onboarding.completed";
 /// Setting: which provider cloud transcription uses.
 pub const PROVIDER_KEY: &str = "cloud_asr.provider";
@@ -90,6 +94,21 @@ pub fn selected_provider(c: &Connection) -> AppResult<ProviderId> {
         Some(s) => ProviderId::parse(s),
         None => Ok(ProviderId::AssemblyAi),
     }
+}
+
+/// Where a finished recording is transcribed on its own: `None` when
+/// automatic recognition is off, or when it would upload without the user
+/// having agreed to automatic uploads (a setting restored from a backup, or
+/// turned on before cloud mode). Such a recording waits for "開始辨識".
+pub fn auto_transcribe_engine(c: &Connection) -> AppResult<Option<&'static str>> {
+    let flag = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_bool()).unwrap_or(false));
+    if !flag(AUTO_TRANSCRIBE_KEY)? {
+        return Ok(None);
+    }
+    if !cloud_selected(c)? {
+        return Ok(Some("local"));
+    }
+    Ok(flag(AUTO_CONSENT_KEY)?.then_some("cloud"))
 }
 
 /// What to ask the provider for.
@@ -223,6 +242,23 @@ mod tests {
             assert_eq!(serde_json::to_value(p).unwrap(), serde_json::json!(p.as_str()));
         }
         assert!(ProviderId::parse("nope").is_err());
+    }
+
+    #[test]
+    fn recordings_upload_on_their_own_only_with_consent() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.with(|c| {
+            assert_eq!(auto_transcribe_engine(c)?, None);
+            settings::set(c, AUTO_TRANSCRIBE_KEY, &Value::from(true))?;
+            // Cloud (the new-install default) without consent: wait for the user.
+            assert_eq!(auto_transcribe_engine(c)?, None);
+            settings::set(c, AUTO_CONSENT_KEY, &Value::from(true))?;
+            assert_eq!(auto_transcribe_engine(c)?, Some("cloud"));
+            settings::set(c, MODE_KEY, &Value::from("local"))?;
+            assert_eq!(auto_transcribe_engine(c)?, Some("local"));
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

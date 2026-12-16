@@ -176,7 +176,9 @@ fn finalize_creates_the_meeting_and_removes_the_chunks() {
     let Some(f) = fixture() else { return };
     f.db.with(|c| {
         store::create(c, "s1", "m1", None, None)?;
-        settings::set(c, "recording.auto_transcribe", &json!(true))
+        settings::set(c, "recording.auto_transcribe", &json!(true))?;
+        // A new database defaults to cloud, which needs consent to upload on its own.
+        settings::set(c, crate::cloud_asr::MODE_KEY, &json!("local"))
     })
     .unwrap();
     // The mic changed format halfway (a Bluetooth headset switching mode)

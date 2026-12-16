@@ -27,11 +27,21 @@ import {
   TRACK_LABEL,
   TYPICAL_TRACK_BYTES_PER_HOUR,
 } from "@/lib/recording";
+import { formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
 import { useJobsStore } from "@/stores/jobs";
 import { useRecordingStore } from "@/stores/recording";
 import type { DeviceList, MonitorFailure, RecordingSession, RecordingStopReport, RecordingTrack } from "@/types/backend";
 
 const rec = useRecordingStore();
+const cloudAsr = useCloudAsrStore();
+/** What happens to the recording once it is finalized, when auto-transcribe meets cloud mode. */
+const autoUploadNotice = computed(() => {
+  if (cloudAsr.autoWaiting) return { warn: true, text: "錄完不會自動上傳：自動辨識在雲端模式下還沒取得同意，請到系統設定確認，或錄完到會議頁按「開始辨識」。" };
+  if (!cloudAsr.autoUpload) return null;
+  const usd = cloudAsr.estimate(3_600_000);
+  const price = usd === null ? "" : `（每小時約 ${formatUsd(usd)}）`;
+  return { warn: false, text: `錄完會自動上傳到 ${cloudAsr.provider?.name ?? "雲端服務"} 辨識${price}。` };
+});
 const jobs = useJobsStore();
 const router = useRouter();
 const TRACKS: RecordingTrack[] = ["mic", "system"];
@@ -87,6 +97,7 @@ async function load() {
   }
   loading.value = false;
   await rec.refreshPending();
+  await cloudAsr.refresh().catch(() => {});
 }
 
 /** Live levels for the chosen devices while not recording. */
@@ -256,6 +267,14 @@ function problemsOf(t: { droppedPackets: number; xruns: number; stats: { gaps: n
     <PageHeader title="會議錄音" description="分別錄下自己的聲音（麥克風）和電腦播出的聲音（系統音訊）。錄音在背景進行，切換頁面不會中斷。" />
 
     <div class="flex max-w-4xl flex-col gap-6 px-8 py-6">
+      <p
+        v-if="autoUploadNotice"
+        class="text-sm"
+        :class="autoUploadNotice.warn ? 'text-warning' : 'text-muted-foreground'"
+        role="status"
+      >
+        {{ autoUploadNotice.text }}
+      </p>
       <!-- Recording in progress -->
       <template v-if="rec.view">
         <Card>

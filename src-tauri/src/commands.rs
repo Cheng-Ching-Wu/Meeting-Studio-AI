@@ -336,20 +336,27 @@ pub struct CloudAsrStatus {
     pub confirmed: bool,
     /// The dictionary has terms that are sent as key terms (priced extra).
     pub keyterms: bool,
+    /// Finished recordings are transcribed on their own (`recording.auto_transcribe`).
+    pub auto_transcribe: bool,
+    /// The user agreed that those recordings upload without asking.
+    pub auto_consent: bool,
 }
 
 /// Cloud transcription setup. Keys never leave the backend.
 #[tauri::command]
 pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus> {
-    use crate::cloud_asr::{self, pricing, CONFIRMED_KEY, CONFIRM_KEY};
-    let (cloud, provider, confirm, confirmed, keyterms) = state.db.with(|c| {
+    use crate::cloud_asr::{self, pricing, AUTO_CONSENT_KEY, AUTO_TRANSCRIBE_KEY, CONFIRMED_KEY, CONFIRM_KEY};
+    let (cloud, provider, confirm, confirmed, keyterms, auto_transcribe, auto_consent) = state.db.with(|c| {
         let text = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_str().map(str::to_string)));
+        let flag = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_bool()).unwrap_or(false));
         Ok((
             cloud_asr::cloud_selected(c)?,
             cloud_asr::selected_provider(c)?,
             text(CONFIRM_KEY)?.filter(|v| v == "always").unwrap_or_else(|| "first".into()),
-            settings::get(c, CONFIRMED_KEY)?.and_then(|v| v.as_bool()).unwrap_or(false),
+            flag(CONFIRMED_KEY)?,
             !Dictionary::load(c)?.prompt_terms.is_empty(),
+            flag(AUTO_TRANSCRIBE_KEY)?,
+            flag(AUTO_CONSENT_KEY)?,
         ))
     })?;
     let providers = cloud_asr::ProviderId::ALL
@@ -358,7 +365,7 @@ pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus>
             Ok(CloudAsrProviderView { id: p.as_str(), name: p.name(), has_key: cloud_asr::has_key(*p)?, price: pricing::price(*p) })
         })
         .collect::<AppResult<Vec<_>>>()?;
-    Ok(CloudAsrStatus { cloud, provider: provider.as_str(), providers, confirm, confirmed, keyterms })
+    Ok(CloudAsrStatus { cloud, provider: provider.as_str(), providers, confirm, confirmed, keyterms, auto_transcribe, auto_consent })
 }
 
 /// Check a key with the provider, then store it.

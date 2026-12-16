@@ -4,6 +4,7 @@
 import { onMounted, ref } from "vue";
 import { toast } from "vue-sonner";
 import { RouterLink } from "vue-router";
+import AutoUploadConsentDialog from "@/components/settings/AutoUploadConsentDialog.vue";
 import CloudAsrProviderPanel from "@/components/settings/CloudAsrProviderPanel.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { IpcError } from "@/lib/ipc";
@@ -29,9 +30,24 @@ async function run(action: () => Promise<void>, done: string) {
   }
 }
 
+/** Switching to cloud while auto-transcribe is on first asks whether recordings may upload on their own. */
+const autoConsentOpen = ref(false);
+
 function setMode(on: boolean) {
   if (on === cloud.cloudMode) return;
+  if (on && cloud.status?.autoTranscribe && !cloud.status.autoConsent) {
+    autoConsentOpen.value = true;
+    return;
+  }
   void run(() => cloud.setCloud(on), on ? "新的辨識會使用雲端服務" : "新的辨識會在這台電腦執行");
+}
+
+async function switchToCloud(agree: boolean) {
+  await run(async () => {
+    if (agree) await cloud.giveAutoConsent();
+    await cloud.setCloud(true);
+  }, agree ? "新的辨識會使用雲端服務，錄完會自動上傳" : "新的辨識會使用雲端服務，錄完會等你開始辨識");
+  autoConsentOpen.value = false;
 }
 
 function setConfirm(event: Event) {
@@ -100,5 +116,11 @@ const MODES = [
     </p>
   </CardContent>
   <CardContent v-else class="px-4 text-sm text-muted-foreground">需在桌面應用程式中執行才能設定。</CardContent>
+  <AutoUploadConsentDialog
+    v-model:open="autoConsentOpen"
+    :busy="busy"
+    @agree="switchToCloud(true)"
+    @decline="switchToCloud(false)"
+  />
 </Card>
 </template>

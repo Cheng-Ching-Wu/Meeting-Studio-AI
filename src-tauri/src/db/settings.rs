@@ -26,6 +26,7 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "cloud_asr.provider",       // cloud transcription provider id, e.g. "assemblyai"
     "cloud_asr.confirm",        // "first" (default) | "always": when to ask before an upload
     "cloud_asr.confirmed",      // bool: the first upload has been confirmed
+    "cloud_asr.auto_consent",   // bool: finished recordings may upload on their own
 ];
 
 fn check_key(key: &str) -> AppResult<()> {

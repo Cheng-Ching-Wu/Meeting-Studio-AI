@@ -63,6 +63,15 @@ export const useCloudAsrStore = defineStore("cloudAsr", () => {
     await refresh();
   }
 
+  /** Auto-transcribe in cloud mode uploads only with this consent; without it recordings wait. */
+  const autoUpload = computed(() => cloudMode.value && !!status.value?.autoTranscribe && !!status.value?.autoConsent);
+  const autoWaiting = computed(() => cloudMode.value && !!status.value?.autoTranscribe && !status.value?.autoConsent);
+
+  async function giveAutoConsent() {
+    await ipc.settingsSet("cloud_asr.auto_consent", true);
+    await refresh();
+  }
+
   /** Estimated cost with the selected provider, or null before the status is known. */
   function estimate(durationMs: number): number | null {
     const p = provider.value;
@@ -70,7 +79,7 @@ export const useCloudAsrStore = defineStore("cloudAsr", () => {
   }
 
   return {
-    status, provider, cloudMode, configured, ready, needsConfirm,
-    refresh, setCloud, setKey, deleteKey, setConfirm, markConfirmed, estimate,
+    status, provider, cloudMode, configured, ready, needsConfirm, autoUpload, autoWaiting,
+    refresh, setCloud, setKey, deleteKey, setConfirm, markConfirmed, giveAutoConsent, estimate,
   };
 });

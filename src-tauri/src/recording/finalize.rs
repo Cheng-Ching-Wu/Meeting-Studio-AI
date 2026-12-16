@@ -370,7 +370,8 @@ impl FinalizeJob {
             .map(|t| json!({ "track": t.track, "driftPpm": t.drift_ppm(), "corrected": t.stretch.is_some() }))
             .collect();
         let queued = self.db.with(|c| {
-            let auto = settings::get(c, "recording.auto_transcribe")?.and_then(|v| v.as_bool()).unwrap_or(false);
+            // Fixed now, so a later mode switch does not move a queued job.
+            let auto = crate::cloud_asr::auto_transcribe_engine(c)?;
             let language = settings::get(c, "asr.default_language")?
                 .and_then(|v| v.as_str().map(str::to_string))
                 .filter(|l| crate::meetings::LANGUAGES.contains(&l.as_str()))
@@ -384,8 +385,8 @@ impl FinalizeJob {
                     title,
                     date,
                     mix_ms as i64,
-                    auto.then_some(&language),
-                    if auto { "queued" } else { "none" }
+                    auto.is_some().then_some(&language),
+                    if auto.is_some() { "queued" } else { "none" }
                 ],
             )?;
             for (o, p) in outputs.iter().zip(&probes) {
@@ -409,8 +410,8 @@ impl FinalizeJob {
             store::add_event(&tx, &session.id, &json!({ "type": "finalized", "mixMs": mix_ms, "tracks": drift }))?;
             store::set_status(&tx, &session.id, Status::Done, None)?;
             tx.execute("UPDATE processing_jobs SET meeting_id = ?2 WHERE id = ?1", params![ctx.id, session.meeting_id])?;
-            let queued = if auto {
-                let opts = crate::meetings::TranscribeOptions { language, ..Default::default() };
+            let queued = if let Some(engine) = auto {
+                let opts = crate::meetings::TranscribeOptions { language, engine: Some(engine.into()), ..Default::default() };
                 let params = serde_json::to_value(&opts).map_err(|e| AppError::Internal(e.to_string()))?;
                 Some(JobQueue::insert_queued(&tx, JobKind::Transcribe, Some(&session.meeting_id), None, &params)?)
             } else {

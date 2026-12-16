@@ -7,10 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import BackupCard from "@/components/settings/BackupCard.vue";
+import AutoUploadConsentDialog from "@/components/settings/AutoUploadConsentDialog.vue";
 import CloudAsrCard from "@/components/settings/CloudAsrCard.vue";
 import DataLocationPanel from "@/components/settings/DataLocationPanel.vue";
 import UpdateCard from "@/components/settings/UpdateCard.vue";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useCloudAsrStore } from "@/stores/cloudAsr";
 import { useSettingsStore } from "@/stores/settings";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import { toast } from "vue-sonner";
@@ -50,6 +52,33 @@ async function saveSwitch(key: keyof typeof SWITCHES, v: boolean) {
   } catch (e) {
     target.value = !v;
     toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
+  }
+  if (key === "recording.auto_transcribe") await cloudAsr.refresh().catch(() => {});
+}
+
+const cloudAsr = useCloudAsrStore();
+/** Turning on auto-transcribe in cloud mode first asks whether recordings may upload on their own. */
+const autoConsentOpen = ref(false);
+const autoConsentBusy = ref(false);
+
+function setAutoTranscribe(v: boolean) {
+  if (v && cloudAsr.cloudMode && !cloudAsr.status?.autoConsent) {
+    autoConsentOpen.value = true;
+    return;
+  }
+  void saveSwitch("recording.auto_transcribe", v);
+}
+
+async function answerAutoConsent(agree: boolean) {
+  autoConsentBusy.value = true;
+  try {
+    if (agree) await cloudAsr.giveAutoConsent();
+    await saveSwitch("recording.auto_transcribe", true);
+    autoConsentOpen.value = false;
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
+  } finally {
+    autoConsentBusy.value = false;
   }
 }
 
@@ -139,9 +168,16 @@ onMounted(async () => {
             <Switch
               id="auto-transcribe"
               :model-value="autoTranscribe"
-              @update:model-value="(v: boolean) => saveSwitch('recording.auto_transcribe', v)"
+              @update:model-value="setAutoTranscribe"
             />
           </div>
+          <p v-if="cloudAsr.autoWaiting" class="-mt-1 text-xs text-warning" role="status">
+            雲端模式下錄完不會自動上傳，會先停在會議頁等你按「開始辨識」。
+            <button type="button" class="underline underline-offset-2" @click="autoConsentOpen = true">同意自動上傳</button>
+          </p>
+          <p v-else-if="cloudAsr.autoUpload" class="-mt-1 text-xs text-muted-foreground">
+            雲端模式下錄完會直接上傳到 {{ cloudAsr.provider?.name }} 辨識。
+          </p>
         </CardContent>
       </Card>
 
@@ -175,5 +211,11 @@ onMounted(async () => {
         </CardContent>
       </Card>
     </div>
+    <AutoUploadConsentDialog
+      v-model:open="autoConsentOpen"
+      :busy="autoConsentBusy"
+      @agree="answerAutoConsent(true)"
+      @decline="answerAutoConsent(false)"
+    />
   </div>
 </template>

@@ -280,6 +280,10 @@ export interface CloudAsrStatus {
   confirmed: boolean;
   /** Dictionary terms are sent as key terms, which the provider prices extra. */
   keyterms: boolean;
+  /** Recordings are queued for transcription as soon as they are finalized. */
+  autoTranscribe: boolean;
+  /** The user agreed that those recordings upload without a confirmation (cloud mode only). */
+  autoConsent: boolean;
 }
 
 export interface JobView {

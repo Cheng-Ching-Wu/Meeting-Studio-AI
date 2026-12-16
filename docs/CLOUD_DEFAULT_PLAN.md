@@ -324,7 +324,7 @@ src-tauri/src/cloud_asr/
 - 新增設定項 `cloud_asr.confirm`（`first`／`always`）與 `cloud_asr.confirmed`。計畫中的 `cloud_asr.openai_compat` 留到第 1b 階段。
 - 模型管理頁在雲端模式不隱藏本機內容，只加上提示。
 - 雲端辨識失敗時「改用本機辨識」的按鈕還沒做。目前失敗的工作照常可以重試。
-- 錄音完成後的自動辨識（`recording.auto_transcribe`）跟著全域模式，不會跳確認對話框。
+- 錄音完成後的自動辨識（`recording.auto_transcribe`）在雲端模式下需要另外同意（`cloud_asr.auto_consent`）：在系統設定打開自動辨識，或自動辨識開著時切到雲端，都會先問一次。沒同意的話，後端不會自動排入辨識，會議停在「開始辨識」；用哪種引擎在錄音整理完成時就決定（`cloud_asr::auto_transcribe_engine`）。錄音頁會顯示錄完會不會自動上傳。
 
 ---
 

@@ -775,6 +775,32 @@ fn versions_are_listed_read_and_restored() {
 }
 
 #[test]
+fn dictionary_preview_calculates_changes_without_an_installed_engine() {
+    let db = Db::open_in_memory().unwrap();
+    add_meeting(&db, "m1");
+    let mut transcript = sample();
+    transcript.segments[0].raw_text = "软件です".into();
+    transcript.segments[0].normalized_text = "软件です".into();
+    let version = db.with(|c| {
+        c.execute(
+            "INSERT INTO vocabulary (id, kind, term, replacement, enabled) VALUES ('v1', 'replace', '開始', '開工', 1)",
+            [],
+        )?;
+        save_transcript(c, "m1", &transcript, None, &json!({ "language": { "requested": "zh" } }))
+    }).unwrap();
+    let engine = EngineManager::new(Err("not installed".into()), Box::new(|_| {}), None);
+    for mode in ["cloud", "local"] {
+        db.with(|c| crate::db::settings::set(c, crate::cloud_asr::MODE_KEY, &json!(mode))).unwrap();
+        let preview = crate::commands::dictionary_preview_for(&db, &engine, "m1").unwrap();
+        assert_eq!((preview.version_id.as_str(), preview.segments), (version.as_str(), 2));
+        assert_eq!(preview.changes.len(), 1);
+        let change = &preview.changes[0];
+        assert_eq!((change.seq, change.before.as_deref(), change.after.as_str()), (2, Some("開始吧"), "開工吧"));
+        assert!(matches!(engine.state(), EngineState::NotInstalled { .. }));
+    }
+}
+
+#[test]
 fn dictionary_changes_go_into_a_new_version() {
     let (db, _dir) = db();
     add_meeting(&db, "m1");

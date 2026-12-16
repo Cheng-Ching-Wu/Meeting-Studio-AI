@@ -1020,21 +1020,14 @@ pub async fn vocabulary_preview(state: State<'_, AppState>, text: String) -> App
     }
     let (db, engine) = (state.db.clone(), state.engine.clone());
     blocking("預覽", move || {
-        let dict = db.with(|c| Dictionary::load(c))?;
+        let (dict, cloud) = db.with(|c| Ok((Dictionary::load(c)?, crate::cloud_asr::cloud_selected(c)?)))?;
         let (prompt, used) = dict.prompt();
-        let mut out = VocabularyPreview { text: String::new(), prompt, prompt_terms: dict.prompt_terms.len(), prompt_used: used };
-        if text.trim().is_empty() {
-            return Ok(out);
-        }
-        wait_for_engine(&engine)?;
-        let r = engine.request(
-            "normalize",
-            serde_json::json!({ "texts": [text], "dictionary": dict.rules }),
-            std::time::Duration::from_secs(15),
-            &mut |_, _| {},
-        )?;
-        out.text = r.get("texts").and_then(|t| t.get(0)).and_then(Value::as_str).unwrap_or_default().to_string();
-        Ok(out)
+        let normalized = if text.trim().is_empty() {
+            String::new()
+        } else {
+            normalize_preview_texts(&engine, cloud, &[&text], &dict.rules, true, 15)?.pop().unwrap_or_default()
+        };
+        Ok(VocabularyPreview { text: normalized, prompt, prompt_terms: dict.prompt_terms.len(), prompt_used: used })
     })
     .await
 }
@@ -1068,30 +1061,58 @@ fn wait_for_engine(engine: &std::sync::Arc<crate::engine::EngineManager>) -> App
 #[tauri::command]
 pub async fn dictionary_preview(state: State<'_, AppState>, meeting_id: String) -> AppResult<DictionaryPreview> {
     let (db, engine) = (state.db.clone(), state.engine.clone());
-    blocking("字典預覽", move || {
-        let (raw, dict) = db.with(|c| Ok((versions::raw_texts(c, &meeting_id)?, Dictionary::load(c)?)))?;
-        if raw.segments.is_empty() {
-            return Ok(versions::dictionary_changes(raw, &[]));
-        }
-        wait_for_engine(&engine)?;
-        let texts: Vec<&str> = raw.segments.iter().map(|s| s.3.as_str()).collect();
-        let r = engine.request(
+    blocking("字典預覽", move || dictionary_preview_for(&db, &engine, &meeting_id)).await
+}
+
+pub(crate) fn dictionary_preview_for(
+    db: &db::Db,
+    engine: &std::sync::Arc<crate::engine::EngineManager>,
+    meeting_id: &str,
+) -> AppResult<DictionaryPreview> {
+    let (raw, dict, cloud) = db.with(|c| {
+        Ok((versions::raw_texts(c, meeting_id)?, Dictionary::load(c)?, crate::cloud_asr::cloud_selected(c)?))
+    })?;
+    let texts: Vec<&str> = raw.segments.iter().map(|s| s.3.as_str()).collect();
+    let normalized = normalize_preview_texts(engine, cloud, &texts, &dict.rules, raw.convert, 120)?;
+    Ok(versions::dictionary_changes(raw, &normalized))
+}
+
+fn normalize_preview_texts(
+    engine: &std::sync::Arc<crate::engine::EngineManager>,
+    cloud: bool,
+    texts: &[&str],
+    rules: &Value,
+    convert: bool,
+    timeout_secs: u64,
+) -> AppResult<Vec<String>> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Python's Unicode case-insensitive matching differs from Rust's. Keep
+    // its behavior in local mode whenever the engine can take requests.
+    if !cloud && wait_for_engine(engine).is_ok() {
+        let response = engine.request(
             "normalize",
-            serde_json::json!({ "texts": texts, "dictionary": dict.rules, "convert": raw.convert }),
-            std::time::Duration::from_secs(120),
+            serde_json::json!({ "texts": texts, "dictionary": rules, "convert": convert }),
+            std::time::Duration::from_secs(timeout_secs),
             &mut |_, _| {},
         )?;
-        let out: Vec<String> = r
+        let normalized: Option<Vec<String>> = response
             .get("texts")
             .and_then(Value::as_array)
-            .map(|a| a.iter().map(|t| t.as_str().unwrap_or_default().to_string()).collect())
-            .unwrap_or_default();
-        if out.len() != raw.segments.len() {
-            return Err(AppError::Internal("AI 引擎回傳的段落數不符".into()));
-        }
-        Ok(versions::dictionary_changes(raw, &out))
-    })
-    .await
+            .and_then(|a| a.iter().map(|t| t.as_str().map(str::to_string)).collect());
+        return normalized
+            .filter(|a| a.len() == texts.len())
+            .ok_or_else(|| AppError::Internal("AI 引擎回傳的預覽文字格式不正確".into()));
+    }
+    let dictionary = crate::textnorm::Dictionary::from_rules(rules);
+    Ok(texts
+        .iter()
+        .map(|text| {
+            let convert = convert && !matches!(crate::textnorm::script_language(text), Some("ja" | "ko"));
+            crate::textnorm::normalize(text, &dictionary, convert)
+        })
+        .collect())
 }
 
 /// Returns the new current version; the one before is kept.

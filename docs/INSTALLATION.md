@@ -13,7 +13,14 @@
 | 網路 | 辨識時需要 | 安裝 AI 引擎與下載模型時需要，之後不需要 |
 | 其他 | 語音辨識服務的帳號與 API 金鑰（依音訊長度付費） | — |
 
-雲端模式目前使用 AssemblyAI。價格約每小時音訊 $0.21，講者分離另加 $0.02，有字典關鍵詞時另加 $0.05（2026-12-16 [官方定價](https://www.assemblyai.com/pricing)，以服務商帳單為準）。每次上傳前，程式會顯示預估金額。
+雲端模式可選以下服務（價格為 2026-12-16 官方定價，以服務商帳單為準）。每次上傳前，程式會顯示預估金額。
+
+| 服務 | 每小時音訊 | 講者分離 | 備註 |
+|---|---|---|---|
+| [AssemblyAI](https://www.assemblyai.com/pricing)（推薦） | 約 $0.21，講者分離另加 $0.02 | 有 | 有字典關鍵詞時另加 $0.05 |
+| [Deepgram](https://deepgram.com/pricing) | 約 $0.26（中英夾雜用多語模式，約 $0.31） | 有 | 有字典關鍵詞時另加約 $0.08 |
+| [ElevenLabs](https://elevenlabs.io/pricing/api) | 約 $0.20 | 有（最多 32 位） | 有字典關鍵詞時另加 $0.05 |
+| OpenAI 相容端點（OpenAI、Groq、自架 Whisper 伺服器） | 依服務；可自行填入價格以顯示預估 | 沒有，整份逐字稿只有一位講者 | 不能重跑講者分離 |
 
 ## 安裝步驟
 
@@ -34,7 +41,7 @@
 
 **語音辨識服務**：
 
-1. 到 [AssemblyAI](https://www.assemblyai.com/dashboard/api-keys) 註冊或登入，建立 API 金鑰。
+1. 選擇服務（預設 AssemblyAI），到該服務的網站註冊或登入並建立 API 金鑰：[AssemblyAI](https://www.assemblyai.com/dashboard/api-keys)、[Deepgram](https://console.deepgram.com/)、[ElevenLabs](https://elevenlabs.io/app/settings/api-keys)。選 OpenAI 相容端點時，先填 API 位址與模型名稱並儲存。
 2. 回到程式貼上金鑰，按「驗證並儲存」。程式會先測試金鑰可以使用才儲存。金鑰只存在 Windows 認證管理員。
 
 **摘要方式（選用）**：設定一個雲端模型（OpenAI 相容或 Anthropic 端點，自備 API 金鑰），或登入 ChatGPT 方案（實驗功能）。略過的話，仍可之後在「模型管理」設定，或改用本機 Ollama。
@@ -108,7 +115,8 @@
 | 狀況 | 處理方式 |
 |---|---|
 | 雲端辨識顯示金鑰錯誤或額度不足 | 到服務商的網站確認金鑰與帳戶餘額，在「設定」→「AI 處理方式」重新貼上金鑰，再按工作的「重試」。 |
-| 雲端辨識連不上 | 公司網路若擋下 api.assemblyai.com，需請 IT 開放，或改用本機模式。 |
+| 雲端辨識連不上 | 公司網路若擋下服務的網址（api.assemblyai.com、api.deepgram.com、api.elevenlabs.io 或你設定的端點），需請 IT 開放，或改用本機模式。 |
+| 雲端辨識失敗，但本機已有語音模型 | 在會議頁按「改用本機辨識」，用同樣的設定在這台電腦上重新辨識。 |
 | AI 引擎安裝失敗 | 檢查網路與磁碟空間後按「重試」。公司網路若擋下 pypi.org、download.pytorch.org 或 github.com，需請 IT 開放，或改在其他網路安裝。 |
 | 「磁碟空間不足」 | 清出空間後再試一次；已下載的部分會保留。 |
 | 相容性測試顯示 CUDA 無法使用 | 更新 NVIDIA 驅動到支援 CUDA 12.8 以上的版本（R570 以上），重新啟動程式後再測。仍無法使用時會改用 CPU。 |

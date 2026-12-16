@@ -354,6 +354,28 @@ src-tauri/src/cloud_asr/
 - 第 5.4 節提到「OpenAI 相容端點不提供重新講者分離」，留到第 1b 階段加入該服務商時處理。
 - 單段重新辨識跟著全域模式走，不看那場會議當初用哪種方式辨識。
 
+### 第 1b 階段與零碎項目（2026-12-16）
+
+**完成的部分**：
+
+- **服務商介面**：`Provider` 多了同步方式（`synchronous()`、`transcribe()`、`max_upload_bytes()`）。AssemblyAI 維持上傳、送出、輪詢、刪除；其他三家一個請求就拿回結果。`cloud_asr::transcribe_file` 在超過單次上傳上限時切成等長的幾段（上限的 90%），每段用 `encode_range_for_upload` 剪出、送出，再把字詞時間位移回整場的時間軸。HTTP client 加上自己組的 multipart（`Form`）與指定 Content-Type 的原始內容。
+- **Deepgram**：`POST /v1/listen`，nova-3、`smart_format`、`diarize_model=latest`、`mip_opt_out=true`；`zh` 用 `zh-TW`、中英夾雜用 `multi`、自動偵測用 `detect_language`；字典詞彙用重複的 `keyterm`（最多 50 個、每個最多 50 字）。金鑰測試用 `GET /v1/projects`。
+- **ElevenLabs**：`POST /v1/speech-to-text`（multipart），scribe_v3、`diarize`、逐字時間、`num_speakers`（最多 32）、`keyterms`；只取 `type == "word"` 的項目，信心值用 `exp(logprob)`。辨識完成後 `DELETE` 這份逐字稿。金鑰測試用 `GET /v1/user`。
+- **OpenAI 相容端點**：設定 `cloud_asr.openai_compat`（API 位址、模型、單次上傳上限 MB、選填的每小時價格）。要求 https，只有 localhost / 127.0.0.1 / [::1] 可用 http，不接受帳密、查詢字串或片段。送 `verbose_json` 與 segment、word 兩種時間，字典詞彙以「、」串成 `prompt`（最多 200 字）；端點拒絕時改送 `json` 再試。結果優先用 segment，其次 word，最後整段文字當一段。沒有講者分離，整份逐字稿只有一位講者；重跑講者會回 `NO_DIARIZATION`，會議頁的「重跑講者」按鈕也停用。回應的語言可能是英文名稱（"chinese"），`our_language` 多認 ISO 639-3 代碼與英文名稱。
+- **價格**：`pricing.rs` 加入 Deepgram（nova-3 每小時 $0.258，關鍵詞另加 $0.078）、ElevenLabs（$0.20，關鍵詞另加 $0.05）。OpenAI 相容端點沒填價格時 `known = false`，介面只顯示長度不顯示金額，`settings.cloud.estimatedUsd` 存 null。
+- **設定介面**：`CloudAsrProviderPanel` 加上服務商下拉選單、各家說明與取得金鑰的連結；選 OpenAI 相容端點時先填端點設定才能輸入金鑰，並說明本機伺服器金鑰隨便填一個字即可。
+- **改用本機辨識**：雲端辨識失敗（錯誤碼 `CLOUD_ASR*`）且本機已有語音模型時，會議頁顯示「改用本機辨識」。新指令 `meeting_transcribe_locally` 讀出失敗作業的設定、把 engine 改成 local 後重新排入；重跑講者的作業不適用。
+- **會議頁的自動摘要**：把新增會議頁的自動摘要選項（模型群組、範本、詳細程度、雲端同意對話框）抽成 `AutoSummaryOptions` 元件，會議頁的「開始辨識」也能選辨識完自動摘要。
+- **文件**：PRIVACY 的連線表與「雲端語音辨識」一節列出四種服務與各自的保存方式；INSTALLATION 加上服務比較表與取得金鑰的連結；README 更新功能與架構說明。
+
+**和計畫不同的地方**：
+
+- 長錄音切成等長的幾段，沒有找靜音點切。切點附近的字可能被切斷或重複辨識。
+- 測試資料是依各家文件的回應格式手寫的，不是真實回應（第 0 階段的實測還沒做）。
+- ElevenLabs 的 `secondary_language_codes` 沒有用；中英夾雜只送 `zh`。
+- Deepgram 的價格表只記單語價格；中英夾雜走多語模式（每小時 $0.312），預估會偏低。
+- 都還沒有用真實金鑰實際測過。
+
 ---
 
 ## 參考資料（2026-12 搜尋）

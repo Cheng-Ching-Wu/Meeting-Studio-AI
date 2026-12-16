@@ -185,6 +185,8 @@ export const ipc = {
   meetingImportParts: (request: ImportPartsRequest) => call<JobView>("meeting_import_parts", { request }),
   meetingImport: (request: ImportRequest) => call<ImportResult>("meeting_import", { request }),
   /** Queue recognition for a meeting without a transcript (a finished recording). */
+  /** Queues a failed cloud transcription again on this computer, with the same options. */
+  meetingTranscribeLocally: (jobId: string) => call<JobView>("meeting_transcribe_locally", { jobId }),
   meetingTranscribe: (meetingId: string, options: TranscribeOptions) =>
     call<JobView>("meeting_transcribe", { meetingId, options }),
   meetingsList: (limit?: number) => call<MeetingSummary[]>("meetings_list", { limit }),

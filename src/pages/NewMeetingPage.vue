@@ -7,13 +7,13 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "vue-sonner";
 import { AlertTriangle, ArrowDown, ArrowUp, FileAudio, Loader2, Upload, X } from "@lucide/vue";
+import AutoSummaryOptions from "@/components/meeting/AutoSummaryOptions.vue";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatBytes, formatClock } from "@/lib/format";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import {
@@ -24,14 +24,13 @@ import {
   parseTags,
   speakerHint,
   speakerProblem,
-  SUMMARY_DETAIL_LABEL,
   titleFromFile,
   today,
   type SpeakerMode,
 } from "@/lib/meetings";
 import { useModelsStore } from "@/stores/models";
 import { formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
-import type { AudioInspection, ChatGptModel, CloudSummaryModel, MeetingLanguage, SummaryDetailLevel, SummaryTemplate } from "@/types/backend";
+import type { AudioInspection, MeetingLanguage } from "@/types/backend";
 
 const router = useRouter();
 const models = useModelsStore();
@@ -162,8 +161,6 @@ let unlisten: UnlistenFn | null = null;
 onMounted(async () => {
   models.start();
   if (!inTauri()) return;
-  void loadTemplates();
-  void loadCloudSummary();
   void cloudAsr.refresh().catch(() => {});
   unlisten = await getCurrentWebview().onDragDropEvent((e) => {
     const p = e.payload;
@@ -188,62 +185,7 @@ const speakerFields = () => [speakerCount.value ?? null, speakerMin.value ?? nul
 const tagsText = ref("");
 const device = ref<"default" | "cuda" | "cpu">("default");
 const automaticSummary = ref(false);
-const summaryModel = ref("");
-const summaryTemplates = ref<SummaryTemplate[]>([]);
-const summaryTemplateId = ref("");
-const templateError = ref<string | null>(null);
-const summaryDetail = ref<SummaryDetailLevel>("standard");
-async function loadTemplates() {
-  templateError.value = null;
-  try {
-    const list = await ipc.templatesList();
-    summaryTemplates.value = list;
-    summaryTemplateId.value = (list.find((template) => template.isDefault) ?? list[0])?.id ?? "";
-  } catch (e) {
-    templateError.value = e instanceof IpcError ? e.message : "無法讀取摘要範本";
-  }
-}
-watch(summaryTemplateId, (id) => {
-  const template = summaryTemplates.value.find((item) => item.id === id);
-  if (template) summaryDetail.value = template.detailLevel;
-});
-// Automatic summaries run on a local Ollama model, a cloud model with a key, or a
-// ChatGPT plan (docs/CLOUD_DEFAULT_PLAN.md 4.4). A cloud one sends the transcript
-// without the per-summary confirmation, so it needs the consent first.
-const cloudSummaryModels = ref<CloudSummaryModel[]>([]);
-const chatgptSummaryModels = ref<ChatGptModel[]>([]);
-const summaryConsent = ref(false);
-async function loadCloudSummary() {
-  const [cloud, chatgpt, settings] = await Promise.all([
-    ipc.cloudModelsList().catch(() => [] as CloudSummaryModel[]),
-    ipc.chatgptModels().catch(() => [] as ChatGptModel[]),
-    ipc.settingsGetAll().catch(() => ({}) as Record<string, unknown>),
-  ]);
-  cloudSummaryModels.value = cloud.filter((model) => model.hasKey);
-  chatgptSummaryModels.value = chatgpt;
-  summaryConsent.value = settings["cloud_summary.auto_consent"] === true;
-}
-const summaryGroups = computed(() => [
-  { label: "本機 Ollama", models: models.summaryModels.map((m) => ({ id: m.id, name: m.name })) },
-  { label: "雲端", models: cloudSummaryModels.value.map((m) => ({ id: m.id, name: m.name })) },
-  { label: "ChatGPT 方案（實驗功能）", models: chatgptSummaryModels.value.map((m) => ({ id: m.id, name: m.name })) },
-].filter((group) => group.models.length));
-const summaryChoices = computed(() => summaryGroups.value.flatMap((group) => group.models));
-const chosenSummary = computed(() => {
-  if (summaryChoices.value.some((model) => model.id === summaryModel.value)) return summaryModel.value;
-  // Without a local model running, the first cloud choice; in cloud mode, cloud first.
-  const local = models.summaryModels.some((m) => m.id === models.defaultSummaryId) ? models.defaultSummaryId : "";
-  const cloud = cloudSummaryModels.value[0]?.id ?? chatgptSummaryModels.value[0]?.id ?? "";
-  return (cloudAsr.cloudMode ? cloud || local : local || cloud) || "";
-});
-const cloudSummaryChosen = computed(() =>
-  automaticSummary.value && !!chosenSummary.value && !models.summaryModels.some((m) => m.id === chosenSummary.value),
-);
-const summaryServiceName = computed(() => {
-  const id = chosenSummary.value;
-  if (chatgptSummaryModels.value.some((m) => m.id === id)) return "ChatGPT";
-  return cloudSummaryModels.value.find((m) => m.id === id)?.name ?? "雲端模型";
-});
+const autoSummaryOptions = ref<InstanceType<typeof AutoSummaryOptions> | null>(null);
 
 const asrModels = computed(() => models.models.filter((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
 const asrModel = ref<string>("");
@@ -271,8 +213,7 @@ const blocker = computed(() => {
   if (useCloud.value && !cloudAsr.configured) return "雲端語音辨識還沒有 API 金鑰，請到系統設定填入";
   if (!useCloud.value && !asrModels.value.length) return "還沒有可用的語音辨識模型";
   if (speakerError.value) return speakerError.value;
-  if (automaticSummary.value && !chosenSummary.value) return "自動摘要需要本機 Ollama 模型，或已設定的雲端模型、ChatGPT 方案";
-  if (automaticSummary.value && !summaryTemplateId.value) return templateError.value ?? "正在讀取摘要範本";
+  if (autoSummaryOptions.value?.problem) return autoSummaryOptions.value.problem;
   if (merging.value) {
     if (files.value.length > 50) return "一場會議最多可合併 50 個音檔";
     if (files.value.some((f) => f.state === "error")) return "請移除無法讀取的音檔";
@@ -285,29 +226,14 @@ const blocker = computed(() => {
 
 // The first upload (or every upload, if so set) is confirmed in a dialog.
 const confirming = ref(false);
-const summaryConsentOpen = ref(false);
 async function requestStart() {
   if (blocker.value || busy.value) return;
-  if (cloudSummaryChosen.value && !summaryConsent.value) {
-    summaryConsentOpen.value = true;
-    return;
-  }
+  if ((await autoSummaryOptions.value?.ensureConsent()) === false) return;
   if (useCloud.value && cloudAsr.needsConfirm) {
     confirming.value = true;
     return;
   }
   await start();
-}
-async function agreeSummaryConsent() {
-  try {
-    await ipc.settingsSet("cloud_summary.auto_consent", true);
-  } catch (e) {
-    toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
-    return;
-  }
-  summaryConsent.value = true;
-  summaryConsentOpen.value = false;
-  await requestStart();
 }
 async function confirmUpload() {
   confirming.value = false;
@@ -323,9 +249,7 @@ async function start() {
   if (blocker.value || busy.value) return;
   busy.value = true;
   const tags = parseTags(tagsText.value);
-  const autoSummary = automaticSummary.value ? {
-    modelId: chosenSummary.value, detailLevel: summaryDetail.value, templateId: summaryTemplateId.value || undefined,
-  } : undefined;
+  const autoSummary = autoSummaryOptions.value?.options();
   const options = {
     tags,
     language: language.value,
@@ -631,57 +555,13 @@ function describe(i: AudioInspection): string {
         </div>
       </section>
 
-      <section aria-labelledby="auto-summary-title" class="flex flex-col gap-3 border-t border-border pt-4">
-        <div class="flex items-start gap-3">
-          <Switch id="auto-summary" v-model="automaticSummary" :disabled="busy" aria-describedby="auto-summary-description" />
-          <div>
-            <Label id="auto-summary-title" for="auto-summary">辨識完成後自動產生摘要</Label>
-            <p id="auto-summary-description" class="mt-1 text-xs text-muted-foreground">
-              套用到這次匯入的所有音訊。<template v-if="cloudSummaryChosen">辨識完成後會直接把逐字稿送到 {{ summaryServiceName }} 產生摘要，不再逐次確認。</template>
-            </p>
-          </div>
-        </div>
-        <div v-if="automaticSummary && summaryChoices.length" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div class="flex flex-col gap-1.5">
-            <Label for="auto-summary-model" class="text-xs">摘要模型</Label>
-            <Select :model-value="chosenSummary" :disabled="busy" @update:model-value="summaryModel = String($event)">
-              <SelectTrigger id="auto-summary-model" class="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup v-for="group in summaryGroups" :key="group.label">
-                  <SelectLabel>{{ group.label }}</SelectLabel>
-                  <SelectItem v-for="model in group.models" :key="model.id" :value="model.id">{{ model.name }}</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
-          <div v-if="summaryTemplates.length" class="flex flex-col gap-1.5">
-            <Label for="auto-summary-template" class="text-xs">摘要範本</Label>
-            <Select v-model="summaryTemplateId" :disabled="busy">
-              <SelectTrigger id="auto-summary-template" class="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="item in summaryTemplates" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div class="flex flex-col gap-1.5">
-            <Label for="auto-summary-detail" class="text-xs">詳細程度</Label>
-            <Select v-model="summaryDetail" :disabled="busy">
-              <SelectTrigger id="auto-summary-detail" class="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="(label, level) in SUMMARY_DETAIL_LABEL" :key="level" :value="level">{{ label }}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div v-else-if="automaticSummary" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span>請在模型管理設定雲端摘要模型或 ChatGPT 方案，或啟動 Ollama 並安裝摘要模型。</span>
-          <Button variant="outline" size="sm" :disabled="models.loading" @click="models.refresh(); loadCloudSummary()">重新檢查</Button>
-        </div>
-        <div v-if="automaticSummary && templateError" class="flex items-center gap-2">
-          <p class="text-xs text-destructive" role="alert">{{ templateError }}</p>
-          <Button variant="outline" size="sm" @click="loadTemplates">重新讀取範本</Button>
-        </div>
-      </section>
+      <AutoSummaryOptions
+        ref="autoSummaryOptions"
+        v-model="automaticSummary"
+        class="border-t border-border pt-4"
+        :disabled="busy"
+        scope="套用到這次匯入的所有音訊。"
+      />
 
       <div class="flex flex-wrap items-center justify-end gap-3">
         <span v-if="blocker" class="text-xs text-muted-foreground">{{ blocker }}</span>
@@ -692,25 +572,6 @@ function describe(i: AudioInspection): string {
         </Button>
       </div>
     </div>
-
-    <Dialog v-model:open="summaryConsentOpen">
-      <DialogContent class="max-w-md">
-        <DialogHeader>
-          <DialogTitle>自動把逐字稿送去摘要？</DialogTitle>
-          <DialogDescription>
-            辨識完成後，逐字稿會直接送到 {{ summaryServiceName }} 產生摘要，不會再逐次確認要送出的內容。
-          </DialogDescription>
-        </DialogHeader>
-        <ul class="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
-          <li>這個同意之後也適用於其他使用雲端模型的自動摘要。</li>
-          <li>不想自動送出的話，請關閉自動摘要，或改選本機 Ollama 模型；之後可在會議頁手動產生摘要。</li>
-        </ul>
-        <DialogFooter>
-          <Button variant="outline" @click="summaryConsentOpen = false">取消</Button>
-          <Button @click="agreeSummaryConsent">同意並繼續</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
 
     <Dialog :open="confirming" @update:open="(open) => { if (!open) confirming = false; }">
       <DialogContent>

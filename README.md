@@ -6,7 +6,7 @@
 
 - **匯入或錄音**：匯入常見音訊、影片檔，或同時錄下麥克風與電腦播放的聲音（線上會議的對方）。
 - **逐字稿**：兩種處理方式擇一，也可以每場會議各自選擇。
-  - 雲端：上傳到 AssemblyAI 辨識與分離講者，依音訊長度付費，不需要顯示卡或下載模型。
+  - 雲端：上傳到 AssemblyAI、Deepgram、ElevenLabs 或 OpenAI 相容端點辨識（前三者可分離講者），依音訊長度付費，不需要顯示卡或下載模型。
   - 本機：Whisper 語音辨識、字詞時間對齊、pyannote 講者分離，免費、不連網。
   - 兩種都會自動轉成繁體中文並套用你的專有名詞字典。
 - **編輯**：邊聽邊改，拆分、合併、改講者、調時間，全部可以復原；保留版本記錄。
@@ -22,7 +22,7 @@
 |---|---|---|
 | 需要 | Windows 10／11 64 位元、網路、語音辨識服務的 API 金鑰 | Windows 10／11 64 位元、8 GB 記憶體（建議 16 GB）、15 GB 以上可用空間；建議 6 GB 以上顯示記憶體的 NVIDIA 顯示卡 |
 | 第一次設定 | 貼上 API 金鑰 | 安裝 AI 引擎（下載約 3–4 GB）與模型，之後不需要網路 |
-| 費用 | 依音訊長度向服務商付費（AssemblyAI 約每小時 $0.21 起） | 免費 |
+| 費用 | 依音訊長度向服務商付費（每小時約 $0.20–0.31，依服務而定） | 免費 |
 
 ## 隱私
 
@@ -54,7 +54,7 @@
 |---|---|---|
 | 介面 | Vue 3、TypeScript、Tailwind、shadcn-vue、Pinia | `src/` |
 | 應用程式 | Rust、Tauri 2、SQLite（FTS5） | `src-tauri/` |
-| 雲端辨識 | AssemblyAI REST API，在 Rust 端上傳、輪詢並組成逐字稿 | `src-tauri/src/cloud_asr/` |
+| 雲端辨識 | AssemblyAI（上傳後輪詢）、Deepgram、ElevenLabs、OpenAI 相容端點（同步回應，超過上限切段上傳）的 REST API，在 Rust 端組成逐字稿 | `src-tauri/src/cloud_asr/` |
 | AI 引擎（本機模式） | Python 子行程（stdin/stdout JSON lines）：faster-whisper、WhisperX 對齊、pyannote.audio、OpenCC | `engine/` |
 | 音訊 | FFmpeg CLI | 安裝檔內附 |
 | 摘要 | Ollama（使用者另外安裝）、OpenAI 相容／Anthropic 端點、ChatGPT 方案 | `src-tauri/src/summaries/` |

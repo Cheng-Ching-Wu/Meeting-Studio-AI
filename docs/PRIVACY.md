@@ -2,7 +2,7 @@
 
 Meeting Studio AI 有兩種處理方式，在「設定」→「AI 處理方式」切換：
 
-- **雲端（新安裝的預設）**：錄音上傳到你選的語音辨識服務（目前是 AssemblyAI），用你自己的 API 金鑰辨識與分離講者。不需要下載 AI 引擎或模型。
+- **雲端（新安裝的預設）**：錄音上傳到你選的語音辨識服務（AssemblyAI、Deepgram、ElevenLabs，或你設定的 OpenAI 相容端點），用你自己的 API 金鑰辨識與分離講者。不需要下載 AI 引擎或模型。
 - **本機**：語音辨識、對齊與講者分離都在你的電腦上執行，錄音不離開這台電腦。
 
 已經完成首次設定的使用者升級後維持本機，不會突然開始上傳。錄音、匯入與編輯一律在本機進行。摘要可以用本機 Ollama、你設定的雲端模型或 ChatGPT 方案。本程式沒有帳號、雲端同步、使用統計或遙測。
@@ -34,10 +34,10 @@ Meeting Studio AI 有兩種處理方式，在「設定」→「AI 處理方式�
 |---|---|---|
 | 檢查更新（啟動時一次，可在「設定」→「更新」關閉；或按「檢查更新」） | github.com（本專案的發布頁）與它的下載 CDN | 一般的 HTTPS 請求，取得最新版本號；不含任何會議資料或識別資訊 |
 | 下載並安裝更新（你按下按鈕時） | github.com 與它的下載 CDN | 下載請求。安裝前會驗證更新檔的簽章，不符就不安裝 |
-| 測試語音辨識服務的金鑰 | api.assemblyai.com | API 金鑰 |
-| 雲端語音辨識（開始辨識；開啟自動辨識並同意後，錄完也會自動進行） | api.assemblyai.com | API 金鑰、壓縮後的會議音訊（16 kHz 單聲道 Opus）、語言設定、講者人數提示、字典中的關鍵詞 |
-| 雲端單段重新辨識 | api.assemblyai.com | API 金鑰、那一段的音訊、語言設定、字典中的關鍵詞 |
-| 雲端辨識完成或取消後 | api.assemblyai.com | 要求刪除這次的辨識結果 |
+| 測試語音辨識服務的金鑰 | 你選的服務：api.assemblyai.com、api.deepgram.com、api.elevenlabs.io，或你設定的 OpenAI 相容端點 | API 金鑰 |
+| 雲端語音辨識（開始辨識；開啟自動辨識並同意後，錄完也會自動進行） | 同上，只連你選的那一個 | API 金鑰、壓縮後的會議音訊（16 kHz 單聲道 Opus）、語言設定、講者人數提示、字典中的關鍵詞（OpenAI 相容端點是當作提示詞送出，不送講者人數） |
+| 雲端單段重新辨識 | 同上 | API 金鑰、那一段的音訊、語言設定、字典中的關鍵詞 |
+| 雲端辨識完成或取消後（AssemblyAI、ElevenLabs） | api.assemblyai.com、api.elevenlabs.io | 要求刪除這次的辨識結果 |
 | 安裝 AI 引擎（只有本機模式，按下安裝時） | pypi.org、files.pythonhosted.org、download.pytorch.org、download-r2.pytorch.org、github.com（Python 執行環境） | 一般的檔案下載請求 |
 | 下載語音模型 | huggingface.co 與它的下載 CDN | 下載請求；需要授權的模型會附上你的 Hugging Face Token |
 | 驗證 Hugging Face Token | huggingface.co | 你的 Token |
@@ -57,9 +57,14 @@ Meeting Studio AI 有兩種處理方式，在「設定」→「AI 處理方式�
 - 每次上傳前會顯示要上傳到哪裡與預估金額。預設只有第一次需要確認，之後只顯示提示；可以在「AI 處理方式」改成每次都確認。
 - 錄完自動辨識在雲端模式下要另外同意一次。沒同意的話，錄完會先停在會議頁，按「開始辨識」才上傳。
 - 單段重新辨識會上傳那一段。雲端辨識的會議改講者人數時，會把整場重新上傳辨識。兩者都會另外計費，對話框會先說明。
-- 辨識完成或取消後，程式會要求服務刪除這次的辨識結果。上傳的音檔由服務自動刪除（AssemblyAI 為 24–48 小時內）。
+- 各服務的保存方式不同：
+  - AssemblyAI：辨識完成或取消後，程式會要求刪除辨識結果；上傳的音檔由服務在 24–48 小時內自動刪除。
+  - Deepgram：請求時加上不參與模型改進計畫的參數（`mip_opt_out`），依 Deepgram 說明，音訊只在處理期間保存。Deepgram 沒有刪除 API，程式不另外要求刪除。
+  - ElevenLabs：辨識完成後，程式會要求刪除這份逐字稿。
+  - OpenAI 相容端點：依你設定的服務政策；程式不另外要求刪除。
+- 長錄音超過服務的單次上傳上限時（ElevenLabs、OpenAI 相容端點），會切成幾段依序上傳。
 - 金額是依內建價格表估算，實際以服務商帳單為準。
-- 服務商如何保存資料、是否用於訓練模型，以其政策為準：[AssemblyAI 資料保存與模型訓練](https://www.assemblyai.com/docs/data-retention-and-model-training)。
+- 服務商如何保存資料、是否用於訓練模型，以其政策為準：[AssemblyAI 資料保存與模型訓練](https://www.assemblyai.com/docs/data-retention-and-model-training)、[Deepgram 模型改進計畫](https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program)、[ElevenLabs 隱私權政策](https://elevenlabs.io/privacy-policy)。
 
 ### AI 引擎不連網
 

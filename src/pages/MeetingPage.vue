@@ -12,6 +12,7 @@ import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
 import VersionsDialog from "@/components/meeting/VersionsDialog.vue";
 import ApplyDictionaryDialog from "@/components/meeting/ApplyDictionaryDialog.vue";
 import RetranscribeDialog from "@/components/meeting/RetranscribeDialog.vue";
+import AutoSummaryOptions from "@/components/meeting/AutoSummaryOptions.vue";
 import RediarizeDialog from "@/components/meeting/RediarizeDialog.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
 import TranscriptToolbar from "@/components/meeting/TranscriptToolbar.vue";
@@ -135,11 +136,28 @@ onMounted(() => models.start());
 const cloudAsr = useCloudAsrStore();
 onMounted(() => void cloudAsr.refresh().catch(() => {}));
 // Follows the processing mode: cloud needs a key, local a downloaded model.
-const asrReady = computed(() =>
-  cloudAsr.cloudMode
-    ? cloudAsr.configured
-    : models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")),
-);
+const localAsrReady = computed(() => models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
+const asrReady = computed(() => (cloudAsr.cloudMode ? cloudAsr.configured : localAsrReady.value));
+// A failed cloud recognition can run again on this computer with the same options.
+const canRunLocally = computed(() => {
+  const j = job.value;
+  return !!j && j.status === "failed" && !!j.errorCode?.startsWith("CLOUD_ASR") && localAsrReady.value;
+});
+const switchingLocal = ref(false);
+async function transcribeLocally() {
+  const j = job.value;
+  if (!j || switchingLocal.value) return;
+  switchingLocal.value = true;
+  try {
+    await ipc.meetingTranscribeLocally(j.id);
+    await jobs.refresh();
+    toast.success("已改用本機辨識", { description: "辨識在背景進行，完成時會通知。" });
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : "無法改用本機辨識");
+  } finally {
+    switchingLocal.value = false;
+  }
+}
 const uploadNotice = computed(() => {
   const name = cloudAsr.provider?.name ?? "雲端服務";
   const ms = meeting.value?.durationMs;
@@ -148,7 +166,10 @@ const uploadNotice = computed(() => {
   return `將上傳到 ${name}（約 ${formatClock(ms)}${usd === null ? "" : `，預估 ${formatUsd(usd)}，以服務商帳單為準`}）`;
 });
 const confirmingUpload = ref(false);
-function requestTranscription() {
+const startSummary = ref(false);
+const startSummaryOptions = ref<InstanceType<typeof AutoSummaryOptions> | null>(null);
+async function requestTranscription() {
+  if ((await startSummaryOptions.value?.ensureConsent()) === false) return;
   if (cloudAsr.cloudMode && cloudAsr.needsConfirm) confirmingUpload.value = true;
   else void startTranscription();
 }
@@ -172,13 +193,17 @@ async function startTranscription() {
   if (!m || starting.value || startProblem.value || !asrReady.value) return;
   starting.value = true;
   try {
+    const autoSummary = startSummaryOptions.value?.options();
     await ipc.meetingTranscribe(m.id, {
       language: startLanguage.value,
       speakers: speakerHint(startSpeakerMode.value, startSpeakerCount.value ?? null, null, null),
+      autoSummary,
     });
     m.transcriptStatus = "queued";
     await jobs.refresh();
-    toast.success("已加入辨識佇列", { description: "辨識在背景進行，完成時會通知。" });
+    toast.success("已加入辨識佇列", {
+      description: autoSummary ? "辨識完成後會自動排入摘要作業。" : "辨識在背景進行，完成時會通知。",
+    });
   } catch (e) {
     toast.error(e instanceof IpcError ? e.message : "無法開始辨識");
   } finally {
@@ -611,6 +636,8 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
 
 // -- what to show -------------------------------------------------------------
 const settings = computed(() => meeting.value?.version?.settings ?? null);
+// The OpenAI-compatible endpoint has no speaker separation to run again.
+const noDiarization = computed(() => settings.value?.engine === "cloud" && settings.value?.provider === "openai_compat");
 const warnings = computed(() => settings.value?.warnings ?? []);
 const LANGUAGE_LABEL: Record<string, string> = { zh: "中文", en: "英文", ja: "日文", ko: "韓文", "zh-en": "中英混合", auto: "自動偵測" };
 const runInfo = computed(() => {
@@ -678,7 +705,13 @@ const runInfo = computed(() => {
         <Skeleton v-else-if="loading" class="h-7 w-64" />
       </div>
       <div v-if="transcript && workspaceView === 'transcript'" class="flex shrink-0 items-center gap-1">
-        <Button variant="ghost" size="sm" :disabled="!!(job && isActive(job))" @click="rediarizeDialog = true">
+        <Button
+          variant="ghost"
+          size="sm"
+          :disabled="!!(job && isActive(job)) || noDiarization"
+          :title="noDiarization ? '這場會議用 OpenAI 相容端點辨識，那個服務沒有講者分離' : undefined"
+          @click="rediarizeDialog = true"
+        >
           <Users class="size-4" aria-hidden="true" />重跑講者
         </Button>
         <Button variant="ghost" size="sm" @click="dictionaryDialog = true">
@@ -766,8 +799,16 @@ const runInfo = computed(() => {
           下載一個。
         </p>
         <p v-else-if="startProblem" role="alert" class="text-xs text-destructive">{{ startProblem }}</p>
+        <AutoSummaryOptions
+          ref="startSummaryOptions"
+          v-model="startSummary"
+          class="border-t border-border pt-4"
+          :disabled="starting"
+          scope="套用到這場會議。"
+        />
+        <p v-if="startSummaryOptions?.problem" class="text-xs text-muted-foreground">{{ startSummaryOptions.problem }}</p>
         <div class="flex justify-end">
-          <Button size="sm" :disabled="starting || !!startProblem || !asrReady" @click="requestTranscription">
+          <Button size="sm" :disabled="starting || !!startProblem || !asrReady || !!startSummaryOptions?.problem" @click="requestTranscription">
             <Loader2 v-if="starting" class="size-4 animate-spin" aria-hidden="true" />
             開始辨識
           </Button>
@@ -799,8 +840,13 @@ const runInfo = computed(() => {
       </template>
       <template v-else-if="job && ['failed', 'cancelled', 'interrupted'].includes(job.status)">
         <p v-if="job.errorMessage && job.status !== 'cancelled'" role="alert" class="text-sm text-destructive">{{ job.errorMessage }}</p>
-        <p class="text-xs text-muted-foreground">重試時會接續已完成的部分。</p>
-        <div class="flex justify-end">
+        <p class="text-xs text-muted-foreground">
+          重試時會接續已完成的部分。<template v-if="canRunLocally">也可以改用這台電腦上的模型辨識，不再上傳。</template>
+        </p>
+        <div class="flex justify-end gap-2">
+          <Button v-if="canRunLocally" variant="outline" size="sm" :disabled="switchingLocal" @click="transcribeLocally">
+            <Loader2 v-if="switchingLocal" class="size-3.5 animate-spin" aria-hidden="true" />改用本機辨識
+          </Button>
           <Button variant="outline" size="sm" @click="jobs.retry(job)">
             <RotateCcw class="size-3.5" aria-hidden="true" />重試
           </Button>

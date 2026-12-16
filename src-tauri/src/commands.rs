@@ -525,6 +525,33 @@ pub async fn meeting_transcribe(
     blocking("排入辨識", move || queue_transcription(&db, &jobs, &meeting_id, options)).await
 }
 
+/// After a cloud recognition failed: recognise the meeting on this computer
+/// instead, with the failed job's settings.
+#[tauri::command]
+pub async fn meeting_transcribe_locally(state: State<'_, AppState>, job_id: String) -> AppResult<JobView> {
+    let (db, jobs) = (state.db.clone(), state.jobs.clone());
+    blocking("改用本機辨識", move || {
+        let (meeting_id, params): (String, String) = db
+            .with(|c| {
+                Ok(rusqlite::OptionalExtension::optional(c.query_row(
+                    "SELECT meeting_id, params_json FROM processing_jobs
+                     WHERE id = ?1 AND kind = 'transcribe' AND status = 'failed' AND meeting_id IS NOT NULL",
+                    [&job_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ))?)
+            })?
+            .ok_or_else(|| AppError::NotFound("這個失敗的辨識作業".into()))?;
+        let mut options: meetings::TranscribeOptions =
+            serde_json::from_str(&params).map_err(|_| AppError::InvalidInput("這個作業的辨識設定無法沿用，請重新開始辨識".into()))?;
+        if options.rediarize {
+            return Err(AppError::InvalidInput("重跑講者分離的作業不能改用本機辨識".into()));
+        }
+        options.engine = Some("local".into());
+        queue_transcription(&db, &jobs, &meeting_id, options)
+    })
+    .await
+}
+
 fn queue_transcription(
     db: &std::sync::Arc<crate::db::Db>,
     jobs: &std::sync::Arc<crate::jobs::JobQueue>,

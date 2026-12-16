@@ -261,6 +261,8 @@ export interface CloudAsrPrice {
   /** When the price was read (YYYY-MM-DD). */
   asOf: string;
   source: string;
+  /** False for an OpenAI-compatible endpoint without a price: only the length is shown. */
+  known: boolean;
 }
 
 export interface CloudAsrProvider {
@@ -268,6 +270,19 @@ export interface CloudAsrProvider {
   name: string;
   hasKey: boolean;
   price: CloudAsrPrice;
+  /** Separates speakers (the OpenAI-compatible endpoint does not). */
+  diarization: boolean;
+}
+
+/** An OpenAI-compatible `/audio/transcriptions` endpoint (OpenAI, Groq, a local Whisper server). */
+export interface CloudAsrCompat {
+  /** The API base, e.g. `https://api.openai.com/v1`. */
+  endpoint: string;
+  model: string;
+  /** Upload limit per request; longer recordings are sent in pieces. */
+  maxMb: number;
+  /** What an hour costs, for the estimate; unknown when null. */
+  perHour: number | null;
 }
 
 export interface CloudAsrStatus {
@@ -284,6 +299,8 @@ export interface CloudAsrStatus {
   autoTranscribe: boolean;
   /** The user agreed that those recordings upload without a confirmation (cloud mode only). */
   autoConsent: boolean;
+  /** The OpenAI-compatible endpoint's settings, once entered. */
+  compat: CloudAsrCompat | null;
 }
 
 export interface JobView {

@@ -271,6 +271,7 @@ pub fn run() {
             commands::cloud_asr_status,
             commands::cloud_asr_set_key,
             commands::cloud_asr_test,
+            commands::cloud_asr_set_compat,
             commands::cloud_asr_delete_key,
             commands::jobs_list,
             commands::job_cancel,

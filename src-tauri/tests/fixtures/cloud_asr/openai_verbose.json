@@ -1,0 +1,43 @@
+{
+  "task": "transcribe",
+  "language": "chinese",
+  "duration": 5.2,
+  "text": "大家好，我們開始開會。好的。",
+  "segments": [
+    {
+      "id": 0,
+      "seek": 0,
+      "start": 0.0,
+      "end": 2.8,
+      "text": " 大家好，我們開始開會。",
+      "tokens": [
+        1
+      ],
+      "temperature": 0.0,
+      "avg_logprob": -0.2,
+      "compression_ratio": 1.1,
+      "no_speech_prob": 0.01
+    },
+    {
+      "id": 1,
+      "seek": 0,
+      "start": 3.1,
+      "end": 4.0,
+      "text": " 好的。",
+      "tokens": [
+        2
+      ],
+      "temperature": 0.0,
+      "avg_logprob": -0.3,
+      "compression_ratio": 1.0,
+      "no_speech_prob": 0.02
+    }
+  ],
+  "words": [
+    {
+      "word": "大家好",
+      "start": 0.0,
+      "end": 0.6
+    }
+  ]
+}

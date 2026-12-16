@@ -8,7 +8,10 @@
 
 pub mod assemble;
 pub mod assemblyai;
+pub mod deepgram;
+pub mod elevenlabs;
 mod http;
+pub mod openai_compat;
 pub mod pricing;
 
 use std::path::Path;
@@ -37,27 +40,44 @@ pub const AUTO_TRANSCRIBE_KEY: &str = "recording.auto_transcribe";
 const ONBOARDED_KEY: &str = "onboarding.completed";
 /// Setting: which provider cloud transcription uses.
 pub const PROVIDER_KEY: &str = "cloud_asr.provider";
+/// Setting: the OpenAI-compatible endpoint ([`CompatConfig`]).
+pub const COMPAT_KEY: &str = "cloud_asr.openai_compat";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderId {
     #[serde(rename = "assemblyai")]
     AssemblyAi,
+    Deepgram,
+    #[serde(rename = "elevenlabs")]
+    ElevenLabs,
+    OpenaiCompat,
 }
 
 impl ProviderId {
-    pub const ALL: &[ProviderId] = &[ProviderId::AssemblyAi];
+    pub const ALL: &[ProviderId] = &[ProviderId::AssemblyAi, ProviderId::Deepgram, ProviderId::ElevenLabs, ProviderId::OpenaiCompat];
 
     pub fn as_str(self) -> &'static str {
         match self {
             ProviderId::AssemblyAi => "assemblyai",
+            ProviderId::Deepgram => "deepgram",
+            ProviderId::ElevenLabs => "elevenlabs",
+            ProviderId::OpenaiCompat => "openai_compat",
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             ProviderId::AssemblyAi => "AssemblyAI",
+            ProviderId::Deepgram => "Deepgram",
+            ProviderId::ElevenLabs => "ElevenLabs",
+            ProviderId::OpenaiCompat => "OpenAI 相容端點",
         }
+    }
+
+    /// Separates speakers. Without it the whole transcript is one speaker.
+    pub fn diarization(self) -> bool {
+        self != ProviderId::OpenaiCompat
     }
 
     pub fn parse(s: &str) -> AppResult<Self> {
@@ -157,7 +177,74 @@ pub enum Poll {
 }
 
 /// What every provider can do; the pipeline only talks to this.
+/// An OpenAI-compatible `/audio/transcriptions` endpoint the user sets up
+/// (OpenAI, Groq, a local Whisper server). No speaker separation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompatConfig {
+    /// The API base, e.g. `https://api.openai.com/v1`.
+    pub endpoint: String,
+    pub model: String,
+    /// Upload limit per request; longer recordings are sent in pieces.
+    #[serde(default = "default_max_mb")]
+    pub max_mb: u64,
+    /// What an hour costs, for the estimate; unknown when absent.
+    #[serde(default)]
+    pub per_hour: Option<f64>,
+}
+
+fn default_max_mb() -> u64 {
+    25
+}
+
+impl CompatConfig {
+    pub fn validate(&self) -> AppResult<()> {
+        let url = url::Url::parse(self.endpoint.trim()).map_err(|_| AppError::InvalidInput("端點網址格式不正確".into()))?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if !(url.scheme() == "https" || (url.scheme() == "http" && local)) {
+            return Err(AppError::InvalidInput("端點網址需要使用 https（本機伺服器可用 http）".into()));
+        }
+        if url.query().is_some() || url.fragment().is_some() || !url.username().is_empty() {
+            return Err(AppError::InvalidInput("端點網址只能包含主機與路徑".into()));
+        }
+        let model = self.model.trim();
+        if model.is_empty() || model.len() > 128 || model.chars().any(char::is_control) {
+            return Err(AppError::InvalidInput("請填寫模型名稱".into()));
+        }
+        if !(1..=1000).contains(&self.max_mb) {
+            return Err(AppError::InvalidInput("單檔上限需在 1–1000 MB 之間".into()));
+        }
+        if self.per_hour.is_some_and(|p| !(0.0..=100.0).contains(&p)) {
+            return Err(AppError::InvalidInput("每小時價格需在 0–100 美元之間".into()));
+        }
+        Ok(())
+    }
+
+    /// The base without a trailing slash.
+    pub fn base(&self) -> String {
+        self.endpoint.trim().trim_end_matches('/').to_string()
+    }
+}
+
+pub fn compat_config(c: &Connection) -> AppResult<Option<CompatConfig>> {
+    Ok(settings::get(c, COMPAT_KEY)?.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 pub trait Provider {
+    /// Answers in the request that sends the audio (`transcribe`), instead
+    /// of upload → submit → poll.
+    fn synchronous(&self) -> bool {
+        false
+    }
+    /// Recognise a compressed file in one request (synchronous providers).
+    /// `duration_ms` times a result that comes back without times.
+    fn transcribe(&self, _file: &Path, _request: &Request, _duration_ms: u64, _cancel: &AtomicBool) -> AppResult<Recognition> {
+        Err(AppError::Internal("這個服務需要先上傳再查詢結果".into()))
+    }
+    /// Bytes one request may carry; larger inputs are sent in pieces.
+    fn max_upload_bytes(&self) -> Option<u64> {
+        None
+    }
     /// Upload the compressed input; returns a handle for `submit`.
     fn upload(&self, file: &Path, cancel: &AtomicBool) -> AppResult<String>;
     /// Start recognising an upload; returns the provider's job id.
@@ -187,21 +274,113 @@ impl Provider for assemblyai::AssemblyAi {
     }
 }
 
+/// Providers that answer in one request implement only `transcribe`.
+macro_rules! synchronous_provider {
+    ($t:ty) => {
+        impl Provider for $t {
+            fn synchronous(&self) -> bool {
+                true
+            }
+            fn transcribe(&self, file: &Path, request: &Request, duration_ms: u64, cancel: &AtomicBool) -> AppResult<Recognition> {
+                <$t>::transcribe(self, file, request, duration_ms, cancel)
+            }
+            fn max_upload_bytes(&self) -> Option<u64> {
+                <$t>::max_upload_bytes(self)
+            }
+            fn upload(&self, _: &Path, _: &AtomicBool) -> AppResult<String> {
+                Err(AppError::Internal("這個服務不需要先上傳".into()))
+            }
+            fn submit(&self, _: &str, _: &Request, _: &AtomicBool) -> AppResult<String> {
+                Err(AppError::Internal("這個服務不需要先上傳".into()))
+            }
+            fn poll(&self, _: &str, _: &AtomicBool) -> AppResult<Poll> {
+                Err(AppError::Internal("這個服務不需要查詢結果".into()))
+            }
+            fn delete(&self, _: &str) -> AppResult<()> {
+                Ok(())
+            }
+            fn test(&self) -> AppResult<()> {
+                <$t>::test(self)
+            }
+        }
+    };
+}
+synchronous_provider!(deepgram::Deepgram);
+synchronous_provider!(elevenlabs::ElevenLabs);
+synchronous_provider!(openai_compat::OpenaiCompat);
+
 /// A client with `key`; `timeout` bounds each request (uploads need most).
-pub fn open_with_key(provider: ProviderId, key: &str, timeout: Duration) -> AppResult<Box<dyn Provider>> {
+/// The OpenAI-compatible endpoint also needs its settings.
+pub fn open_with_key(provider: ProviderId, key: &str, timeout: Duration, compat: Option<&CompatConfig>) -> AppResult<Box<dyn Provider>> {
     let key = key.trim();
     if key.is_empty() || key.len() > 512 || key.chars().any(char::is_control) {
         return Err(http::auth_error(provider));
     }
     Ok(match provider {
         ProviderId::AssemblyAi => Box::new(assemblyai::AssemblyAi::new(key, timeout)?),
+        ProviderId::Deepgram => Box::new(deepgram::Deepgram::new(key, timeout)?),
+        ProviderId::ElevenLabs => Box::new(elevenlabs::ElevenLabs::new(key, timeout)?),
+        ProviderId::OpenaiCompat => {
+            let config = compat.ok_or_else(compat_missing)?;
+            config.validate()?;
+            Box::new(openai_compat::OpenaiCompat::new(key, timeout, config)?)
+        }
     })
 }
 
+fn compat_missing() -> AppError {
+    AppError::coded("CLOUD_ASR_SETUP", "請先在「AI 處理方式」填寫 OpenAI 相容端點的網址與模型")
+}
+
 /// A client with the key stored in Windows Credential Manager.
-pub fn open(provider: ProviderId, timeout: Duration) -> AppResult<Box<dyn Provider>> {
+pub fn open(provider: ProviderId, timeout: Duration, compat: Option<&CompatConfig>) -> AppResult<Box<dyn Provider>> {
     let key = crate::credentials::asr_key(provider.as_str())?.ok_or_else(|| http::auth_error(provider))?;
-    open_with_key(provider, &key, timeout)
+    open_with_key(provider, &key, timeout, compat)
+}
+
+/// Recognise a compressed recording with a synchronous provider: in one
+/// request, or in equal pieces when it is over the provider's upload limit
+/// (each piece cut from `compressed` with FFmpeg, its times shifted back).
+pub fn transcribe_file(
+    provider: &dyn Provider,
+    ffmpeg_dir: &Path,
+    compressed: &Path,
+    duration_ms: u64,
+    request: &Request,
+    cancel: &AtomicBool,
+) -> AppResult<Recognition> {
+    let bytes = std::fs::metadata(compressed)?.len();
+    let limit = provider.max_upload_bytes().unwrap_or(u64::MAX);
+    if bytes <= limit || duration_ms == 0 {
+        return provider.transcribe(compressed, request, duration_ms, cancel);
+    }
+    let pieces = pieces(duration_ms, bytes, limit);
+    tracing::info!(pieces = pieces.len(), bytes, limit, "cloud transcription in pieces");
+    let mut merged: Option<Recognition> = None;
+    for (index, (start, end)) in pieces.into_iter().enumerate() {
+        http::check_cancelled(cancel)?;
+        let piece = compressed.with_file_name(format!("cloud_piece_{index}.ogg"));
+        let result = crate::ffmpeg::encode_range_for_upload(ffmpeg_dir, compressed, &piece, start as i64, end as i64, cancel)
+            .and_then(|()| provider.transcribe(&piece, request, end - start, cancel));
+        let _ = std::fs::remove_file(&piece);
+        let mut part = result?;
+        for w in &mut part.words {
+            w.start_ms += start;
+            w.end_ms += start;
+        }
+        match merged.as_mut() {
+            None => merged = Some(Recognition { audio_ms: Some(duration_ms), ..part }),
+            Some(all) => all.words.extend(part.words),
+        }
+    }
+    merged.ok_or_else(|| AppError::Internal("沒有可上傳的音訊".into()))
+}
+
+/// Equal stretches small enough for `limit`, with a tenth to spare.
+fn pieces(duration_ms: u64, bytes: u64, limit: u64) -> Vec<(u64, u64)> {
+    let count = (bytes as f64 / (limit as f64 * 0.9)).ceil().max(1.0) as u64;
+    let length = duration_ms.div_ceil(count);
+    (0..count).map(|i| (i * length, ((i + 1) * length).min(duration_ms))).filter(|(a, b)| b > a).collect()
 }
 
 pub fn has_key(provider: ProviderId) -> AppResult<bool> {
@@ -214,9 +393,12 @@ pub use http::wait;
 pub fn our_language(code: Option<&str>) -> Option<String> {
     let code = code?.to_ascii_lowercase();
     let base = code.split(['_', '-']).next().unwrap_or_default();
+    // ISO 639-1, 639-3 (ElevenLabs) and English names (Whisper's verbose_json).
     Some(match base {
-        "zh" | "yue" | "cmn" => "zh",
-        "en" | "ja" | "ko" => base,
+        "zh" | "yue" | "cmn" | "zho" | "chinese" | "mandarin" | "cantonese" => "zh",
+        "en" | "eng" | "english" => "en",
+        "ja" | "jpn" | "japanese" => "ja",
+        "ko" | "kor" | "korean" => "ko",
         _ => return Some(code),
     }
     .to_string())
@@ -232,7 +414,40 @@ mod tests {
         assert_eq!(our_language(Some("en_us")).as_deref(), Some("en"));
         assert_eq!(our_language(Some("yue")).as_deref(), Some("zh"));
         assert_eq!(our_language(Some("de")).as_deref(), Some("de"));
+        assert_eq!(our_language(Some("zho")).as_deref(), Some("zh"));
+        assert_eq!(our_language(Some("Chinese")).as_deref(), Some("zh"));
+        assert_eq!(our_language(Some("japanese")).as_deref(), Some("ja"));
+        assert_eq!(our_language(Some("kor")).as_deref(), Some("ko"));
         assert_eq!(our_language(None), None);
+    }
+
+    #[test]
+    fn long_inputs_split_into_equal_pieces_under_the_limit() {
+        assert_eq!(pieces(60_000, 10, 100), vec![(0, 60_000)]);
+        // 50 MB against 25 MB (22.5 usable): three pieces.
+        let p = pieces(7_200_000, 50_000_000, 25_000_000);
+        assert_eq!(p, vec![(0, 2_400_000), (2_400_000, 4_800_000), (4_800_000, 7_200_000)]);
+        assert_eq!(pieces(10_001, 300, 100).last().unwrap().1, 10_001);
+    }
+
+    #[test]
+    fn compat_settings_are_checked() {
+        let ok = CompatConfig { endpoint: "https://api.openai.com/v1/".into(), model: "whisper-1".into(), max_mb: 25, per_hour: Some(0.36) };
+        ok.validate().unwrap();
+        assert_eq!(ok.base(), "https://api.openai.com/v1");
+        let local = CompatConfig { endpoint: "http://127.0.0.1:8000/v1".into(), ..ok.clone() };
+        local.validate().unwrap();
+        for bad in [
+            CompatConfig { endpoint: "http://example.com/v1".into(), ..ok.clone() },
+            CompatConfig { endpoint: "https://a.test/v1?x=1".into(), ..ok.clone() },
+            CompatConfig { model: " ".into(), ..ok.clone() },
+            CompatConfig { max_mb: 0, ..ok.clone() },
+            CompatConfig { per_hour: Some(-1.0), ..ok.clone() },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        let defaults: CompatConfig = serde_json::from_value(serde_json::json!({ "endpoint": "https://x.test/v1", "model": "m" })).unwrap();
+        assert_eq!((defaults.max_mb, defaults.per_hour), (25, None));
     }
 
     #[test]

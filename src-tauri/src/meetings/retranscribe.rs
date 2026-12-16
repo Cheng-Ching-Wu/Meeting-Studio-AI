@@ -176,15 +176,24 @@ pub fn run_cloud(p: &Pipeline, meeting_id: &str, segment_id: &str, language: &st
     let name = provider_id.name();
     let provider = match &p.cloud {
         Some(open) => open(provider_id)?,
-        None => cloud_asr::open(provider_id, Duration::from_secs(120))?,
+        None => {
+            let compat = p.db.with(|c| cloud_asr::compat_config(c))?;
+            cloud_asr::open(provider_id, Duration::from_secs(120), compat.as_ref())?
+        }
     };
     let cancel = AtomicBool::new(false);
     let clip = input.with_file_name(format!("retranscribe-{}.ogg", db::new_id()));
     let ffmpeg_dir = ffmpeg::require(p.resource_dir.as_deref())?;
     ffmpeg::encode_range_for_upload(&ffmpeg_dir, &input, &clip, t.start_ms, t.end_ms, &cancel)?;
+    let request = cloud_asr::Request { language: language.to_string(), keyterms: dict.prompt_terms.clone(), ..Default::default() };
+    if provider.synchronous() {
+        let length = (t.end_ms - t.start_ms) as u64;
+        let result = cloud_asr::transcribe_file(provider.as_ref(), &ffmpeg_dir, &clip, length, &request, &cancel);
+        let _ = std::fs::remove_file(&clip);
+        return Ok(preview(meeting_id, segment_id, &t, &dict, result?));
+    }
     let upload = provider.upload(&clip, &cancel);
     let _ = std::fs::remove_file(&clip);
-    let request = cloud_asr::Request { language: language.to_string(), keyterms: dict.prompt_terms.clone(), ..Default::default() };
     let job = provider.submit(&upload?, &request, &cancel)?;
     let deadline = Instant::now() + Duration::from_secs(300);
     let recognition = loop {
@@ -209,19 +218,24 @@ pub fn run_cloud(p: &Pipeline, meeting_id: &str, segment_id: &str, language: &st
     if let Err(e) = provider.delete(&job) {
         tracing::warn!(provider = provider_id.as_str(), code = e.code(), "could not delete the cloud segment transcript");
     }
+    Ok(preview(meeting_id, segment_id, &t, &dict, recognition))
+}
+
+/// A cloud recognition of the segment's stretch, as the preview.
+fn preview(meeting_id: &str, segment_id: &str, t: &Target, dict: &Dictionary, recognition: cloud_asr::Recognition) -> RetranscribePreview {
     let (file, _) = cloud_asr::assemble::assemble(&recognition, &crate::textnorm::Dictionary::from_rules(&dict.rules));
     let segments = from_assembled(file.segments, t.start_ms, t.end_ms);
     let model_id = super::pipeline::cloud_model_id(&recognition);
-    tracing::info!(meeting = %meeting_id, model = model_id, language, segments = segments.len(), "segment re-recognised in the cloud");
-    Ok(RetranscribePreview {
-        version_id: t.version_id,
+    tracing::info!(meeting = %meeting_id, model = model_id, segments = segments.len(), "segment re-recognised in the cloud");
+    RetranscribePreview {
+        version_id: t.version_id.clone(),
         segment_id: segment_id.to_string(),
         start_ms: t.start_ms,
         end_ms: t.end_ms,
         language: cloud_asr::our_language(recognition.language.as_deref()),
         model_id,
         segments,
-    })
+    }
 }
 
 /// Assembled cloud segments, timed from the start of the clip, as segments of the meeting.

@@ -458,98 +458,125 @@ impl Pipeline {
             // Uploads are the slowest request: allow ~20 KB/s plus a margin.
             let provider = match &self.cloud {
                 Some(open) => open(provider_id)?,
-                None => cloud_asr::open(provider_id, Duration::from_secs(300 + duration_ms / 1000 / 5))?,
-            };
-            let state = cp.cloud.get_or_insert(CloudState { provider: provider_id, upload: None, job_id: None }).clone();
-            let job_id = match state.job_id {
-                Some(id) => id,
                 None => {
-                    let upload = match state.upload {
-                        Some(upload) => upload,
-                        None => {
-                            let (offset, weight) = cloud_span("cloud_upload");
-                            ctx.progress("cloud_compress", Some(offset));
-                            let dir = ffmpeg::require(self.resource_dir.as_deref())?;
-                            let mut progress = |p: f64| ctx.progress("cloud_compress", Some(offset + weight * 0.3 * p));
-                            ffmpeg::encode_for_upload(&dir, &f.input, &f.cloud_audio, cp.duration_ms, ctx.cancel_flag(), &mut progress)?;
-                            ctx.progress("cloud_upload", Some(offset + weight * 0.3));
-                            let bytes = std::fs::metadata(&f.cloud_audio)?.len();
-                            let upload = provider.upload(&f.cloud_audio, ctx.cancel_flag())?;
-                            tracing::info!(provider = provider_id.as_str(), bytes, "cloud transcription upload done");
-                            let _ = std::fs::remove_file(&f.cloud_audio);
-                            if let Some(s) = cp.cloud.as_mut() {
-                                s.upload = Some(upload.clone());
-                            }
-                            save(cp)?;
-                            upload
-                        }
-                    };
-                    let keyterms = self.db.with(|c| Dictionary::load(c))?.prompt_terms;
-                    let request = cloud_asr::Request { language: opts.language.clone(), speakers: opts.speakers, keyterms };
-                    let id = match provider.submit(&upload, &request, ctx.cancel_flag()) {
-                        Ok(id) => id,
-                        Err(e) => {
-                            // An upload the provider no longer accepts (expired,
-                            // another project's key) is uploaded again next time.
-                            if e.code() == "CLOUD_ASR_REJECTED" {
-                                cp.cloud = None;
-                                save(cp)?;
-                            }
-                            return Err(e);
-                        }
-                    };
-                    if let Some(s) = cp.cloud.as_mut() {
-                        s.job_id = Some(id.clone());
-                    }
-                    save(cp)?;
-                    id
+                    let compat = self.db.with(|c| cloud_asr::compat_config(c))?;
+                    cloud_asr::open(provider_id, Duration::from_secs(300 + duration_ms / 1000 / 5), compat.as_ref())?
                 }
             };
-
-            let (offset, weight) = cloud_span("cloud_wait");
-            ctx.progress("cloud_wait", Some(offset));
             let started = Instant::now();
-            // Providers take a fraction of real time; the bar creeps toward
-            // 95 % of that estimate and the deadline only catches a stuck job.
-            let expected = Duration::from_secs((duration_ms / 1000 / 5).max(30));
-            let deadline = started + Duration::from_secs(1800 + duration_ms / 1000 * 3);
-            let recognition = loop {
-                let polled = provider.poll(&job_id, ctx.cancel_flag());
-                match polled {
-                    Ok(Poll::Pending) => {}
-                    Ok(Poll::Done(r)) => break r,
-                    Ok(Poll::Failed(message)) => {
-                        tracing::warn!(provider = provider_id.as_str(), message_len = message.len(), "cloud transcription failed");
-                        cp.cloud = None;
+            let recognition = if provider.synchronous() {
+                // One request carries the audio and brings the transcript back;
+                // an interrupted job simply sends it again.
+                cp.cloud = Some(CloudState { provider: provider_id, upload: None, job_id: None });
+                save(cp)?;
+                let (offset, weight) = cloud_span("cloud_upload");
+                ctx.progress("cloud_compress", Some(offset));
+                let dir = ffmpeg::require(self.resource_dir.as_deref())?;
+                let mut progress = |p: f64| ctx.progress("cloud_compress", Some(offset + weight * 0.3 * p));
+                ffmpeg::encode_for_upload(&dir, &f.input, &f.cloud_audio, cp.duration_ms, ctx.cancel_flag(), &mut progress)?;
+                ctx.progress("cloud_wait", Some(cloud_span("cloud_wait").0));
+                let keyterms = self.db.with(|c| Dictionary::load(c))?.prompt_terms;
+                let request = cloud_asr::Request { language: opts.language.clone(), speakers: opts.speakers, keyterms };
+                let result = cloud_asr::transcribe_file(provider.as_ref(), &dir, &f.cloud_audio, duration_ms, &request, ctx.cancel_flag());
+                let _ = std::fs::remove_file(&f.cloud_audio);
+                if result.is_err() {
+                    cp.cloud = None;
+                    let _ = save(cp);
+                }
+                result?
+            } else {
+                let state = cp.cloud.get_or_insert(CloudState { provider: provider_id, upload: None, job_id: None }).clone();
+                let job_id = match state.job_id {
+                    Some(id) => id,
+                    None => {
+                        let upload = match state.upload {
+                            Some(upload) => upload,
+                            None => {
+                                let (offset, weight) = cloud_span("cloud_upload");
+                                ctx.progress("cloud_compress", Some(offset));
+                                let dir = ffmpeg::require(self.resource_dir.as_deref())?;
+                                let mut progress = |p: f64| ctx.progress("cloud_compress", Some(offset + weight * 0.3 * p));
+                                ffmpeg::encode_for_upload(&dir, &f.input, &f.cloud_audio, cp.duration_ms, ctx.cancel_flag(), &mut progress)?;
+                                ctx.progress("cloud_upload", Some(offset + weight * 0.3));
+                                let bytes = std::fs::metadata(&f.cloud_audio)?.len();
+                                let upload = provider.upload(&f.cloud_audio, ctx.cancel_flag())?;
+                                tracing::info!(provider = provider_id.as_str(), bytes, "cloud transcription upload done");
+                                let _ = std::fs::remove_file(&f.cloud_audio);
+                                if let Some(s) = cp.cloud.as_mut() {
+                                    s.upload = Some(upload.clone());
+                                }
+                                save(cp)?;
+                                upload
+                            }
+                        };
+                        let keyterms = self.db.with(|c| Dictionary::load(c))?.prompt_terms;
+                        let request = cloud_asr::Request { language: opts.language.clone(), speakers: opts.speakers, keyterms };
+                        let id = match provider.submit(&upload, &request, ctx.cancel_flag()) {
+                            Ok(id) => id,
+                            Err(e) => {
+                                // An upload the provider no longer accepts (expired,
+                                // another project's key) is uploaded again next time.
+                                if e.code() == "CLOUD_ASR_REJECTED" {
+                                    cp.cloud = None;
+                                    save(cp)?;
+                                }
+                                return Err(e);
+                            }
+                        };
+                        if let Some(s) = cp.cloud.as_mut() {
+                            s.job_id = Some(id.clone());
+                        }
                         save(cp)?;
-                        return Err(AppError::coded("CLOUD_ASR_FAILED", format!("{name} 無法辨識這個音檔，請確認檔案有人聲，或稍後再試")));
+                        id
                     }
-                    Err(e) if e.code() == "CANCELLED" => {
+                };
+
+                let (offset, weight) = cloud_span("cloud_wait");
+                ctx.progress("cloud_wait", Some(offset));
+                let started_wait = Instant::now();
+                // Providers take a fraction of real time; the bar creeps toward
+                // 95 % of that estimate and the deadline only catches a stuck job.
+                let expected = Duration::from_secs((duration_ms / 1000 / 5).max(30));
+                let deadline = started_wait + Duration::from_secs(1800 + duration_ms / 1000 * 3);
+                let recognition = loop {
+                    let polled = provider.poll(&job_id, ctx.cancel_flag());
+                    match polled {
+                        Ok(Poll::Pending) => {}
+                        Ok(Poll::Done(r)) => break r,
+                        Ok(Poll::Failed(message)) => {
+                            tracing::warn!(provider = provider_id.as_str(), message_len = message.len(), "cloud transcription failed");
+                            cp.cloud = None;
+                            save(cp)?;
+                            return Err(AppError::coded("CLOUD_ASR_FAILED", format!("{name} 無法辨識這個音檔，請確認檔案有人聲，或稍後再試")));
+                        }
+                        Err(e) if e.code() == "CANCELLED" => {
+                            let _ = provider.delete(&job_id);
+                            cp.cloud = None;
+                            let _ = save(cp);
+                            return Err(e);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                    if Instant::now() > deadline {
+                        return Err(AppError::coded("CLOUD_ASR_TIMEOUT", format!("{name} 處理時間過長，請稍後按「重試」繼續等待結果")));
+                    }
+                    let frac = (started_wait.elapsed().as_secs_f64() / expected.as_secs_f64()).min(0.95);
+                    ctx.progress("cloud_wait", Some(offset + weight * frac));
+                    let interval = if started_wait.elapsed() < Duration::from_secs(60) { 3 } else { 10 };
+                    if let Err(e) = cloud_asr::wait(Duration::from_secs(interval), ctx.cancel_flag()) {
                         let _ = provider.delete(&job_id);
                         cp.cloud = None;
                         let _ = save(cp);
                         return Err(e);
                     }
-                    Err(e) => return Err(e),
+                };
+                // The result is ours now; nothing needs to stay with the provider.
+                if let Err(e) = provider.delete(&job_id) {
+                    tracing::warn!(provider = provider_id.as_str(), code = e.code(), "could not delete the cloud transcript");
                 }
-                if Instant::now() > deadline {
-                    return Err(AppError::coded("CLOUD_ASR_TIMEOUT", format!("{name} 處理時間過長，請稍後按「重試」繼續等待結果")));
-                }
-                let frac = (started.elapsed().as_secs_f64() / expected.as_secs_f64()).min(0.95);
-                ctx.progress("cloud_wait", Some(offset + weight * frac));
-                let interval = if started.elapsed() < Duration::from_secs(60) { 3 } else { 10 };
-                if let Err(e) = cloud_asr::wait(Duration::from_secs(interval), ctx.cancel_flag()) {
-                    let _ = provider.delete(&job_id);
-                    cp.cloud = None;
-                    let _ = save(cp);
-                    return Err(e);
-                }
+                recognition
             };
             std::fs::write(&f.cloud, serde_json::to_vec(&recognition).map_err(|e| AppError::Internal(e.to_string()))?)?;
-            // The result is ours now; nothing needs to stay with the provider.
-            if let Err(e) = provider.delete(&job_id) {
-                tracing::warn!(provider = provider_id.as_str(), code = e.code(), "could not delete the cloud transcript");
-            }
             if recognition.words.is_empty() {
                 cp.warn("NO_SPEECH", "沒有偵測到可辨識的語音");
             }
@@ -586,10 +613,11 @@ impl Pipeline {
         // What the job cost by the built-in table; the provider's bill decides.
         let keyterms = !self.db.with(|c| Dictionary::load(c))?.prompt_terms.is_empty();
         let audio_ms = recognition.audio_ms.or(cp.duration_ms).unwrap_or(0);
-        let estimate = json!({
-            "usd": (cloud_asr::pricing::estimate(provider_id, audio_ms, keyterms) * 10_000.0).round() / 10_000.0,
-            "asOf": cloud_asr::pricing::price(provider_id).as_of,
-        });
+        let price = self.db.with(|c| cloud_asr::pricing::price_for(c, provider_id))?;
+        let estimate = match cloud_asr::pricing::estimate(&price, audio_ms, keyterms) {
+            Some(usd) => json!({ "usd": (usd * 10_000.0).round() / 10_000.0, "asOf": price.as_of }),
+            None => Value::Null,
+        };
         let extra = json!({ "engine": "cloud", "provider": provider_id.as_str(), "device": Value::Null, "estimatedCost": estimate });
         self.commit(ctx, meeting_id, opts, f, cp, detected, asr_id, extra, cloud_span("save").0)
     }
@@ -900,6 +928,9 @@ impl Pipeline {
         let language = settings.pointer("/language/requested").and_then(Value::as_str).unwrap_or("auto").to_string();
         let channel = settings.get("channel").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
         if settings.get("engine").and_then(Value::as_str) == Some("cloud") {
+            if settings.get("provider").and_then(Value::as_str) == Some(cloud_asr::ProviderId::OpenaiCompat.as_str()) {
+                return Err(AppError::coded("NO_DIARIZATION", "這場會議用 OpenAI 相容端點辨識，那個服務沒有講者分離"));
+            }
             let opts = TranscribeOptions {
                 language,
                 speakers,

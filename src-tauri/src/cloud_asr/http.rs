@@ -26,6 +26,62 @@ pub enum Body<'a> {
     None,
     Json(&'a Value),
     Bytes(&'a [u8]),
+    /// Bytes with their own content type (an audio file sent as the body).
+    Typed(&'a [u8], &'a str),
+    Form(&'a Form),
+}
+
+/// A `multipart/form-data` body, built in memory (uploads are compressed,
+/// so they stay small).
+pub struct Form {
+    boundary: String,
+    body: Vec<u8>,
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        Form { boundary: format!("MeetingStudio{}", crate::db::new_id().replace('-', "")), body: Vec::new() }
+    }
+}
+
+impl Form {
+    fn head(&mut self, name: &str, file: Option<(&str, &str)>) {
+        let name = name.replace(['"', '\r', '\n'], "");
+        self.body.extend_from_slice(format!("--{}\r\nContent-Disposition: form-data; name=\"{name}\"", self.boundary).as_bytes());
+        if let Some((filename, content_type)) = file {
+            self.body.extend_from_slice(format!("; filename=\"{filename}\"\r\nContent-Type: {content_type}").as_bytes());
+        }
+        self.body.extend_from_slice(b"\r\n\r\n");
+    }
+
+    pub fn text(mut self, name: &str, value: &str) -> Self {
+        self.head(name, None);
+        self.body.extend_from_slice(value.as_bytes());
+        self.body.extend_from_slice(b"\r\n");
+        self
+    }
+
+    pub fn file(mut self, name: &str, filename: &str, content_type: &str, bytes: &[u8]) -> Self {
+        self.head(name, Some((filename, content_type)));
+        self.body.extend_from_slice(bytes);
+        self.body.extend_from_slice(b"\r\n");
+        self
+    }
+
+    fn content_type(&self) -> String {
+        format!("multipart/form-data; boundary={}", self.boundary)
+    }
+
+    #[cfg(test)]
+    pub fn bytes_for_test(&self) -> Vec<u8> {
+        self.bytes()
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = self.body.clone();
+        out.extend_from_slice(format!("--{}--\r\n", self.boundary).as_bytes());
+        out
+    }
 }
 
 impl Client {
@@ -93,6 +149,12 @@ impl Client {
             ("POST", Body::Json(v)) => self.agent.post(url).header(auth.0, auth.1).send_json(v),
             ("POST", Body::Bytes(b)) => {
                 self.agent.post(url).header(auth.0, auth.1).header("content-type", "application/octet-stream").send(*b)
+            }
+            ("POST", Body::Typed(b, content_type)) => {
+                self.agent.post(url).header(auth.0, auth.1).header("content-type", *content_type).send(*b)
+            }
+            ("POST", Body::Form(form)) => {
+                self.agent.post(url).header(auth.0, auth.1).header("content-type", form.content_type()).send(&form.bytes()[..])
             }
             ("POST", Body::None) => self.agent.post(url).header(auth.0, auth.1).send_empty(),
             _ => return Err(AppError::Internal(format!("unsupported method {method}"))),
@@ -169,5 +231,21 @@ fn status_error(provider: ProviderId, status: u16, data: Option<&Value>) -> AppE
         429 => AppError::coded("CLOUD_ASR_BUSY", format!("{name} 的請求次數已達上限，請稍後再試")),
         500..=599 => AppError::coded("CLOUD_ASR_UNAVAILABLE", format!("{name} 暫時無法使用，請稍後再試")),
         _ => AppError::coded("CLOUD_ASR_REJECTED", format!("{name} 拒絕了這個請求（HTTP {status}）")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_form_has_its_parts_and_the_closing_boundary() {
+        let form = Form::default().text("model", "whisper-1").file("file", "a.ogg", "audio/ogg", b"OGG");
+        let body = String::from_utf8(form.bytes()).unwrap();
+        let b = &form.boundary;
+        assert!(form.content_type().ends_with(b.as_str()));
+        assert!(body.starts_with(&format!("--{b}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n")));
+        assert!(body.contains("name=\"file\"; filename=\"a.ogg\"\r\nContent-Type: audio/ogg\r\n\r\nOGG\r\n"));
+        assert!(body.ends_with(&format!("--{b}--\r\n")));
     }
 }

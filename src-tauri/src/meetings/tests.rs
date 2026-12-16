@@ -1016,7 +1016,10 @@ impl crate::cloud_asr::Provider for Arc<FakeCloud> {
 
 /// Imports a 2 s tone and transcribes it with `fake` in cloud mode; returns
 /// the job and the meeting.
-fn cloud_run(fake: Arc<FakeCloud>) -> Option<(crate::jobs::JobView, String, Arc<Db>, AppPaths, tempfile::TempDir)> {
+fn cloud_run<P>(fake: P) -> Option<(crate::jobs::JobView, String, Arc<Db>, AppPaths, tempfile::TempDir)>
+where
+    P: crate::cloud_asr::Provider + Clone + Send + Sync + 'static,
+{
     let (ffmpeg, _) = crate::ffmpeg::locate(None)?;
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(dir.path().join("data"));
@@ -1129,6 +1132,89 @@ fn cloud_meetings_redo_segments_and_speakers_in_the_cloud() {
     assert!(!opts.rediarize);
     assert_eq!(opts.language, "zh-en");
     assert_eq!(opts.speakers, SpeakerHint::Exact { count: 2 });
+}
+
+/// A provider that answers in the request (like Deepgram), with a tiny
+/// upload limit so a 2 s recording goes in pieces.
+#[derive(Default)]
+struct FakeSync {
+    pieces: std::sync::Mutex<Vec<u64>>,
+}
+
+impl crate::cloud_asr::Provider for Arc<FakeSync> {
+    fn synchronous(&self) -> bool {
+        true
+    }
+    fn max_upload_bytes(&self) -> Option<u64> {
+        Some(1500)
+    }
+    fn transcribe(
+        &self,
+        file: &Path,
+        _: &crate::cloud_asr::Request,
+        duration_ms: u64,
+        _: &std::sync::atomic::AtomicBool,
+    ) -> AppResult<crate::cloud_asr::Recognition> {
+        use crate::cloud_asr::{ProviderId, Recognition, Word};
+        assert!(std::fs::metadata(file).unwrap().len() > 0);
+        let mut pieces = self.pieces.lock().unwrap();
+        pieces.push(duration_ms);
+        let n = pieces.len();
+        Ok(Recognition {
+            provider: ProviderId::Deepgram,
+            model: Some("nova-3".into()),
+            language: Some("zh-TW".into()),
+            audio_ms: Some(duration_ms),
+            words: vec![Word { text: format!("第{n}段。"), start_ms: 100, end_ms: 400, speaker: Some("0".into()), confidence: None }],
+        })
+    }
+    fn upload(&self, _: &Path, _: &std::sync::atomic::AtomicBool) -> AppResult<String> {
+        unreachable!("synchronous providers do not upload first")
+    }
+    fn submit(&self, _: &str, _: &crate::cloud_asr::Request, _: &std::sync::atomic::AtomicBool) -> AppResult<String> {
+        unreachable!()
+    }
+    fn poll(&self, _: &str, _: &std::sync::atomic::AtomicBool) -> AppResult<crate::cloud_asr::Poll> {
+        unreachable!()
+    }
+    fn delete(&self, _: &str) -> AppResult<()> {
+        Ok(())
+    }
+    fn test(&self) -> AppResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_synchronous_provider_gets_long_input_in_pieces() {
+    let fake = Arc::new(FakeSync::default());
+    let Some((job, meeting, db, paths, _dir)) = cloud_run(fake.clone()) else { return };
+    assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
+    let pieces = fake.pieces.lock().unwrap().clone();
+    assert!(pieces.len() >= 2, "{pieces:?}");
+    assert!((pieces.iter().sum::<u64>() as i64 - 2000).abs() < 50, "{pieces:?}");
+    db.with(|c| {
+        let mut st = c.prepare(
+            "SELECT s.normalized_text, s.start_ms FROM transcript_segments s JOIN transcript_versions v ON v.id = s.version_id
+             WHERE v.meeting_id = ?1 ORDER BY s.seq",
+        )?;
+        let rows: Vec<(String, i64)> = st.query_map([&meeting], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        assert_eq!(rows.len(), pieces.len());
+        assert_eq!(rows[0], ("第1段。".to_string(), 100));
+        // The second piece's word is moved to where that piece starts.
+        assert_eq!(rows[1].1, pieces[0] as i64 + 100);
+        let settings: String = c.query_row(
+            "SELECT settings_json FROM transcript_versions WHERE meeting_id = ?1 AND is_current = 1", [&meeting], |r| r.get(0),
+        )?;
+        let settings: Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(settings["engine"], "cloud");
+        assert_eq!(settings["asrModel"], "deepgram:nova-3");
+        Ok(())
+    })
+    .unwrap();
+    let work = super::work_dir(&paths, &meeting);
+    assert!(std::fs::read_dir(&work).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("cloud_piece_")));
+    assert!(!work.join("cloud_input.ogg").exists());
 }
 
 #[test]

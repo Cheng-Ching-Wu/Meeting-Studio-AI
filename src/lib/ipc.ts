@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CloudAsrCompat,
   CloudAsrStatus,
   AppError,
   AppFolder,
@@ -172,6 +173,8 @@ export const ipc = {
   cloudAsrSetKey: (provider: string, key: string) => call<void>("cloud_asr_set_key", { provider, key }),
   cloudAsrTest: (provider: string) => call<void>("cloud_asr_test", { provider }),
   cloudAsrDeleteKey: (provider: string) => call<void>("cloud_asr_delete_key", { provider }),
+  /** Validates and stores the OpenAI-compatible endpoint's settings. */
+  cloudAsrSetCompat: (config: CloudAsrCompat) => call<void>("cloud_asr_set_compat", { config }),
   jobsList: () => call<JobView[]>("jobs_list"),
   jobCancel: (id: string) => call<void>("job_cancel", { id }),
   jobRetry: (id: string) => call<void>("job_retry", { id }),

@@ -5,11 +5,12 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { inTauri, ipc } from "@/lib/ipc";
-import type { CloudAsrProvider, CloudAsrStatus } from "@/types/backend";
+import type { CloudAsrCompat, CloudAsrProvider, CloudAsrStatus } from "@/types/backend";
 
-/** Estimated cost of `durationMs` of audio, in US dollars. */
-export function estimateUsd(provider: CloudAsrProvider, durationMs: number, keyterms: boolean): number {
+/** Estimated cost of `durationMs` of audio, in US dollars; null when the price is unknown. */
+export function estimateUsd(provider: CloudAsrProvider, durationMs: number, keyterms: boolean): number | null {
   const p = provider.price;
+  if (!p.known) return null;
   const perHour = p.perHour + p.diarizationPerHour + (keyterms ? p.keytermsPerHour : 0);
   return (perHour * durationMs) / 3_600_000;
 }
@@ -36,6 +37,16 @@ export const useCloudAsrStore = defineStore("cloudAsr", () => {
 
   async function setCloud(on: boolean) {
     await ipc.settingsSet("processing.mode", on ? "cloud" : "local");
+    await refresh();
+  }
+
+  async function setProvider(providerId: string) {
+    await ipc.settingsSet("cloud_asr.provider", providerId);
+    await refresh();
+  }
+
+  async function setCompat(config: CloudAsrCompat) {
+    await ipc.cloudAsrSetCompat(config);
     await refresh();
   }
 
@@ -72,7 +83,7 @@ export const useCloudAsrStore = defineStore("cloudAsr", () => {
     await refresh();
   }
 
-  /** Estimated cost with the selected provider, or null before the status is known. */
+  /** Estimated cost with the selected provider, or null before the status is known or without a price. */
   function estimate(durationMs: number): number | null {
     const p = provider.value;
     return p && status.value ? estimateUsd(p, durationMs, status.value.keyterms) : null;
@@ -80,6 +91,6 @@ export const useCloudAsrStore = defineStore("cloudAsr", () => {
 
   return {
     status, provider, cloudMode, configured, ready, needsConfirm, autoUpload, autoWaiting,
-    refresh, setCloud, setKey, deleteKey, setConfirm, markConfirmed, giveAutoConsent, estimate,
+    refresh, setCloud, setProvider, setCompat, setKey, deleteKey, setConfirm, markConfirmed, giveAutoConsent, estimate,
   };
 });

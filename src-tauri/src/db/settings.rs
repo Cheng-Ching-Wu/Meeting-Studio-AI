@@ -24,6 +24,7 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "updates.auto_check",       // bool: look for a new version on GitHub at start (default true)
     "processing.mode",          // "cloud" (new installs) | "local": where new transcriptions run
     "cloud_asr.provider",       // cloud transcription provider id, e.g. "assemblyai"
+    "cloud_asr.openai_compat",  // {endpoint, model, maxMb, perHour?}: the OpenAI-compatible endpoint
     "cloud_asr.confirm",        // "first" (default) | "always": when to ask before an upload
     "cloud_asr.confirmed",      // bool: the first upload has been confirmed
     "cloud_asr.auto_consent",   // bool: finished recordings may upload on their own

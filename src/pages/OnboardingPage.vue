@@ -57,7 +57,10 @@ const steps = computed(() => stepsFor(mode.value));
 const index = ref(0);
 const step = computed<StepId>(() => steps.value[index.value]!.id);
 const last = computed(() => index.value === steps.value.length - 1);
-const cloudHourly = computed(() => (cloud.provider ? formatUsd(estimateUsd(cloud.provider, 3_600_000, false)) : null));
+const cloudHourly = computed(() => {
+  const usd = cloud.provider ? estimateUsd(cloud.provider, 3_600_000, false) : null;
+  return usd === null ? null : formatUsd(usd);
+});
 
 // A cloud summary model with a key, or a signed-in ChatGPT plan.
 const cloudSummary = ref(false);

@@ -321,6 +321,8 @@ pub struct CloudAsrProviderView {
     pub name: &'static str,
     pub has_key: bool,
     pub price: crate::cloud_asr::pricing::Price,
+    /// Separates speakers (the OpenAI-compatible endpoint does not).
+    pub diarization: bool,
 }
 
 #[derive(Serialize)]
@@ -340,13 +342,15 @@ pub struct CloudAsrStatus {
     pub auto_transcribe: bool,
     /// The user agreed that those recordings upload without asking.
     pub auto_consent: bool,
+    /// The OpenAI-compatible endpoint's settings, once entered.
+    pub compat: Option<crate::cloud_asr::CompatConfig>,
 }
 
 /// Cloud transcription setup. Keys never leave the backend.
 #[tauri::command]
 pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus> {
     use crate::cloud_asr::{self, pricing, AUTO_CONSENT_KEY, AUTO_TRANSCRIBE_KEY, CONFIRMED_KEY, CONFIRM_KEY};
-    let (cloud, provider, confirm, confirmed, keyterms, auto_transcribe, auto_consent) = state.db.with(|c| {
+    let (cloud, provider, confirm, confirmed, keyterms, auto_transcribe, auto_consent, compat, prices) = state.db.with(|c| {
         let text = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_str().map(str::to_string)));
         let flag = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_bool()).unwrap_or(false));
         Ok((
@@ -357,24 +361,31 @@ pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus>
             !Dictionary::load(c)?.prompt_terms.is_empty(),
             flag(AUTO_TRANSCRIBE_KEY)?,
             flag(AUTO_CONSENT_KEY)?,
+            cloud_asr::compat_config(c)?,
+            cloud_asr::ProviderId::ALL.iter().map(|p| pricing::price_for(c, *p)).collect::<AppResult<Vec<_>>>()?,
         ))
     })?;
     let providers = cloud_asr::ProviderId::ALL
         .iter()
-        .map(|p| {
-            Ok(CloudAsrProviderView { id: p.as_str(), name: p.name(), has_key: cloud_asr::has_key(*p)?, price: pricing::price(*p) })
+        .zip(prices)
+        .map(|(p, price)| {
+            Ok(CloudAsrProviderView { id: p.as_str(), name: p.name(), has_key: cloud_asr::has_key(*p)?, price, diarization: p.diarization() })
         })
         .collect::<AppResult<Vec<_>>>()?;
-    Ok(CloudAsrStatus { cloud, provider: provider.as_str(), providers, confirm, confirmed, keyterms, auto_transcribe, auto_consent })
+    Ok(CloudAsrStatus {
+        cloud, provider: provider.as_str(), providers, confirm, confirmed, keyterms, auto_transcribe, auto_consent, compat,
+    })
 }
 
 /// Check a key with the provider, then store it.
 #[tauri::command]
-pub async fn cloud_asr_set_key(provider: String, key: String) -> AppResult<()> {
+pub async fn cloud_asr_set_key(state: State<'_, AppState>, provider: String, key: String) -> AppResult<()> {
     let provider = crate::cloud_asr::ProviderId::parse(&provider)?;
+    let db = state.db.clone();
     blocking("金鑰驗證", move || {
         let key = key.trim().to_string();
-        crate::cloud_asr::open_with_key(provider, &key, std::time::Duration::from_secs(30))?.test()?;
+        let compat = db.with(|c| crate::cloud_asr::compat_config(c))?;
+        crate::cloud_asr::open_with_key(provider, &key, std::time::Duration::from_secs(30), compat.as_ref())?.test()?;
         credentials::set_asr_key(provider.as_str(), &key)?;
         tracing::info!(provider = provider.as_str(), "cloud transcription key stored");
         Ok(())
@@ -384,9 +395,23 @@ pub async fn cloud_asr_set_key(provider: String, key: String) -> AppResult<()> {
 
 /// Check the stored key with the provider.
 #[tauri::command]
-pub async fn cloud_asr_test(provider: String) -> AppResult<()> {
+pub async fn cloud_asr_test(state: State<'_, AppState>, provider: String) -> AppResult<()> {
     let provider = crate::cloud_asr::ProviderId::parse(&provider)?;
-    blocking("連線測試", move || crate::cloud_asr::open(provider, std::time::Duration::from_secs(30))?.test()).await
+    let db = state.db.clone();
+    blocking("連線測試", move || {
+        let compat = db.with(|c| crate::cloud_asr::compat_config(c))?;
+        crate::cloud_asr::open(provider, std::time::Duration::from_secs(30), compat.as_ref())?.test()
+    })
+    .await
+}
+
+/// Store the OpenAI-compatible endpoint's settings, once they are valid.
+#[tauri::command]
+pub fn cloud_asr_set_compat(state: State<'_, AppState>, config: crate::cloud_asr::CompatConfig) -> AppResult<()> {
+    config.validate()?;
+    let config = crate::cloud_asr::CompatConfig { endpoint: config.base(), model: config.model.trim().to_string(), ..config };
+    let value = serde_json::to_value(&config).map_err(|e| AppError::Internal(e.to_string()))?;
+    state.db.with(|c| settings::set(c, crate::cloud_asr::COMPAT_KEY, &value))
 }
 
 #[tauri::command]
@@ -494,10 +519,19 @@ pub async fn meeting_import_parts(
 pub async fn meeting_transcribe(
     state: State<'_, AppState>,
     meeting_id: String,
-    mut options: meetings::TranscribeOptions,
+    options: meetings::TranscribeOptions,
 ) -> AppResult<JobView> {
     let (db, jobs) = (state.db.clone(), state.jobs.clone());
-    blocking("排入辨識", move || {
+    blocking("排入辨識", move || queue_transcription(&db, &jobs, &meeting_id, options)).await
+}
+
+fn queue_transcription(
+    db: &std::sync::Arc<crate::db::Db>,
+    jobs: &std::sync::Arc<crate::jobs::JobQueue>,
+    meeting_id: &str,
+    mut options: meetings::TranscribeOptions,
+) -> AppResult<JobView> {
+    {
         if let Some(summary) = options.auto_summary.as_mut() {
             db.with(|c| summary.prepare_auto(c))?;
         }
@@ -515,11 +549,10 @@ pub async fn meeting_transcribe(
             return Err(AppError::InvalidInput("這場會議已經有逐字稿或正在辨識".into()));
         }
         let params = serde_json::to_value(&options).map_err(|e| AppError::Internal(e.to_string()))?;
-        jobs.enqueue(JobKind::Transcribe, Some(&meeting_id), None, &params).inspect_err(|_| {
-            let _ = db.with(|c| meetings::store::settle_status(c, &meeting_id, false));
+        jobs.enqueue(JobKind::Transcribe, Some(meeting_id), None, &params).inspect_err(|_| {
+            let _ = db.with(|c| meetings::store::settle_status(c, meeting_id, false));
         })
-    })
-    .await
+    }
 }
 
 #[tauri::command]

@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CloudAsrStatus,
   AppError,
   AppFolder,
   AppInfo,
@@ -164,6 +165,11 @@ export const ipc = {
   /** Validates with Hugging Face, stores in Windows Credential Manager, returns the account name. */
   hfTokenSet: (token: string) => call<string>("hf_token_set", { token }),
   hfTokenDelete: () => call<void>("hf_token_delete"),
+  cloudAsrStatus: () => call<CloudAsrStatus>("cloud_asr_status"),
+  /** Checks the key with the provider, then stores it in Windows Credential Manager. */
+  cloudAsrSetKey: (provider: string, key: string) => call<void>("cloud_asr_set_key", { provider, key }),
+  cloudAsrTest: (provider: string) => call<void>("cloud_asr_test", { provider }),
+  cloudAsrDeleteKey: (provider: string) => call<void>("cloud_asr_delete_key", { provider }),
   jobsList: () => call<JobView[]>("jobs_list"),
   jobCancel: (id: string) => call<void>("job_cancel", { id }),
   jobRetry: (id: string) => call<void>("job_retry", { id }),

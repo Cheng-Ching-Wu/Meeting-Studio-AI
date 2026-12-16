@@ -1,5 +1,6 @@
 mod backup;
 mod chatgpt;
+mod cloud_asr;
 mod cloud_summary;
 mod commands;
 mod credentials;
@@ -22,6 +23,7 @@ pub mod recording;
 mod state;
 mod summaries;
 mod templates;
+mod textnorm;
 mod vocabulary;
 
 use std::sync::{Arc, RwLock};
@@ -180,6 +182,7 @@ pub fn run() {
                 engine: engine.clone(),
                 models: models.clone(),
                 resource_dir: app.path().resource_dir().ok(),
+                cloud: None,
             });
             jobs.register(jobs::JobKind::Transcribe, Arc::new(meetings::pipeline::TranscribeJob(pipeline.clone())));
             jobs.register(
@@ -254,6 +257,10 @@ pub fn run() {
             commands::hf_token_status,
             commands::hf_token_set,
             commands::hf_token_delete,
+            commands::cloud_asr_status,
+            commands::cloud_asr_set_key,
+            commands::cloud_asr_test,
+            commands::cloud_asr_delete_key,
             commands::jobs_list,
             commands::job_cancel,
             commands::job_retry,

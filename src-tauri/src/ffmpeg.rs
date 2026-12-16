@@ -294,6 +294,40 @@ pub fn decode_for_asr(
     Ok(())
 }
 
+/// The recognition input as 16 kHz mono Opus for cloud transcription: about
+/// 14 MB an hour, far under every provider's upload limit.
+pub fn encode_for_upload(
+    dir: &Path,
+    src: &Path,
+    dst: &Path,
+    expected_ms: Option<u64>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(f64),
+) -> AppResult<()> {
+    let tmp = dst.with_extension("ogg.partial");
+    let mut cmd = ffmpeg_command(dir);
+    cmd.args(["-i"])
+        .arg(src)
+        .args(["-map", "0:a:0", "-vn", "-ac", "1", "-ar"])
+        .arg(ASR_SAMPLE_RATE.to_string())
+        .args(["-c:a", "libopus", "-b:a", "32k", "-application", "voip", "-map_metadata", "-1", "-f", "ogg"])
+        .arg(&tmp);
+    let outcome = run(cmd, expected_ms, cancel, on_progress);
+    match outcome {
+        Ok(Ran::Done) => {}
+        Ok(Ran::Failed) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(failure(dst, AppError::coded("ENCODE_FAILED", "無法壓縮要上傳的音訊")));
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    std::fs::rename(&tmp, dst)?;
+    Ok(())
+}
+
 /// Where the samples of a WAV file are: (byte offset, byte length) of its
 /// data chunk. FFmpeg leaves the size unset when it writes to a pipe; the
 /// rest of the file is the data then.

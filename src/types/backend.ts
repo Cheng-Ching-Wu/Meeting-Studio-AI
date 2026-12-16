@@ -251,6 +251,20 @@ export type ModelEvent =
 export type JobKind = "import" | "transcribe" | "diarize" | "summarize" | "model_download" | "export" | "backup";
 export type JobStatus = "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
+/** Cloud transcription setup (`cloud_asr_status`). Keys never reach the frontend. */
+export interface CloudAsrProvider {
+  id: string;
+  name: string;
+  hasKey: boolean;
+}
+
+export interface CloudAsrStatus {
+  /** New transcriptions run in the cloud (setting `processing.mode`). */
+  cloud: boolean;
+  provider: string;
+  providers: CloudAsrProvider[];
+}
+
 export interface JobView {
   isPreview?: boolean;
   /** A `backup` job copying the data for a move. */

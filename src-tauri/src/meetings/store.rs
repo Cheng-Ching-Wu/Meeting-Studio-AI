@@ -5,14 +5,15 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::db;
 use crate::error::{AppError, AppResult};
 
-/// `transcript.json` as written by the engine's `assemble`.
-#[derive(Debug, Deserialize)]
+/// `transcript.json` as written by the engine's `assemble` (or by
+/// `cloud_asr::assemble` for cloud transcription).
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptFile {
     pub segments: Vec<SegmentOut>,
@@ -20,7 +21,7 @@ pub struct TranscriptFile {
     pub speakers: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentOut {
     pub start: f64,

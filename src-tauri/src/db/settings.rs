@@ -22,6 +22,8 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "recording.system_device",  // DeviceChoice JSON, or null = do not record
     "recording.auto_transcribe", // bool: queue recognition when a recording is finalized
     "updates.auto_check",       // bool: look for a new version on GitHub at start (default true)
+    "processing.mode",          // "local" (default) | "cloud": where new transcriptions run
+    "cloud_asr.provider",       // cloud transcription provider id, e.g. "assemblyai"
 ];
 
 fn check_key(key: &str) -> AppResult<()> {

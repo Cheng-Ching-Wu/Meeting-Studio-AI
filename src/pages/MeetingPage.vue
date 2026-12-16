@@ -50,6 +50,7 @@ import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/li
 import { filterSegments, findMatches, matchesBySegment, NO_FILTER, replaceText, type Filter } from "@/lib/search";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
+import { useCloudAsrStore } from "@/stores/cloudAsr";
 import type { MeetingDetail, MeetingLanguage, Peaks, Segment, Speaker, SummaryCitation, Transcript, WorkspaceTab } from "@/types/backend";
 
 const route = useRoute();
@@ -131,7 +132,11 @@ watch(
 // -- a recording waiting for recognition (no transcript, no job yet) ---------
 const models = useModelsStore();
 onMounted(() => models.start());
-const asrReady = computed(() => models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
+const cloudAsr = useCloudAsrStore();
+onMounted(() => void cloudAsr.refresh().catch(() => {}));
+const asrReady = computed(
+  () => cloudAsr.ready || models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")),
+);
 const startLanguage = ref<MeetingLanguage>("zh");
 const startSpeakerMode = ref<"auto" | "exact">("auto");
 // Number inputs give undefined when empty.

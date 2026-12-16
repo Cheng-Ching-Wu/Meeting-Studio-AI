@@ -314,6 +314,63 @@ pub fn hf_token_delete() -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAsrProviderView {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub has_key: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAsrStatus {
+    /// Whether new transcriptions run in the cloud (`processing.mode`).
+    pub cloud: bool,
+    pub provider: &'static str,
+    pub providers: Vec<CloudAsrProviderView>,
+}
+
+/// Cloud transcription setup. Keys never leave the backend.
+#[tauri::command]
+pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus> {
+    let (cloud, provider) = state.db.with(|c| Ok((crate::cloud_asr::cloud_selected(c)?, crate::cloud_asr::selected_provider(c)?)))?;
+    let providers = crate::cloud_asr::ProviderId::ALL
+        .iter()
+        .map(|p| Ok(CloudAsrProviderView { id: p.as_str(), name: p.name(), has_key: crate::cloud_asr::has_key(*p)? }))
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(CloudAsrStatus { cloud, provider: provider.as_str(), providers })
+}
+
+/// Check a key with the provider, then store it.
+#[tauri::command]
+pub async fn cloud_asr_set_key(provider: String, key: String) -> AppResult<()> {
+    let provider = crate::cloud_asr::ProviderId::parse(&provider)?;
+    blocking("金鑰驗證", move || {
+        let key = key.trim().to_string();
+        crate::cloud_asr::open_with_key(provider, &key, std::time::Duration::from_secs(30))?.test()?;
+        credentials::set_asr_key(provider.as_str(), &key)?;
+        tracing::info!(provider = provider.as_str(), "cloud transcription key stored");
+        Ok(())
+    })
+    .await
+}
+
+/// Check the stored key with the provider.
+#[tauri::command]
+pub async fn cloud_asr_test(provider: String) -> AppResult<()> {
+    let provider = crate::cloud_asr::ProviderId::parse(&provider)?;
+    blocking("連線測試", move || crate::cloud_asr::open(provider, std::time::Duration::from_secs(30))?.test()).await
+}
+
+#[tauri::command]
+pub fn cloud_asr_delete_key(provider: String) -> AppResult<()> {
+    let provider = crate::cloud_asr::ProviderId::parse(&provider)?;
+    credentials::delete_asr_key(provider.as_str())?;
+    tracing::info!(provider = provider.as_str(), "cloud transcription key removed");
+    Ok(())
+}
+
 #[tauri::command]
 pub fn jobs_list(state: State<'_, AppState>) -> AppResult<Vec<JobView>> {
     state.jobs.list()

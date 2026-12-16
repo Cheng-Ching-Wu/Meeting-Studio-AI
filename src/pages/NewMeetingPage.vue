@@ -29,10 +29,13 @@ import {
   type SpeakerMode,
 } from "@/lib/meetings";
 import { useModelsStore } from "@/stores/models";
+import { useCloudAsrStore } from "@/stores/cloudAsr";
 import type { AudioInspection, MeetingLanguage, SummaryDetailLevel, SummaryTemplate } from "@/types/backend";
 
 const router = useRouter();
 const models = useModelsStore();
+/** Cloud transcription is on and has a key: no local model is needed. */
+const cloudAsr = useCloudAsrStore();
 
 interface PendingFile {
   key: number;
@@ -159,6 +162,7 @@ onMounted(async () => {
   models.start();
   if (!inTauri()) return;
   void loadTemplates();
+  void cloudAsr.refresh().catch(() => {});
   unlisten = await getCurrentWebview().onDragDropEvent((e) => {
     const p = e.payload;
     if (p.type === "enter" || p.type === "over") dragging.value = true;
@@ -216,7 +220,7 @@ const speakerError = computed(() => speakerProblem(speakerMode.value, ...speaker
 const ready = computed(() => files.value.filter((f) => f.state === "ready"));
 const busy = ref(false);
 const blocker = computed(() => {
-  if (!asrModels.value.length) return "還沒有可用的語音辨識模型";
+  if (!cloudAsr.ready && !asrModels.value.length) return "還沒有可用的語音辨識模型";
   if (speakerError.value) return speakerError.value;
   if (automaticSummary.value && !chosenSummary.value) return "自動摘要需要可用的本機 Ollama 模型";
   if (automaticSummary.value && !summaryTemplateId.value) return templateError.value ?? "正在讀取摘要範本";
@@ -240,7 +244,7 @@ async function start() {
   const options = {
     tags,
     language: language.value,
-    asrModel: chosenAsr.value || null,
+    asrModel: cloudAsr.ready ? null : chosenAsr.value || null,
     speakers: speakerHint(speakerMode.value, ...speakerFields()),
     device: device.value === "default" ? null : device.value,
     autoSummary,
@@ -310,7 +314,7 @@ function describe(i: AudioInspection): string {
     <PageHeader title="新增會議" description="匯入錄音檔，在本機辨識成繁體中文逐字稿。原始檔不會被修改。" />
 
     <div class="flex max-w-4xl flex-col gap-6 px-8 py-6">
-      <p v-if="!asrModels.length && models.models.length" role="alert" class="flex items-start gap-2 text-sm text-warning">
+      <p v-if="!cloudAsr.ready && !asrModels.length && models.models.length" role="alert" class="flex items-start gap-2 text-sm text-warning">
         <AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span>
           還沒有可用的語音辨識模型。請到
@@ -474,7 +478,10 @@ function describe(i: AudioInspection): string {
           </div>
           <div class="flex flex-col gap-1.5">
             <Label class="text-xs">語音辨識模型</Label>
-            <Select :model-value="chosenAsr" :disabled="!asrModels.length" @update:model-value="asrModel = String($event)">
+            <p v-if="cloudAsr.ready" class="flex h-9 items-center text-sm" role="status">
+              雲端：{{ cloudAsr.provider?.name }}<span class="ml-1 text-xs text-muted-foreground">（錄音會上傳處理）</span>
+            </p>
+            <Select v-else :model-value="chosenAsr" :disabled="!asrModels.length" @update:model-value="asrModel = String($event)">
               <SelectTrigger class="w-full" aria-label="語音辨識模型"><SelectValue placeholder="沒有可用的模型" /></SelectTrigger>
               <SelectContent>
                 <SelectItem v-for="m in asrModels" :key="m.id" :value="m.id">{{ m.name }}<span v-if="m.isDefault" class="text-muted-foreground">（預設）</span></SelectItem>
@@ -500,7 +507,7 @@ function describe(i: AudioInspection): string {
               </template>
             </div>
             <p v-if="speakerError && speakerMode !== 'auto'" role="alert" class="text-xs text-destructive">{{ speakerError }}</p>
-            <p v-else-if="!diarizationReady && models.models.length" class="text-xs text-muted-foreground">
+            <p v-else-if="!cloudAsr.ready && !diarizationReady && models.models.length" class="text-xs text-muted-foreground">
               講者分離模型尚未下載，逐字稿會只有一位講者。可到
               <RouterLink :to="{ name: 'models' }" class="underline underline-offset-2">模型管理</RouterLink>
               下載。

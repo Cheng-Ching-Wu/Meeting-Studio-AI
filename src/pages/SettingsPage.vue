@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import BackupCard from "@/components/settings/BackupCard.vue";
+import CloudAsrCard from "@/components/settings/CloudAsrCard.vue";
 import DataLocationPanel from "@/components/settings/DataLocationPanel.vue";
 import UpdateCard from "@/components/settings/UpdateCard.vue";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -113,6 +114,8 @@ onMounted(async () => {
       </Card>
 
       <BackupCard />
+
+      <CloudAsrCard />
 
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">

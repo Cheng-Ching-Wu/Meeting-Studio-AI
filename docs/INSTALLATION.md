@@ -18,7 +18,7 @@
 | 服務 | 每小時音訊 | 講者分離 | 備註 |
 |---|---|---|---|
 | [AssemblyAI](https://www.assemblyai.com/pricing)（推薦） | 約 $0.21，講者分離另加 $0.02 | 有 | 有字典關鍵詞時另加 $0.05 |
-| [Deepgram](https://deepgram.com/pricing) | 約 $0.26（中英夾雜用多語模式，約 $0.31） | 有 | 有字典關鍵詞時另加約 $0.08 |
+| [Deepgram](https://deepgram.com/pricing) | 單語 $0.258，中英夾雜 $0.312 | 有 | 有字典關鍵詞時另加 $0.078；通用價格提示以單語估算 |
 | [ElevenLabs](https://elevenlabs.io/pricing/api) | 約 $0.20 | 有（最多 32 位） | 有字典關鍵詞時另加 $0.05 |
 | OpenAI 相容端點（OpenAI、Groq、自架 Whisper 伺服器） | 依服務；可自行填入價格以顯示預估 | 沒有，整份逐字稿只有一位講者 | 不能重跑講者分離 |
 

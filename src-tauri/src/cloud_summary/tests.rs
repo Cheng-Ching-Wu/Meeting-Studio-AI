@@ -46,17 +46,20 @@ fn read_request(stream: &mut TcpStream) -> Request {
         }
     }
     let lower = headers.to_ascii_lowercase();
+    // A GET carries no body and no content-length.
     let length: usize = lower
         .lines()
         .find_map(|line| line.strip_prefix("content-length: "))
-        .unwrap()
-        .parse()
-        .unwrap();
+        .map_or(0, |n| n.trim().parse().unwrap());
     let mut bytes = vec![0; length];
     read.read_exact(&mut bytes).unwrap();
     Request {
         headers: lower,
-        body: serde_json::from_slice(&bytes).unwrap(),
+        body: if length == 0 {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        },
     }
 }
 
@@ -416,4 +419,107 @@ fn credentials_are_bound_to_the_destination_and_never_serialized_with_a_model() 
     assert_eq!(view["hasKey"], true);
     assert!(!view.to_string().contains(SYNTHETIC_KEY));
     assert!(view.get("revision").is_none());
+}
+
+fn choices_session(provider: Provider, endpoint: String, key: Option<&str>) -> Session {
+    Session::new(
+        ModelInput {
+            name: "Fake provider".into(),
+            provider,
+            model: String::new(),
+            endpoint,
+            context: 100_000,
+            output: 1024,
+        },
+        key.map(str::to_owned),
+        Duration::from_secs(3),
+    )
+    .unwrap()
+}
+
+#[test]
+fn anthropic_model_list_pages_and_fills_sizes() {
+    let (endpoint, server) = server(vec![
+        reply(
+            200,
+            r#"{"data":[{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5","max_input_tokens":1000000,"max_tokens":128000}],"has_more":true,"last_id":"claude-opus-5-5"}"#,
+        ),
+        reply(
+            200,
+            r#"{"data":[{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","max_input_tokens":1000000,"max_tokens":64000}],"has_more":false,"last_id":"claude-haiku-5-5"}"#,
+        ),
+    ]);
+    let endpoint = endpoint.replace("/test", "/v1/messages");
+    let models = choices_session(Provider::Anthropic, endpoint, Some(SYNTHETIC_KEY))
+        .models()
+        .unwrap();
+    assert_eq!(
+        models[0],
+        ModelChoice {
+            id: "claude-opus-5-5".into(),
+            name: Some("Claude Opus 5.5".into()),
+            context: Some(1_000_000),
+            output: Some(128_000),
+        }
+    );
+    assert_eq!(models[1].id, "claude-haiku-5-5");
+    let requests = server.join().unwrap();
+    assert!(requests[0].headers.starts_with("get /v1/models?limit=1000 "));
+    assert!(requests[1].headers.starts_with("get /v1/models?limit=1000&after_id=claude-opus-5-5 "));
+    assert!(requests[0].headers.contains(&format!("x-api-key: {SYNTHETIC_KEY}")));
+    assert!(requests[0].headers.contains("anthropic-version: 2023-06-01"));
+}
+
+#[test]
+fn compatible_model_list_drops_non_chat_models_and_sorts() {
+    let (endpoint, server) = server(vec![reply(
+        200,
+        r#"{"data":[{"id":"gpt-5"},{"id":"text-embedding-3-small"},{"id":"whisper-1"},{"id":"gpt-4.1-mini"},{"id":"gpt-5"}]}"#,
+    )]);
+    let endpoint = endpoint.replace("/test", "/v1/chat/completions");
+    let models = choices_session(Provider::OpenAi, endpoint, None).models().unwrap();
+    let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["gpt-4.1-mini", "gpt-5"]);
+    assert!(models.iter().all(|m| m.context.is_none() && m.output.is_none()));
+    let requests = server.join().unwrap();
+    assert!(requests[0].headers.starts_with("get /v1/models "));
+    assert!(!requests[0].headers.contains("authorization"));
+}
+
+#[test]
+fn model_list_reports_unsupported_endpoints_and_bad_keys() {
+    assert_eq!(models_path(Provider::OpenAi, "/openai/deployments/x/chat/completions", true), None);
+    assert_eq!(models_path(Provider::OpenAi, "/v1/responses", false), None);
+    assert_eq!(models_path(Provider::Anthropic, "/v1/messages/", false).as_deref(), Some("/v1/models"));
+    let code = |e: AppError| match e {
+        AppError::Coded { code, .. } => code,
+        other => panic!("unexpected error {other:?}"),
+    };
+    let (endpoint, server) = server(vec![reply(404, "{}"), reply(401, "{}")]);
+    let endpoint = endpoint.replace("/test", "/v1/chat/completions");
+    let session = choices_session(Provider::OpenAi, endpoint, Some(SYNTHETIC_KEY));
+    assert_eq!(code(session.models().unwrap_err()), "CLOUD_MODELS_UNSUPPORTED");
+    assert_eq!(code(session.models().unwrap_err()), "CLOUD_AUTH");
+    server.join().unwrap();
+}
+
+#[test]
+fn forced_tool_choice_rejection_falls_back_to_json_text() {
+    let (session, server) = fake(
+        Provider::Anthropic,
+        vec![
+            reply(
+                400,
+                r#"{"error":{"type":"invalid_request_error","message":"tool_choice of type 'tool' cannot be used with this model"}}"#,
+            ),
+            reply(
+                200,
+                r#"{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"ok\":true}"}]}"#,
+            ),
+        ],
+        Duration::from_secs(3),
+    );
+    session.test().unwrap();
+    let requests = server.join().unwrap();
+    assert!(requests[1].body.get("tool_choice").is_none());
 }

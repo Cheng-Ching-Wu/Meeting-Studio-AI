@@ -45,6 +45,8 @@ zip = { version = "8.6", default-features = false, features = ["deflate"] }
 cpal = { version = "0.18", features = ["realtime"] }
 rtrb = "0.4.1"
 tauri-plugin-updater = "2"
+# Cloud transcription: the dictionary's replacement rules (src/textnorm.rs).
+regex = "1"
 
 [target.'cfg(windows)'.dependencies]
 wmi = "0.18"

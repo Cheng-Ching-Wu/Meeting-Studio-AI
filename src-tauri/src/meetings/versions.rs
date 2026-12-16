@@ -76,7 +76,7 @@ pub fn restore(c: &mut Connection, meeting_id: &str, version_id: &str) -> AppRes
 
 // -- re-applying the dictionary (F-07) ----------------------------------------
 
-/// What the engine's `normalize` needs for one version: the raw texts (by
+/// What dictionary preview needs for one version: the raw texts (by
 /// seq) and whether to convert to Traditional Chinese.
 pub struct RawTexts {
     pub version_id: String,
@@ -136,7 +136,7 @@ pub struct DictionaryPreview {
     pub changes: Vec<DictionaryChange>,
 }
 
-/// Compare the engine's new normalisation with what is stored.
+/// Compare the new normalisation with what is stored.
 pub fn dictionary_changes(raw: RawTexts, normalized: &[String]) -> DictionaryPreview {
     let changes = raw
         .segments

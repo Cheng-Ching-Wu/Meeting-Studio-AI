@@ -1,5 +1,6 @@
 mod backup;
 mod chatgpt;
+mod cloud_asr;
 mod cloud_summary;
 mod commands;
 mod credentials;
@@ -22,6 +23,7 @@ pub mod recording;
 mod state;
 mod summaries;
 mod templates;
+mod textnorm;
 mod vocabulary;
 
 use std::sync::{Arc, RwLock};
@@ -90,6 +92,13 @@ pub fn run() {
                 Ok(n) => tracing::warn!(sessions = n, "unfinished recordings marked interrupted"),
                 Err(e) => tracing::warn!(code = e.code(), "recording startup scan failed: {e}"),
             }
+            // Users from before cloud mode keep working locally after an update.
+            match db.with(|c| cloud_asr::settle_mode(c)) {
+                Ok(true) => tracing::info!("processing mode pinned to local for an existing install"),
+                Ok(false) => {}
+                Err(e) => tracing::warn!(code = e.code(), "processing mode check failed: {e}"),
+            }
+            let cloud_mode = db.with(|c| cloud_asr::cloud_selected(c)).unwrap_or(false);
             // Files an earlier delete could not remove (locked at the time).
             let (retry_paths, retry_db) = (paths.clone(), db.clone());
             std::thread::spawn(move || match meetings::manage::retry_pending_deletions(&retry_paths, &retry_db) {
@@ -140,6 +149,10 @@ pub fn run() {
                 if let Err(e) = engine_setup.start() {
                     tracing::warn!(code = e.code(), "engine rebuild after move did not start: {e}");
                 }
+            } else if cloud_mode {
+                // Cloud mode needs no engine. A local job, a preview or the
+                // models page starts it when it is actually used.
+                tracing::info!("cloud mode: engine not started at launch");
             } else {
                 // Start in the background: the window must not wait for Python.
                 // Startup only loads the protocol loop; heavy libraries load on first use.
@@ -180,6 +193,7 @@ pub fn run() {
                 engine: engine.clone(),
                 models: models.clone(),
                 resource_dir: app.path().resource_dir().ok(),
+                cloud: None,
             });
             jobs.register(jobs::JobKind::Transcribe, Arc::new(meetings::pipeline::TranscribeJob(pipeline.clone())));
             jobs.register(
@@ -254,6 +268,12 @@ pub fn run() {
             commands::hf_token_status,
             commands::hf_token_set,
             commands::hf_token_delete,
+            commands::cloud_asr_status,
+            commands::cloud_asr_set_key,
+            commands::cloud_asr_test,
+            commands::cloud_asr_set_compat,
+            commands::meeting_transcribe_locally,
+            commands::cloud_asr_delete_key,
             commands::jobs_list,
             commands::job_cancel,
             commands::job_retry,
@@ -307,6 +327,7 @@ pub fn run() {
             commands::cloud_model_save,
             commands::cloud_model_delete,
             commands::cloud_model_test,
+            commands::cloud_model_list_choices,
             commands::summary_cloud_preview,
             commands::summary_generate,
             commands::summary_get,

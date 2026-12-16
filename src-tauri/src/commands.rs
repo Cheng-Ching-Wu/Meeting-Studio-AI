@@ -314,6 +314,118 @@ pub fn hf_token_delete() -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAsrProviderView {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub has_key: bool,
+    pub price: crate::cloud_asr::pricing::Price,
+    /// Separates speakers (the OpenAI-compatible endpoint does not).
+    pub diarization: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAsrStatus {
+    /// Whether new transcriptions run in the cloud (`processing.mode`).
+    pub cloud: bool,
+    pub provider: &'static str,
+    pub providers: Vec<CloudAsrProviderView>,
+    /// `"first"` or `"always"` (`cloud_asr.confirm`).
+    pub confirm: String,
+    /// The first upload has been confirmed.
+    pub confirmed: bool,
+    /// The dictionary has terms that are sent as key terms (priced extra).
+    pub keyterms: bool,
+    /// Finished recordings are transcribed on their own (`recording.auto_transcribe`).
+    pub auto_transcribe: bool,
+    /// The language used for automatic transcription of recordings.
+    pub recording_language: String,
+    /// The user agreed that those recordings upload without asking.
+    pub auto_consent: bool,
+    /// The OpenAI-compatible endpoint's settings, once entered.
+    pub compat: Option<crate::cloud_asr::CompatConfig>,
+}
+
+/// Cloud transcription setup. Keys never leave the backend.
+#[tauri::command]
+pub fn cloud_asr_status(state: State<'_, AppState>) -> AppResult<CloudAsrStatus> {
+    use crate::cloud_asr::{self, pricing, AUTO_CONSENT_KEY, AUTO_TRANSCRIBE_KEY, CONFIRMED_KEY, CONFIRM_KEY};
+    let (cloud, provider, confirm, confirmed, keyterms, auto_transcribe, recording_language, auto_consent, compat, prices) =
+        state.db.with(|c| {
+            let text = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_str().map(str::to_string)));
+            let flag = |key| Ok::<_, AppError>(settings::get(c, key)?.and_then(|v| v.as_bool()).unwrap_or(false));
+            Ok((
+                cloud_asr::cloud_selected(c)?,
+                cloud_asr::selected_provider(c)?,
+                text(CONFIRM_KEY)?.filter(|v| v == "always").unwrap_or_else(|| "first".into()),
+                flag(CONFIRMED_KEY)?,
+                !Dictionary::load(c)?.prompt_terms.is_empty(),
+                flag(AUTO_TRANSCRIBE_KEY)?,
+                crate::recording::finalize::default_language(c)?,
+                flag(AUTO_CONSENT_KEY)?,
+                cloud_asr::compat_config(c)?,
+                cloud_asr::ProviderId::ALL.iter().map(|p| pricing::price_for(c, *p)).collect::<AppResult<Vec<_>>>()?,
+            ))
+        })?;
+    let providers = cloud_asr::ProviderId::ALL
+        .iter()
+        .zip(prices)
+        .map(|(p, price)| {
+            Ok(CloudAsrProviderView { id: p.as_str(), name: p.name(), has_key: cloud_asr::has_key(*p)?, price, diarization: p.diarization() })
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(CloudAsrStatus {
+        cloud, provider: provider.as_str(), providers, confirm, confirmed, keyterms, auto_transcribe, recording_language, auto_consent, compat,
+    })
+}
+
+/// Check a key with the provider, then store it.
+#[tauri::command]
+pub async fn cloud_asr_set_key(state: State<'_, AppState>, provider: String, key: String) -> AppResult<()> {
+    let provider = crate::cloud_asr::ProviderId::parse(&provider)?;
+    let db = state.db.clone();
+    blocking("金鑰驗證", move || {
+        let key = key.trim().to_string();
+        let compat = db.with(|c| crate::cloud_asr::compat_config(c))?;
+        crate::cloud_asr::open_with_key(provider, &key, std::time::Duration::from_secs(30), compat.as_ref())?.test()?;
+        credentials::set_asr_key(provider.as_str(), &key)?;
+        tracing::info!(provider = provider.as_str(), "cloud transcription key stored");
+        Ok(())
+    })
+    .await
+}
+
+/// Check the stored key with the provider.
+#[tauri::command]
+pub async fn cloud_asr_test(state: State<'_, AppState>, provider: String) -> AppResult<()> {
+    let provider = crate::cloud_asr::ProviderId::parse(&provider)?;
+    let db = state.db.clone();
+    blocking("連線測試", move || {
+        let compat = db.with(|c| crate::cloud_asr::compat_config(c))?;
+        crate::cloud_asr::open(provider, std::time::Duration::from_secs(30), compat.as_ref())?.test()
+    })
+    .await
+}
+
+/// Store the OpenAI-compatible endpoint's settings, once they are valid.
+#[tauri::command]
+pub fn cloud_asr_set_compat(state: State<'_, AppState>, config: crate::cloud_asr::CompatConfig) -> AppResult<()> {
+    config.validate()?;
+    let config = crate::cloud_asr::CompatConfig { endpoint: config.base(), model: config.model.trim().to_string(), ..config };
+    let value = serde_json::to_value(&config).map_err(|e| AppError::Internal(e.to_string()))?;
+    state.db.with(|c| settings::set(c, crate::cloud_asr::COMPAT_KEY, &value))
+}
+
+#[tauri::command]
+pub fn cloud_asr_delete_key(provider: String) -> AppResult<()> {
+    let provider = crate::cloud_asr::ProviderId::parse(&provider)?;
+    credentials::delete_asr_key(provider.as_str())?;
+    tracing::info!(provider = provider.as_str(), "cloud transcription key removed");
+    Ok(())
+}
+
 #[tauri::command]
 pub fn jobs_list(state: State<'_, AppState>) -> AppResult<Vec<JobView>> {
     state.jobs.list()
@@ -370,7 +482,7 @@ pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, mut requ
     let (db, paths, jobs) = (state.db.clone(), state.paths.clone(), state.jobs.clone());
     blocking("匯入", move || {
         if let Some(options) = request.options.auto_summary.as_mut() {
-            db.with(|c| options.freeze_template(c))?;
+            db.with(|c| options.prepare_auto(c))?;
         }
         let ffmpeg = ffmpeg::require(resources.as_deref())?;
         let meeting_id = meetings::import(&paths, &ffmpeg, &db, &request)?;
@@ -397,7 +509,7 @@ pub async fn meeting_import_parts(
     let (db, paths, jobs) = (state.db.clone(), state.paths.clone(), state.jobs.clone());
     blocking("匯入多個音檔", move || {
         if let Some(summary) = request.options.auto_summary.as_mut() {
-            db.with(|c| summary.freeze_template(c))?;
+            db.with(|c| summary.prepare_auto(c))?;
         }
         let ffmpeg = ffmpeg::require(resources.as_deref())?;
         meetings::import_parts::enqueue(&paths, &ffmpeg, &db, &jobs, request)
@@ -411,12 +523,48 @@ pub async fn meeting_import_parts(
 pub async fn meeting_transcribe(
     state: State<'_, AppState>,
     meeting_id: String,
-    mut options: meetings::TranscribeOptions,
+    options: meetings::TranscribeOptions,
 ) -> AppResult<JobView> {
     let (db, jobs) = (state.db.clone(), state.jobs.clone());
-    blocking("排入辨識", move || {
+    blocking("排入辨識", move || queue_transcription(&db, &jobs, &meeting_id, options)).await
+}
+
+/// After a cloud recognition failed: recognise the meeting on this computer
+/// instead, with the failed job's settings.
+#[tauri::command]
+pub async fn meeting_transcribe_locally(state: State<'_, AppState>, job_id: String) -> AppResult<JobView> {
+    let (db, jobs) = (state.db.clone(), state.jobs.clone());
+    blocking("改用本機辨識", move || {
+        let (meeting_id, params): (String, String) = db
+            .with(|c| {
+                Ok(rusqlite::OptionalExtension::optional(c.query_row(
+                    "SELECT meeting_id, params_json FROM processing_jobs
+                     WHERE id = ?1 AND kind = 'transcribe' AND status = 'failed' AND meeting_id IS NOT NULL",
+                    [&job_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ))?)
+            })?
+            .ok_or_else(|| AppError::NotFound("這個失敗的辨識作業".into()))?;
+        let mut options: meetings::TranscribeOptions =
+            serde_json::from_str(&params).map_err(|_| AppError::InvalidInput("這個作業的辨識設定無法沿用，請重新開始辨識".into()))?;
+        if options.rediarize {
+            return Err(AppError::InvalidInput("重跑講者分離的作業不能改用本機辨識".into()));
+        }
+        options.engine = Some("local".into());
+        queue_transcription(&db, &jobs, &meeting_id, options)
+    })
+    .await
+}
+
+fn queue_transcription(
+    db: &std::sync::Arc<crate::db::Db>,
+    jobs: &std::sync::Arc<crate::jobs::JobQueue>,
+    meeting_id: &str,
+    mut options: meetings::TranscribeOptions,
+) -> AppResult<JobView> {
+    {
         if let Some(summary) = options.auto_summary.as_mut() {
-            db.with(|c| summary.freeze_template(c))?;
+            db.with(|c| summary.prepare_auto(c))?;
         }
         options.validate(None)?;
         let claimed = db.with(|c| {
@@ -432,11 +580,10 @@ pub async fn meeting_transcribe(
             return Err(AppError::InvalidInput("這場會議已經有逐字稿或正在辨識".into()));
         }
         let params = serde_json::to_value(&options).map_err(|e| AppError::Internal(e.to_string()))?;
-        jobs.enqueue(JobKind::Transcribe, Some(&meeting_id), None, &params).inspect_err(|_| {
-            let _ = db.with(|c| meetings::store::settle_status(c, &meeting_id, false));
+        jobs.enqueue(JobKind::Transcribe, Some(meeting_id), None, &params).inspect_err(|_| {
+            let _ = db.with(|c| meetings::store::settle_status(c, meeting_id, false));
         })
-    })
-    .await
+    }
 }
 
 #[tauri::command]
@@ -633,6 +780,15 @@ pub async fn cloud_model_save(
 pub async fn cloud_model_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let db = state.db.clone();
     blocking("刪除雲端模型", move || db.with(|c| crate::cloud_summary::delete(c, &id))).await
+}
+
+#[tauri::command]
+pub async fn cloud_model_list_choices(
+    state: State<'_, AppState>, id: Option<String>, input: crate::cloud_summary::ModelInput,
+    key: Option<String>,
+) -> AppResult<Vec<crate::cloud_summary::ModelChoice>> {
+    let db = state.db.clone();
+    blocking("讀取模型清單", move || db.with(|c| crate::cloud_summary::list_models(c, id.as_deref(), input, key.as_deref()))).await
 }
 
 #[tauri::command]
@@ -868,21 +1024,14 @@ pub async fn vocabulary_preview(state: State<'_, AppState>, text: String) -> App
     }
     let (db, engine) = (state.db.clone(), state.engine.clone());
     blocking("預覽", move || {
-        let dict = db.with(|c| Dictionary::load(c))?;
+        let (dict, cloud) = db.with(|c| Ok((Dictionary::load(c)?, crate::cloud_asr::cloud_selected(c)?)))?;
         let (prompt, used) = dict.prompt();
-        let mut out = VocabularyPreview { text: String::new(), prompt, prompt_terms: dict.prompt_terms.len(), prompt_used: used };
-        if text.trim().is_empty() {
-            return Ok(out);
-        }
-        wait_for_engine(&engine)?;
-        let r = engine.request(
-            "normalize",
-            serde_json::json!({ "texts": [text], "dictionary": dict.rules }),
-            std::time::Duration::from_secs(15),
-            &mut |_, _| {},
-        )?;
-        out.text = r.get("texts").and_then(|t| t.get(0)).and_then(Value::as_str).unwrap_or_default().to_string();
-        Ok(out)
+        let normalized = if text.trim().is_empty() {
+            String::new()
+        } else {
+            normalize_preview_texts(&engine, cloud, &[&text], &dict.rules, true, 15)?.pop().unwrap_or_default()
+        };
+        Ok(VocabularyPreview { text: normalized, prompt, prompt_terms: dict.prompt_terms.len(), prompt_used: used })
     })
     .await
 }
@@ -916,30 +1065,58 @@ fn wait_for_engine(engine: &std::sync::Arc<crate::engine::EngineManager>) -> App
 #[tauri::command]
 pub async fn dictionary_preview(state: State<'_, AppState>, meeting_id: String) -> AppResult<DictionaryPreview> {
     let (db, engine) = (state.db.clone(), state.engine.clone());
-    blocking("字典預覽", move || {
-        let (raw, dict) = db.with(|c| Ok((versions::raw_texts(c, &meeting_id)?, Dictionary::load(c)?)))?;
-        if raw.segments.is_empty() {
-            return Ok(versions::dictionary_changes(raw, &[]));
-        }
-        wait_for_engine(&engine)?;
-        let texts: Vec<&str> = raw.segments.iter().map(|s| s.3.as_str()).collect();
-        let r = engine.request(
+    blocking("字典預覽", move || dictionary_preview_for(&db, &engine, &meeting_id)).await
+}
+
+pub(crate) fn dictionary_preview_for(
+    db: &db::Db,
+    engine: &std::sync::Arc<crate::engine::EngineManager>,
+    meeting_id: &str,
+) -> AppResult<DictionaryPreview> {
+    let (raw, dict, cloud) = db.with(|c| {
+        Ok((versions::raw_texts(c, meeting_id)?, Dictionary::load(c)?, crate::cloud_asr::cloud_selected(c)?))
+    })?;
+    let texts: Vec<&str> = raw.segments.iter().map(|s| s.3.as_str()).collect();
+    let normalized = normalize_preview_texts(engine, cloud, &texts, &dict.rules, raw.convert, 120)?;
+    Ok(versions::dictionary_changes(raw, &normalized))
+}
+
+fn normalize_preview_texts(
+    engine: &std::sync::Arc<crate::engine::EngineManager>,
+    cloud: bool,
+    texts: &[&str],
+    rules: &Value,
+    convert: bool,
+    timeout_secs: u64,
+) -> AppResult<Vec<String>> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Python's Unicode case-insensitive matching differs from Rust's. Keep
+    // its behavior in local mode whenever the engine can take requests.
+    if !cloud && wait_for_engine(engine).is_ok() {
+        let response = engine.request(
             "normalize",
-            serde_json::json!({ "texts": texts, "dictionary": dict.rules, "convert": raw.convert }),
-            std::time::Duration::from_secs(120),
+            serde_json::json!({ "texts": texts, "dictionary": rules, "convert": convert }),
+            std::time::Duration::from_secs(timeout_secs),
             &mut |_, _| {},
         )?;
-        let out: Vec<String> = r
+        let normalized: Option<Vec<String>> = response
             .get("texts")
             .and_then(Value::as_array)
-            .map(|a| a.iter().map(|t| t.as_str().unwrap_or_default().to_string()).collect())
-            .unwrap_or_default();
-        if out.len() != raw.segments.len() {
-            return Err(AppError::Internal("AI 引擎回傳的段落數不符".into()));
-        }
-        Ok(versions::dictionary_changes(raw, &out))
-    })
-    .await
+            .and_then(|a| a.iter().map(|t| t.as_str().map(str::to_string)).collect());
+        return normalized
+            .filter(|a| a.len() == texts.len())
+            .ok_or_else(|| AppError::Internal("AI 引擎回傳的預覽文字格式不正確".into()));
+    }
+    let dictionary = crate::textnorm::Dictionary::from_rules(rules);
+    Ok(texts
+        .iter()
+        .map(|text| {
+            let convert = convert && !matches!(crate::textnorm::script_language(text), Some("ja" | "ko"));
+            crate::textnorm::normalize(text, &dictionary, convert)
+        })
+        .collect())
 }
 
 /// Returns the new current version; the one before is kept.
@@ -960,6 +1137,10 @@ pub async fn segment_retranscribe(
 ) -> AppResult<RetranscribePreview> {
     let (db, engine, pipeline) = (state.db.clone(), state.engine.clone(), state.pipeline.clone());
     blocking("單段重新辨識", move || {
+        // Cloud mode sends the stretch to the provider: no engine, no model lock.
+        if db.with(|c| crate::cloud_asr::cloud_selected(c))? {
+            return retranscribe::run_cloud(&pipeline, &meeting_id, &segment_id, &language);
+        }
         // A running transcription holds the model lock; waiting behind it
         // could take as long as the whole meeting.
         let busy: i64 = db.with(|c| {
@@ -992,6 +1173,12 @@ pub async fn meeting_rediarize(state: State<'_, AppState>, meeting_id: String, s
     let (pipeline, jobs) = (state.pipeline.clone(), state.jobs.clone());
     blocking("重跑講者分離", move || {
         let opts = pipeline.rediarize_options(&meeting_id, speakers)?;
+        if opts.engine.as_deref() == Some("cloud") {
+            let provider = pipeline.db.with(|c| crate::cloud_asr::selected_provider(c))?;
+            if !crate::cloud_asr::has_key(provider)? {
+                return Err(AppError::coded("CLOUD_ASR_NO_KEY", format!("{} 還沒有 API 金鑰，請到系統設定填入", provider.name())));
+            }
+        }
         let params = serde_json::to_value(&opts).map_err(|e| AppError::Internal(e.to_string()))?;
         jobs.enqueue(JobKind::Transcribe, Some(&meeting_id), None, &params)
     })

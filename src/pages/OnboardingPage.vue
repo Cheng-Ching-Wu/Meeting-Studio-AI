@@ -2,17 +2,19 @@
 // First-run setup (F-02). Every step shows the real state of this machine and
 // can be skipped; skipping only means the features listed stay unavailable
 // until the matching item is set up (Models / Settings pages).
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
+  Cloud,
   CheckCircle2,
   Cpu,
   FolderOpen,
   HardDrive,
+  Laptop,
   MemoryStick,
   MonitorCog,
   RefreshCw,
@@ -26,11 +28,15 @@ import HfTokenCard from "@/components/models/HfTokenCard.vue";
 import ModelItem from "@/components/models/ModelItem.vue";
 import EnvironmentTest from "@/components/onboarding/EnvironmentTest.vue";
 import DataLocationPanel from "@/components/settings/DataLocationPanel.vue";
+import ChatGptSettings from "@/components/settings/ChatGptSettings.vue";
+import CloudAsrProviderPanel from "@/components/settings/CloudAsrProviderPanel.vue";
+import CloudSummaryModels from "@/components/settings/CloudSummaryModels.vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import { formatBytes, orUnknown } from "@/lib/format";
-import { computeNote, features, RESUME_KEY, STEPS, unavailableAt, type StepId } from "@/lib/onboarding";
+import { ALL_STEPS, computeNote, features, RESUME_KEY, stepsFor, unavailableAt, type Mode, type StepId } from "@/lib/onboarding";
+import { estimateUsd, formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
 import { useModelsStore } from "@/stores/models";
 import { useSettingsStore } from "@/stores/settings";
 import { useSystemStore } from "@/stores/system";
@@ -42,12 +48,56 @@ const router = useRouter();
 const system = useSystemStore();
 const models = useModelsStore();
 const settings = useSettingsStore();
+const cloud = useCloudAsrStore();
 
+// Which route the setup takes; new installs start on the cloud route.
+const mode = ref<Mode>("cloud");
+const consent = ref(false);
+const steps = computed(() => stepsFor(mode.value));
 const index = ref(0);
-const step = computed<StepId>(() => STEPS[index.value]!.id);
-const last = computed(() => index.value === STEPS.length - 1);
+const step = computed<StepId>(() => steps.value[index.value]!.id);
+const last = computed(() => index.value === steps.value.length - 1);
+const cloudHourly = computed(() => {
+  const usd = cloud.provider ? estimateUsd(cloud.provider, 3_600_000, false) : null;
+  return usd === null ? null : formatUsd(usd);
+});
+
+// A cloud summary model with a key, or a signed-in ChatGPT plan.
+const cloudSummary = ref(false);
+async function loadSummaryState() {
+  if (!inTauri()) return;
+  const [cloudModels, accounts] = await Promise.all([
+    ipc.cloudModelsList().catch(() => []),
+    ipc.chatgptAccounts().catch(() => []),
+  ]);
+  cloudSummary.value = cloudModels.some((m) => m.hasKey) || accounts.some((a) => a.active);
+}
+watch(step, (id) => {
+  if (id === "summary" || id === "test") void loadSummaryState();
+});
+
+const saving = ref(false);
+/** Next step; leaving the mode step saves the choice. */
+async function next() {
+  if (step.value === "mode") {
+    if (mode.value === "cloud" && !consent.value) return;
+    saving.value = true;
+    try {
+      await cloud.setCloud(mode.value === "cloud");
+    } catch (e) {
+      toast.error(e instanceof IpcError ? e.message : "無法儲存設定");
+      return;
+    } finally {
+      saving.value = false;
+    }
+  }
+  index.value++;
+}
 
 const setup = computed(() => ({
+  mode: mode.value,
+  cloudKey: cloud.configured,
+  cloudSummary: cloudSummary.value,
   engineReady: system.engine?.state === "ready",
   verdict: system.verdict.kind,
   ffmpegReady: system.ffmpeg?.state === "ready",
@@ -63,6 +113,10 @@ function stepDone(id: StepId, i: number): boolean {
   switch (id) {
     case "hardware":
       return !!system.hardware;
+    case "cloud":
+      return cloud.configured;
+    case "summary":
+      return cloudSummary.value;
     case "engine":
       return setup.value.engineReady && system.verdict.kind !== "none";
     case "ffmpeg":
@@ -118,6 +172,8 @@ function finish() {
 async function completeSetup(openChatGpt: boolean) {
   finishing.value = true;
   try {
+    // The route taken is the mode, even when the mode step was skipped via the step list.
+    if (inTauri()) await cloud.setCloud(mode.value === "cloud");
     await settings.setOnboardingCompleted(true);
     await router.replace(openChatGpt ? { name: "models", hash: "#chatgpt-plan" } : { name: "overview" });
   } catch (e) {
@@ -128,10 +184,18 @@ async function completeSetup(openChatGpt: boolean) {
 }
 
 onMounted(async () => {
-  // Back after the restart that finished a move.
-  const resume = STEPS.findIndex((s) => s.id === localStorage.getItem(RESUME_KEY));
+  await cloud.refresh().catch(() => {});
+  if (cloud.status) mode.value = cloud.cloudMode ? "cloud" : "local";
+  consent.value = mode.value === "cloud" && cloud.configured;
+  // Back after the restart that finished a move (a step of the local route).
+  const resumeId = localStorage.getItem(RESUME_KEY);
   localStorage.removeItem(RESUME_KEY);
+  if (resumeId && !stepsFor(mode.value).some((s) => s.id === resumeId) && ALL_STEPS.some((s) => s.id === resumeId)) {
+    mode.value = mode.value === "cloud" ? "local" : "cloud";
+  }
+  const resume = steps.value.findIndex((s) => s.id === resumeId);
   if (resume >= 0) index.value = resume;
+  void loadSummaryState();
   if (inTauri()) info.value = await ipc.appInfo().catch(() => null);
   if (!system.ffmpeg) system.refreshFfmpeg();
 });
@@ -147,7 +211,7 @@ onMounted(async () => {
       </div>
       <nav aria-label="設定步驟">
         <ol class="flex flex-col gap-0.5">
-          <li v-for="(s, i) in STEPS" :key="s.id">
+          <li v-for="(s, i) in steps" :key="s.id">
             <button
               type="button"
               :aria-current="i === index ? 'step' : undefined"
@@ -180,26 +244,78 @@ onMounted(async () => {
       <main class="min-h-0 flex-1 overflow-auto">
         <div class="mx-auto flex max-w-3xl flex-col gap-5 px-8 py-8">
           <header>
-            <p class="text-xs text-muted-foreground">步驟 {{ index + 1 }} / {{ STEPS.length }}</p>
-            <h1 class="mt-1 text-xl font-semibold tracking-tight">{{ STEPS[index]!.title }}</h1>
+            <p class="text-xs text-muted-foreground">步驟 {{ index + 1 }} / {{ steps.length }}</p>
+            <h1 class="mt-1 text-xl font-semibold tracking-tight">{{ steps[index]!.title }}</h1>
           </header>
 
           <!-- 1 Welcome -->
           <template v-if="step === 'welcome'">
             <p class="text-sm leading-relaxed">
-              Meeting Studio AI 在這台電腦上把會議錄音轉成逐字稿、標出講者並產生摘要。接下來幾個步驟會檢查這台電腦，並下載需要的 AI 模型。每個步驟都可以略過，之後也能在「模型管理」與「系統設定」完成。
+              Meeting Studio AI 把會議錄音轉成逐字稿、標出講者並產生摘要。下一步選擇處理方式：用雲端服務（推薦，不必下載 AI 模型），或完全在這台電腦執行。每個步驟都可以略過，之後也能在「系統設定」與「模型管理」完成。
             </p>
             <Card class="gap-2 py-4">
               <CardHeader class="px-4"><CardTitle class="flex items-center gap-2 text-sm"><ShieldCheck class="size-4" />隱私</CardTitle></CardHeader>
               <CardContent class="px-4 text-sm text-muted-foreground">
                 <ul class="list-disc space-y-1.5 pl-5">
-                  <li>錄音、語音辨識與講者分離留在本機。自動摘要只用本機 Ollama。</li>
-                  <li>雲端摘要預設關閉。若在模型管理設定雲端 API 或啟用 ChatGPT 方案，手動產生摘要前須確認服務與送出內容。</li>
-                  <li>安裝 AI 引擎、下載模型和檢查更新需要網路。可在設定關閉啟動時檢查更新。</li>
+                  <li>雲端模式：辨識時把該場錄音上傳到你選的語音辨識服務，完成後要求服務刪除。開始辨識前會顯示上傳到哪裡與預估金額。</li>
+                  <li>本機模式：錄音、語音辨識與講者分離都留在這台電腦。</li>
+                  <li>雲端摘要要你自己設定服務；手動產生摘要前會確認服務與送出內容。</li>
+                  <li>檢查更新需要網路，可在設定關閉啟動時檢查更新。</li>
                   <li>不收集使用資料，沒有遙測；紀錄檔不包含逐字稿內容或任何憑證。</li>
                 </ul>
               </CardContent>
             </Card>
+          </template>
+
+          <!-- Mode -->
+          <template v-else-if="step === 'mode'">
+            <div role="radiogroup" aria-label="處理方式" class="grid gap-3 sm:grid-cols-2">
+              <button
+                v-for="m in ([
+                  { id: 'cloud', icon: Cloud, title: '雲端（推薦）', lines: ['不需要下載 AI 引擎與模型', '錄音會上傳到語音辨識服務處理', `依音訊長度收費，每小時約 ${cloudHourly ?? '$0.23'}`, '需要網路與服務的 API 金鑰'] },
+                  { id: 'local', icon: Laptop, title: '本機', lines: ['錄音不離開這台電腦，免費', '需要下載約 8 GB 的 AI 引擎與 2–5 GB 模型', '有 NVIDIA 顯示卡時較快', '摘要需另外安裝 Ollama'] },
+                ] as const)"
+                :key="m.id"
+                type="button"
+                role="radio"
+                :aria-checked="mode === m.id"
+                :class="cn(
+                  'flex flex-col gap-2 rounded-lg border p-4 text-left transition-colors',
+                  mode === m.id ? 'border-primary bg-primary/5' : 'border-border hover:bg-accent/50',
+                )"
+                @click="mode = m.id"
+              >
+                <span class="flex items-center gap-2 font-medium"><component :is="m.icon" class="size-4" />{{ m.title }}</span>
+                <ul class="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+                  <li v-for="line in m.lines" :key="line">{{ line }}</li>
+                </ul>
+              </button>
+            </div>
+            <label v-if="mode === 'cloud'" class="flex items-start gap-2 rounded-md border border-border p-3 text-sm">
+              <input v-model="consent" type="checkbox" class="mt-0.5 size-4" />
+              <span>
+                我了解辨識時錄音檔會上傳到 {{ cloud.provider?.name ?? "AssemblyAI" }} 處理，並依音訊長度向我的帳戶收費
+                （每小時約 {{ cloudHourly ?? "$0.23" }}，預估，以服務商帳單為準）。
+              </span>
+            </label>
+            <p class="text-xs text-muted-foreground">兩種方式可以同時設定，之後在「系統設定 → AI 處理方式」隨時切換。</p>
+          </template>
+
+          <!-- Cloud provider -->
+          <template v-else-if="step === 'cloud'">
+            <p class="text-sm text-muted-foreground">
+              選擇語音辨識服務並填入 API 金鑰。儲存前會先向服務驗證金鑰。之後會加入更多服務商。
+            </p>
+            <CloudAsrProviderPanel />
+          </template>
+
+          <!-- Summary -->
+          <template v-else-if="step === 'summary'">
+            <p class="text-sm text-muted-foreground">
+              摘要可以用雲端 AI 服務的 API 金鑰，或符合資格的 ChatGPT Plus／Pro 方案。不需要的話可以略過，之後在「模型管理 → 雲端服務」設定。
+            </p>
+            <CloudSummaryModels @changed="loadSummaryState" />
+            <ChatGptSettings />
           </template>
 
           <!-- 2 Hardware -->
@@ -310,7 +426,7 @@ onMounted(async () => {
           <template v-else-if="step === 'models'">
             <template v-if="system.verdict.kind === 'none'">
               <p class="text-sm text-warning">還沒有相容性測試結果，無法依這台電腦推薦模型。</p>
-              <Button variant="outline" size="sm" class="self-start" @click="index = STEPS.findIndex((s) => s.id === 'engine')">
+              <Button variant="outline" size="sm" class="self-start" @click="index = steps.findIndex((s) => s.id === 'engine')">
                 <ArrowLeft class="size-4" />回到 AI 引擎步驟
               </Button>
             </template>
@@ -360,10 +476,10 @@ onMounted(async () => {
 
           <!-- 9 Test -->
           <template v-else-if="step === 'test'">
-            <EnvironmentTest />
+            <EnvironmentTest v-if="mode === 'local'" />
             <section aria-labelledby="summary-heading" class="flex flex-col gap-2">
               <h2 id="summary-heading" class="text-sm font-medium">目前可用的功能</h2>
-              <div class="flex flex-wrap items-center gap-2">
+              <div v-if="mode === 'local'" class="flex flex-wrap items-center gap-2">
                 <p class="text-xs text-muted-foreground">符合資格的 Plus／Pro 方案可用於手動摘要。</p>
                 <Button variant="outline" size="sm" :disabled="finishing" @click="completeSetup(true)">完成設定並前往 ChatGPT 方案</Button>
               </div>
@@ -394,8 +510,12 @@ onMounted(async () => {
         <Button variant="ghost" :disabled="index === 0" @click="index--"><ArrowLeft class="size-4" />上一步</Button>
         <div class="ml-auto flex gap-2">
           <!-- Skipping is allowed everywhere; the button says which it is. -->
-          <Button v-if="!last && unavailable.length" variant="outline" @click="index++">略過<ArrowRight class="size-4" /></Button>
-          <Button v-else-if="!last" @click="index++">下一步<ArrowRight class="size-4" /></Button>
+          <Button v-if="!last && unavailable.length" variant="outline" @click="next">略過<ArrowRight class="size-4" /></Button>
+          <Button
+            v-else-if="!last"
+            :disabled="saving || (step === 'mode' && mode === 'cloud' && !consent)"
+            @click="next"
+          >下一步<ArrowRight class="size-4" /></Button>
           <Button v-else :disabled="finishing" @click="finish">完成設定</Button>
         </div>
       </footer>

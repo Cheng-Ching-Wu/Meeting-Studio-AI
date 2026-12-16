@@ -7,9 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import BackupCard from "@/components/settings/BackupCard.vue";
+import AutoUploadConsentDialog from "@/components/settings/AutoUploadConsentDialog.vue";
+import CloudAsrCard from "@/components/settings/CloudAsrCard.vue";
 import DataLocationPanel from "@/components/settings/DataLocationPanel.vue";
 import UpdateCard from "@/components/settings/UpdateCard.vue";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useCloudAsrStore } from "@/stores/cloudAsr";
 import { useSettingsStore } from "@/stores/settings";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
 import { toast } from "vue-sonner";
@@ -39,7 +42,14 @@ const consentReminder = ref(true);
 /** Queue recognition as soon as a recording is finalized (default: review first). */
 const autoTranscribe = ref(false);
 
-const SWITCHES = { "recording.consent_reminder": consentReminder, "recording.auto_transcribe": autoTranscribe };
+/** Automatic summaries may send transcripts to a cloud model without the per-summary confirmation. */
+const summaryAutoConsent = ref(false);
+
+const SWITCHES = {
+  "recording.consent_reminder": consentReminder,
+  "recording.auto_transcribe": autoTranscribe,
+  "cloud_summary.auto_consent": summaryAutoConsent,
+};
 
 async function saveSwitch(key: keyof typeof SWITCHES, v: boolean) {
   const target = SWITCHES[key];
@@ -49,6 +59,33 @@ async function saveSwitch(key: keyof typeof SWITCHES, v: boolean) {
   } catch (e) {
     target.value = !v;
     toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
+  }
+  if (key === "recording.auto_transcribe") await cloudAsr.refresh().catch(() => {});
+}
+
+const cloudAsr = useCloudAsrStore();
+/** Turning on auto-transcribe in cloud mode first asks whether recordings may upload on their own. */
+const autoConsentOpen = ref(false);
+const autoConsentBusy = ref(false);
+
+function setAutoTranscribe(v: boolean) {
+  if (v && cloudAsr.cloudMode && !cloudAsr.status?.autoConsent) {
+    autoConsentOpen.value = true;
+    return;
+  }
+  void saveSwitch("recording.auto_transcribe", v);
+}
+
+async function answerAutoConsent(agree: boolean) {
+  autoConsentBusy.value = true;
+  try {
+    if (agree) await cloudAsr.giveAutoConsent();
+    await saveSwitch("recording.auto_transcribe", true);
+    autoConsentOpen.value = false;
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
+  } finally {
+    autoConsentBusy.value = false;
   }
 }
 
@@ -62,6 +99,7 @@ onMounted(async () => {
   info.value = appInfo;
   consentReminder.value = all["recording.consent_reminder"] !== false;
   autoTranscribe.value = all["recording.auto_transcribe"] === true;
+  summaryAutoConsent.value = all["cloud_summary.auto_consent"] === true;
 });
 </script>
 
@@ -69,6 +107,8 @@ onMounted(async () => {
   <div>
     <PageHeader title="系統設定" />
     <div class="flex max-w-3xl flex-col gap-4 px-8 py-6">
+      <CloudAsrCard />
+
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">
           <CardTitle class="text-sm">外觀</CardTitle>
@@ -96,7 +136,7 @@ onMounted(async () => {
       <Card class="gap-3 py-4">
         <CardHeader class="px-4">
           <CardTitle class="text-sm">資料儲存</CardTitle>
-          <CardDescription>所有會議、音訊、模型與 AI 引擎都儲存在這台電腦的同一個資料夾，不會上傳。</CardDescription>
+          <CardDescription>所有會議、音訊、模型與 AI 引擎都儲存在這台電腦的同一個資料夾，雲端模式只在辨識時上傳該場錄音。</CardDescription>
           <CardAction v-if="info">
             <Button variant="outline" size="sm" @click="openData"><FolderOpen class="size-4" />開啟資料夾</Button>
           </CardAction>
@@ -136,7 +176,25 @@ onMounted(async () => {
             <Switch
               id="auto-transcribe"
               :model-value="autoTranscribe"
-              @update:model-value="(v: boolean) => saveSwitch('recording.auto_transcribe', v)"
+              @update:model-value="setAutoTranscribe"
+            />
+          </div>
+          <p v-if="cloudAsr.autoWaiting" class="-mt-1 text-xs text-warning" role="status">
+            雲端模式下錄完不會自動上傳，會先停在會議頁等你按「開始辨識」。
+            <button type="button" class="underline underline-offset-2" @click="autoConsentOpen = true">同意自動上傳</button>
+          </p>
+          <p v-else-if="cloudAsr.autoUpload" class="-mt-1 text-xs text-muted-foreground">
+            雲端模式下錄完會直接上傳到 {{ cloudAsr.provider?.name }} 辨識。
+          </p>
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <label for="summary-auto-consent">自動摘要可直接送到雲端模型</label>
+              <p class="text-xs text-muted-foreground">新增會議時選了雲端模型或 ChatGPT 做自動摘要，辨識完成後會直接送出逐字稿，不再逐次確認。關閉後，使用雲端模型的自動摘要會先詢問。</p>
+            </div>
+            <Switch
+              id="summary-auto-consent"
+              :model-value="summaryAutoConsent"
+              @update:model-value="(v: boolean) => saveSwitch('cloud_summary.auto_consent', v)"
             />
           </div>
         </CardContent>
@@ -162,7 +220,9 @@ onMounted(async () => {
           <ul class="list-disc space-y-1 pl-5">
             <li>不收集使用資料，沒有遙測與雲端同步。</li>
             <li>自動摘要只使用本機 Ollama。手動摘要可選擇雲端模型，每次都須確認才會傳送逐字稿與範本。</li>
-            <li>音訊、語音辨識與講者分離留在本機。API 金鑰與 ChatGPT 權杖存於 Windows 認證管理員。</li>
+            <li>雲端模式：辨識時把該場錄音上傳到所選的語音辨識服務，完成後要求服務刪除；開始前會顯示預估金額。</li>
+            <li>本機模式：音訊、語音辨識與講者分離都留在這台電腦。</li>
+            <li>API 金鑰與 ChatGPT 權杖存於 Windows 認證管理員。</li>
             <li>在 <RouterLink :to="{ name: 'models', hash: '#chatgpt-plan' }" class="underline underline-offset-2">模型管理</RouterLink> 管理 ChatGPT 方案登入。</li>
             <li>紀錄檔不包含逐字稿內容或任何憑證。</li>
             <li>檢查更新只連到 github.com 查詢版本，可在上方「更新」關閉。</li>
@@ -170,5 +230,11 @@ onMounted(async () => {
         </CardContent>
       </Card>
     </div>
+    <AutoUploadConsentDialog
+      v-model:open="autoConsentOpen"
+      :busy="autoConsentBusy"
+      @agree="answerAutoConsent(true)"
+      @decline="answerAutoConsent(false)"
+    />
   </div>
 </template>

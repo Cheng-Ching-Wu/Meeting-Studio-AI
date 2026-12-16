@@ -88,6 +88,40 @@ pub fn consent_required() -> AppError {
     )
 }
 
+/// The user agreed that automatic summaries send transcripts to the chosen cloud model
+/// without the per-summary confirmation (docs/CLOUD_DEFAULT_PLAN.md 4.4).
+pub const AUTO_CONSENT_KEY: &str = "cloud_summary.auto_consent";
+
+pub fn auto_consent(c: &Connection) -> AppResult<bool> {
+    Ok(crate::db::settings::get(c, AUTO_CONSENT_KEY)?.and_then(|v| v.as_bool()).unwrap_or(false))
+}
+
+fn auto_consent_required() -> AppError {
+    AppError::coded("CLOUD_CONSENT_REQUIRED", "自動摘要使用雲端模型前，需要先同意把逐字稿送到摘要服務")
+}
+
+/// A cloud model or ChatGPT plan can take automatic summaries.
+pub fn check_auto(c: &Connection, model_id: &str) -> AppResult<()> {
+    if !auto_consent(c)? {
+        return Err(auto_consent_required());
+    }
+    if model_id.starts_with("chatgpt:") {
+        chatgpt::resolve(c, model_id).map(drop)
+    } else {
+        cloud_summary::find(c, model_id).map(drop)
+    }
+}
+
+/// The approval an automatic summary runs with: made when the job runs, from the
+/// transcript as it is then, because the consent covers whatever was transcribed.
+pub(super) fn auto_approval(c: &Connection, request: &SummaryRequest) -> AppResult<Confirmation> {
+    if !auto_consent(c)? {
+        return Err(auto_consent_required());
+    }
+    let prepared = prepare(c, request, false)?;
+    Ok(Confirmation { fingerprint: prepared.fingerprint, anonymize_speakers: false })
+}
+
 fn alias(index: usize) -> String {
     let mut index = index + 1;
     let mut letters = Vec::new();
@@ -417,12 +451,53 @@ mod tests {
             assert_eq!(swap_names("【講者 A】與【講者 AA】", &[("【講者 A】".into(), "王".into()), ("【講者 AA】".into(), "林".into())]), "王與林");
             Ok(())
         }).unwrap();
+        // A cloud model passes the shape check; the database check needs the consent.
         let auto_summary = crate::meetings::TranscribeOptions {
             language: "zh".into(),
-            auto_summary: Some(request.options),
+            auto_summary: Some(request.options.clone()),
             ..Default::default()
         };
-        assert!(auto_summary.validate(None).is_err());
+        auto_summary.validate(None).unwrap();
+        db.with(|c| {
+            let mut options = request.options.clone();
+            assert_eq!(options.prepare_auto(c).unwrap_err().code(), "CLOUD_CONSENT_REQUIRED");
+            crate::db::settings::set(c, AUTO_CONSENT_KEY, &json!(true))?;
+            options.prepare_auto(c)?;
+            assert!(options.template_snapshot.is_some());
+            options.model_id = "missing".into();
+            assert!(options.prepare_auto(c).is_err());
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn automatic_cloud_summary_confirms_when_it_runs_and_needs_the_consent() {
+        const ONE: &str = r#"{"choices":[{"finish_reason":"stop","message":{"content":"{\"items\":[{\"kind\":\"decision\",\"text\":\"同意\",\"source_segment_ids\":[1]}]}"}}]}"#;
+        let (endpoint, server) = server(vec![reply(200, ONE)]);
+        let (db, mut request) = fixture(&endpoint, "王小明說確認");
+        db.with(|c| request.options.freeze_template(c)).unwrap();
+        let mut params = json!(request);
+        params["cloudAuto"] = json!(true);
+        let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
+        queue.register(JobKind::Summarize, Arc::new(SummaryJob(db.clone(), Arc::default())));
+        queue.start();
+
+        let job = queue.enqueue(JobKind::Summarize, Some("m"), None, &params).unwrap();
+        wait_for(&queue, &job.id, "failed");
+        assert_eq!(queue.get(&job.id).unwrap().error_code.as_deref(), Some("CLOUD_CONSENT_REQUIRED"));
+
+        db.with(|c| crate::db::settings::set(c, AUTO_CONSENT_KEY, &json!(true))).unwrap();
+        // Edits after queuing are what gets sent: the consent is not tied to a snapshot.
+        db.with(|c| { c.execute("UPDATE transcript_segments SET edited_text='改過的內容'", [])?; Ok(()) }).unwrap();
+        queue.retry(&job.id).unwrap();
+        wait_for(&queue, &job.id, "succeeded");
+        let requests = server.join().unwrap();
+        assert!(requests[0].body.to_string().contains("改過的內容"));
+        db.with(|c| {
+            assert_eq!(get(c, "m", None)?.unwrap().version.cloud_service.as_deref(), Some("Fixture"));
+            Ok(())
+        }).unwrap();
+        queue.shutdown();
     }
 
     #[test]

@@ -1,0 +1,21 @@
+{
+  "_note": "Hand-written from the documented response shape (2026-12); replace with a recorded response from the phase 0 benchmark.",
+  "id": "5551722-f677-48a4-abc1-0c8ef7d0e3a1",
+  "status": "completed",
+  "speech_model_used": "assemblyai-stt-3-7",
+  "language_code": "zh",
+  "audio_duration": 12.5,
+  "text": "大家好，我们开始开会。好的。今天讨论 API 的进度。",
+  "words": [
+    { "text": "大家", "start": 240, "end": 560, "confidence": 0.98, "speaker": "A" },
+    { "text": "好，", "start": 560, "end": 800, "confidence": 0.97, "speaker": "A" },
+    { "text": "我们", "start": 900, "end": 1200, "confidence": 0.95, "speaker": "A" },
+    { "text": "开始", "start": 1200, "end": 1500, "confidence": 0.96, "speaker": "A" },
+    { "text": "开会。", "start": 1500, "end": 1900, "confidence": 0.9, "speaker": "A" },
+    { "text": "好的。", "start": 2600, "end": 3000, "confidence": 0.8, "speaker": "B" },
+    { "text": "今天讨论", "start": 3400, "end": 4100, "confidence": 0.93, "speaker": "B" },
+    { "text": "API", "start": 4100, "end": 4500, "confidence": 0.91, "speaker": "B" },
+    { "text": "的进度。", "start": 4500, "end": 5200, "confidence": 0.94, "speaker": "B" }
+  ],
+  "utterances": []
+}

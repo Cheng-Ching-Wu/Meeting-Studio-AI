@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 
 use super::store::{self, TranscriptFile};
 use super::{SpeakerHint, TranscribeOptions};
+use crate::cloud_asr::{self, Poll, Recognition};
 use crate::db::{Db, settings};
 use crate::engine::{EngineManager, EngineState, ProbeReport};
 use crate::error::{AppError, AppResult};
@@ -58,6 +59,32 @@ fn span(stage: &str) -> (f64, f64) {
         offset += weight;
     }
     (offset, 0.0)
+}
+
+/// The same for cloud transcription, where waiting on the provider is most
+/// of the time.
+const CLOUD_STAGES: &[(&str, f64)] = &[
+    ("prepare", 0.04),
+    ("cloud_upload", 0.12),
+    ("cloud_wait", 0.76),
+    ("assemble", 0.04),
+    ("save", 0.04),
+];
+
+fn cloud_span(stage: &str) -> (f64, f64) {
+    let mut offset = 0.0;
+    for (name, weight) in CLOUD_STAGES {
+        if *name == stage {
+            return (offset, *weight);
+        }
+        offset += weight;
+    }
+    (offset, 0.0)
+}
+
+/// `asrModel` of a cloud transcript: `provider:model`.
+pub(super) fn cloud_model_id(r: &Recognition) -> String {
+    format!("{}:{}", r.provider.as_str(), r.model.as_deref().unwrap_or("default"))
 }
 
 /// Where an engine sub-step sits inside its stage: (start, width), 0..1.
@@ -139,6 +166,24 @@ pub(super) struct Checkpoint {
     /// The ASR model `transcribe` ran with.
     #[serde(default)]
     pub(super) asr_model: Option<String>,
+    /// "local" or "cloud", fixed when the job first runs so a retry does not
+    /// switch halfway (absent in checkpoints from before cloud transcription).
+    #[serde(default)]
+    pub(super) engine: Option<String>,
+    /// The provider job of a cloud transcription, so a retry or restart
+    /// continues it instead of uploading (and paying) again.
+    #[serde(default)]
+    pub(super) cloud: Option<CloudState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CloudState {
+    pub(super) provider: cloud_asr::ProviderId,
+    #[serde(default)]
+    pub(super) upload: Option<String>,
+    #[serde(default)]
+    pub(super) job_id: Option<String>,
 }
 
 impl Checkpoint {
@@ -160,6 +205,9 @@ pub(super) struct Files {
     aligned: PathBuf,
     diarization: PathBuf,
     transcript: PathBuf,
+    /// Cloud: the compressed upload, and the provider's result in our terms.
+    cloud_audio: PathBuf,
+    cloud: PathBuf,
 }
 
 impl Files {
@@ -171,6 +219,8 @@ impl Files {
             aligned: work.join("aligned.json"),
             diarization: work.join("diarization.json"),
             transcript: work.join("transcript.json"),
+            cloud_audio: work.join("cloud_input.ogg"),
+            cloud: work.join("cloud.json"),
         }
     }
 }
@@ -181,7 +231,11 @@ pub struct Pipeline {
     pub engine: Arc<EngineManager>,
     pub models: Arc<ModelManager>,
     pub resource_dir: Option<PathBuf>,
+    /// Opens cloud providers; `None` uses the stored keys (tests pass a fake).
+    pub cloud: Option<Arc<CloudFactory>>,
 }
+
+pub type CloudFactory = dyn Fn(cloud_asr::ProviderId) -> AppResult<Box<dyn cloud_asr::Provider>> + Send + Sync;
 
 /// Runs transcription jobs on the job queue.
 pub struct TranscribeJob(pub Arc<Pipeline>);
@@ -237,6 +291,24 @@ impl Pipeline {
             cp.done.push("prepare".into());
             save(cp)?;
         }
+        // Re-running diarization reuses local results, so it stays local.
+        let cloud = match cp.engine.as_deref() {
+            Some(engine) => engine == "cloud",
+            None => {
+                let cloud = !opts.rediarize
+                    && match opts.engine.as_deref() {
+                        Some(engine) => engine == "cloud",
+                        None => self.db.with(|c| cloud_asr::cloud_selected(c))?,
+                    };
+                cp.engine = Some(if cloud { "cloud" } else { "local" }.into());
+                save(cp)?;
+                cloud
+            }
+        };
+        if cloud {
+            return self.run_cloud(ctx, meeting_id, opts, &f, cp);
+        }
+
         let duration_ms = cp.duration_ms.unwrap_or(0);
         // Generous: hangs, not slow machines, are what this guards against
         // (CPU-only ASR runs at ~0.3 x real time, PHASE0 4.14).
@@ -316,16 +388,33 @@ impl Pipeline {
 
         ctx.check_cancelled()?;
         let (offset, _) = span("save");
-        ctx.progress("save", Some(offset));
+        self.commit(ctx, meeting_id, opts, &f, cp, detected, asr_id, json!({ "device": device }), offset)
+    }
+
+    /// The last stage of both engines: `transcript.json` becomes a new
+    /// version. `extra` adds engine-specific fields to the stored settings.
+    #[allow(clippy::too_many_arguments)]
+    fn commit(
+        &self,
+        ctx: &JobContext,
+        meeting_id: &str,
+        opts: &TranscribeOptions,
+        f: &Files,
+        cp: &mut Checkpoint,
+        detected: Option<String>,
+        asr_id: String,
+        extra: Value,
+        progress: f64,
+    ) -> AppResult<()> {
+        ctx.progress("save", Some(progress));
         let transcript: TranscriptFile = serde_json::from_slice(&std::fs::read(&f.transcript)?).map_err(|e| {
             tracing::error!(line = e.line(), column = e.column(), category = ?e.classify(), "transcript.json has an unexpected shape");
             AppError::Internal("逐字稿資料格式不正確，請重新執行辨識".into())
         })?;
-        let settings = json!({
+        let mut settings = json!({
             "pipeline": PIPELINE_VERSION,
             "language": { "requested": opts.language, "detected": detected },
             "asrModel": asr_id,
-            "device": device,
             "speakers": opts.speakers,
             "channel": opts.channel,
             "durationMs": cp.duration_ms,
@@ -333,7 +422,12 @@ impl Pipeline {
             "warnings": cp.warnings,
             "stages": cp.stages,
         });
-        cp.asr_model = Some(asr_id);
+        if let (Some(s), Value::Object(extra)) = (settings.as_object_mut(), extra) {
+            s.extend(extra);
+        }
+        // The version links to a catalog model; a cloud model is only named
+        // in the settings.
+        cp.asr_model = crate::models::catalog::find(&asr_id).map(|e| e.id.to_string());
         let auto_summary = if opts.rediarize { None } else { opts.auto_summary.as_ref() };
         let (version, summary) = self.db.with(|c| {
             ctx.check_cancelled()?;
@@ -347,6 +441,188 @@ impl Pipeline {
             speakers = transcript.speakers.len(), warnings = cp.warnings.len(), "transcript saved"
         );
         Ok(())
+    }
+
+    /// Cloud transcription after `prepare`: compress → upload → submit →
+    /// poll → assemble in Rust → save. No engine and no models are needed.
+    fn run_cloud(&self, ctx: &JobContext, meeting_id: &str, opts: &TranscribeOptions, f: &Files, cp: &mut Checkpoint) -> AppResult<()> {
+        let save = |cp: &Checkpoint| ctx.save_checkpoint(&serde_json::to_value(cp).unwrap_or(Value::Null));
+        let duration_ms = cp.duration_ms.unwrap_or(0);
+        let provider_id = match &cp.cloud {
+            Some(state) => state.provider,
+            None => self.db.with(|c| cloud_asr::selected_provider(c))?,
+        };
+        let name = provider_id.name();
+
+        if !(cp.is_done("transcribe") && f.cloud.is_file()) {
+            // Uploads are the slowest request: allow ~20 KB/s plus a margin.
+            let provider = match &self.cloud {
+                Some(open) => open(provider_id)?,
+                None => {
+                    let compat = self.db.with(|c| cloud_asr::compat_config(c))?;
+                    cloud_asr::open(provider_id, Duration::from_secs(300 + duration_ms / 1000 / 5), compat.as_ref())?
+                }
+            };
+            let started = Instant::now();
+            let recognition = if provider.synchronous() {
+                // One request carries the audio and brings the transcript back;
+                // an interrupted job simply sends it again.
+                cp.cloud = Some(CloudState { provider: provider_id, upload: None, job_id: None });
+                save(cp)?;
+                let (offset, weight) = cloud_span("cloud_upload");
+                ctx.progress("cloud_compress", Some(offset));
+                let dir = ffmpeg::require(self.resource_dir.as_deref())?;
+                let mut progress = |p: f64| ctx.progress("cloud_compress", Some(offset + weight * 0.3 * p));
+                ffmpeg::encode_for_upload(&dir, &f.input, &f.cloud_audio, cp.duration_ms, ctx.cancel_flag(), &mut progress)?;
+                ctx.progress("cloud_wait", Some(cloud_span("cloud_wait").0));
+                let keyterms = self.db.with(|c| Dictionary::load(c))?.prompt_terms;
+                let request = cloud_asr::Request { language: opts.language.clone(), speakers: opts.speakers, keyterms };
+                let result = cloud_asr::transcribe_file(provider.as_ref(), &dir, &f.cloud_audio, duration_ms, &request, ctx.cancel_flag());
+                let _ = std::fs::remove_file(&f.cloud_audio);
+                if result.is_err() {
+                    cp.cloud = None;
+                    let _ = save(cp);
+                }
+                result?
+            } else {
+                let state = cp.cloud.get_or_insert(CloudState { provider: provider_id, upload: None, job_id: None }).clone();
+                let job_id = match state.job_id {
+                    Some(id) => id,
+                    None => {
+                        let upload = match state.upload {
+                            Some(upload) => upload,
+                            None => {
+                                let (offset, weight) = cloud_span("cloud_upload");
+                                ctx.progress("cloud_compress", Some(offset));
+                                let dir = ffmpeg::require(self.resource_dir.as_deref())?;
+                                let mut progress = |p: f64| ctx.progress("cloud_compress", Some(offset + weight * 0.3 * p));
+                                ffmpeg::encode_for_upload(&dir, &f.input, &f.cloud_audio, cp.duration_ms, ctx.cancel_flag(), &mut progress)?;
+                                ctx.progress("cloud_upload", Some(offset + weight * 0.3));
+                                let bytes = std::fs::metadata(&f.cloud_audio)?.len();
+                                let upload = provider.upload(&f.cloud_audio, ctx.cancel_flag())?;
+                                tracing::info!(provider = provider_id.as_str(), bytes, "cloud transcription upload done");
+                                let _ = std::fs::remove_file(&f.cloud_audio);
+                                if let Some(s) = cp.cloud.as_mut() {
+                                    s.upload = Some(upload.clone());
+                                }
+                                save(cp)?;
+                                upload
+                            }
+                        };
+                        let keyterms = self.db.with(|c| Dictionary::load(c))?.prompt_terms;
+                        let request = cloud_asr::Request { language: opts.language.clone(), speakers: opts.speakers, keyterms };
+                        let id = match provider.submit(&upload, &request, ctx.cancel_flag()) {
+                            Ok(id) => id,
+                            Err(e) => {
+                                // An upload the provider no longer accepts (expired,
+                                // another project's key) is uploaded again next time.
+                                if e.code() == "CLOUD_ASR_REJECTED" {
+                                    cp.cloud = None;
+                                    save(cp)?;
+                                }
+                                return Err(e);
+                            }
+                        };
+                        if let Some(s) = cp.cloud.as_mut() {
+                            s.job_id = Some(id.clone());
+                        }
+                        save(cp)?;
+                        id
+                    }
+                };
+
+                let (offset, weight) = cloud_span("cloud_wait");
+                ctx.progress("cloud_wait", Some(offset));
+                let started_wait = Instant::now();
+                // Providers take a fraction of real time; the bar creeps toward
+                // 95 % of that estimate and the deadline only catches a stuck job.
+                let expected = Duration::from_secs((duration_ms / 1000 / 5).max(30));
+                let deadline = started_wait + Duration::from_secs(1800 + duration_ms / 1000 * 3);
+                let recognition = loop {
+                    let polled = provider.poll(&job_id, ctx.cancel_flag());
+                    match polled {
+                        Ok(Poll::Pending) => {}
+                        Ok(Poll::Done(r)) => break r,
+                        Ok(Poll::Failed(message)) => {
+                            tracing::warn!(provider = provider_id.as_str(), message_len = message.len(), "cloud transcription failed");
+                            cp.cloud = None;
+                            save(cp)?;
+                            return Err(AppError::coded("CLOUD_ASR_FAILED", format!("{name} 無法辨識這個音檔，請確認檔案有人聲，或稍後再試")));
+                        }
+                        Err(e) if e.code() == "CANCELLED" => {
+                            let _ = provider.delete(&job_id);
+                            cp.cloud = None;
+                            let _ = save(cp);
+                            return Err(e);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                    if Instant::now() > deadline {
+                        return Err(AppError::coded("CLOUD_ASR_TIMEOUT", format!("{name} 處理時間過長，請稍後按「重試」繼續等待結果")));
+                    }
+                    let frac = (started_wait.elapsed().as_secs_f64() / expected.as_secs_f64()).min(0.95);
+                    ctx.progress("cloud_wait", Some(offset + weight * frac));
+                    let interval = if started_wait.elapsed() < Duration::from_secs(60) { 3 } else { 10 };
+                    if let Err(e) = cloud_asr::wait(Duration::from_secs(interval), ctx.cancel_flag()) {
+                        let _ = provider.delete(&job_id);
+                        cp.cloud = None;
+                        let _ = save(cp);
+                        return Err(e);
+                    }
+                };
+                // The result is ours now; nothing needs to stay with the provider.
+                if let Err(e) = provider.delete(&job_id) {
+                    tracing::warn!(provider = provider_id.as_str(), code = e.code(), "could not delete the cloud transcript");
+                }
+                recognition
+            };
+            std::fs::write(&f.cloud, serde_json::to_vec(&recognition).map_err(|e| AppError::Internal(e.to_string()))?)?;
+            if recognition.words.is_empty() {
+                cp.warn("NO_SPEECH", "沒有偵測到可辨識的語音");
+            }
+            cp.asr_model = Some(cloud_model_id(&recognition));
+            cp.stages.insert(
+                "transcribe".into(),
+                json!({
+                    "provider": provider_id.as_str(), "model": recognition.model, "language": recognition.language,
+                    "words": recognition.words.len(), "waitMs": started.elapsed().as_millis() as u64,
+                }),
+            );
+            cp.done.retain(|s| !matches!(s.as_str(), "assemble" | "save"));
+            cp.done.push("transcribe".into());
+            save(cp)?;
+        }
+
+        let recognition: Recognition = serde_json::from_slice(&std::fs::read(&f.cloud)?)
+            .map_err(|_| AppError::Internal("雲端辨識結果格式不正確，請重新執行辨識".into()))?;
+        if !(cp.is_done("assemble") && f.transcript.is_file()) {
+            ctx.check_cancelled()?;
+            ctx.progress("assemble", Some(cloud_span("assemble").0));
+            let rules = self.db.with(|c| Dictionary::load(c))?.rules;
+            let (transcript, stats) = cloud_asr::assemble::assemble(&recognition, &crate::textnorm::Dictionary::from_rules(&rules));
+            std::fs::write(&f.transcript, serde_json::to_vec(&transcript).map_err(|e| AppError::Internal(e.to_string()))?)?;
+            cp.stages.insert("assemble".into(), stats);
+            cp.done.retain(|s| s != "save");
+            cp.done.push("assemble".into());
+            save(cp)?;
+        }
+
+        ctx.check_cancelled()?;
+        let detected = cloud_asr::our_language(recognition.language.as_deref());
+        let asr_id = cloud_model_id(&recognition);
+        // What the job cost by the built-in table; the provider's bill decides.
+        let keyterms = !self.db.with(|c| Dictionary::load(c))?.prompt_terms.is_empty();
+        let audio_ms = recognition.audio_ms.or(cp.duration_ms).unwrap_or(0);
+        let price = self.db.with(|c| cloud_asr::pricing::price_for(c, provider_id))?;
+        let estimated_usd = cloud_asr::pricing::estimate(&price, audio_ms, keyterms, &opts.language)
+            .map(|usd| (usd * 10_000.0).round() / 10_000.0);
+        let estimated_cost = estimated_usd.map(|usd| json!({ "usd": usd, "asOf": price.as_of }));
+        let extra = json!({
+            "engine": "cloud", "provider": provider_id.as_str(), "device": Value::Null,
+            "cloud": { "estimatedUsd": estimated_usd },
+            "estimatedCost": estimated_cost,
+        });
+        self.commit(ctx, meeting_id, opts, f, cp, detected, asr_id, extra, cloud_span("save").0)
     }
 
     fn prepare(
@@ -628,11 +904,11 @@ impl Pipeline {
 impl Pipeline {
     /// Options for re-running speaker diarization on a meeting (F-06): the
     /// current version's recognition settings with a new speaker hint.
+    /// A meeting recognised in the cloud keeps no local recognition to reuse:
+    /// its speakers are found again by recognising the whole meeting in the
+    /// cloud with the new hint, which the provider bills again.
     pub fn rediarize_options(&self, meeting_id: &str, speakers: SpeakerHint) -> AppResult<TranscribeOptions> {
         speakers.validate()?;
-        if self.models.ready_dir("diarization-community-1").is_err() {
-            return Err(AppError::coded("NO_DIARIZATION_MODEL", "尚未下載講者分離模型，請到「模型管理」下載"));
-        }
         let (busy, settings): (i64, Option<String>) = self.db.with(|c| {
             let busy = c.query_row(
                 "SELECT count(*) FROM processing_jobs
@@ -651,19 +927,39 @@ impl Pipeline {
         if busy > 0 {
             return Err(AppError::coded("BUSY", "這場會議已有辨識作業，請等它結束"));
         }
+        let settings: Value = settings.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+        let language = settings.pointer("/language/requested").and_then(Value::as_str).unwrap_or("auto").to_string();
+        let channel = settings.get("channel").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
+        if settings.get("engine").and_then(Value::as_str) == Some("cloud") {
+            if settings.get("provider").and_then(Value::as_str) == Some(cloud_asr::ProviderId::OpenaiCompat.as_str()) {
+                return Err(AppError::coded("NO_DIARIZATION", "這場會議用 OpenAI 相容端點辨識，那個服務沒有講者分離"));
+            }
+            let opts = TranscribeOptions {
+                language,
+                speakers,
+                channel,
+                engine: Some("cloud".into()),
+                ..Default::default()
+            };
+            opts.validate(None)?;
+            return Ok(opts);
+        }
+        if self.models.ready_dir("diarization-community-1").is_err() {
+            return Err(AppError::coded("NO_DIARIZATION_MODEL", "尚未下載講者分離模型，請到「模型管理」下載"));
+        }
         let f = Files::new(&super::work_dir(&self.paths, meeting_id));
         if !(f.input.is_file() && f.asr.is_file()) {
             return Err(rediarize_files_missing());
         }
-        let settings: Value = settings.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
         let opts = TranscribeOptions {
-            language: settings.pointer("/language/requested").and_then(Value::as_str).unwrap_or("auto").to_string(),
+            language,
             asr_model: settings.get("asrModel").and_then(Value::as_str).map(str::to_string),
             speakers,
-            channel: settings.get("channel").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
+            channel,
             device: None,
             rediarize: true,
             auto_summary: None,
+            engine: Some("local".into()),
         };
         opts.validate(None)?;
         Ok(opts)
@@ -685,11 +981,27 @@ pub(super) fn commit_transcript(
         let effective_text = if row.normalized_text.is_empty() { &row.raw_text } else { &row.normalized_text };
         !effective_text.trim().is_empty()
     });
-    let summary = if let Some(options) = auto_summary.filter(|options| has_text && crate::ollama::summary_model(&options.model_id).is_ok()) {
-        let request = SummaryRequest { meeting_id: meeting_id.into(), version_id: version_id.clone(), options: options.clone() };
-        Some(JobQueue::insert_queued(&tx, JobKind::Summarize, Some(meeting_id), Some(&options.model_id), &json!(request))?)
-    } else {
-        None
+    let summary = match auto_summary.filter(|_| has_text) {
+        Some(options) if options.is_local() => {
+            let request = SummaryRequest { meeting_id: meeting_id.into(), version_id: version_id.clone(), options: options.clone() };
+            Some(JobQueue::insert_queued(&tx, JobKind::Summarize, Some(meeting_id), Some(&options.model_id), &json!(request))?)
+        }
+        // A cloud model: queued only while the automatic-summary consent stands
+        // (it may have been withdrawn since the transcription was queued). The
+        // job confirms what it sends when it runs (`summaries::cloud::auto_approval`).
+        Some(options) => match crate::summaries::cloud::check_auto(&tx, &options.model_id) {
+            Ok(()) => {
+                let request = SummaryRequest { meeting_id: meeting_id.into(), version_id: version_id.clone(), options: options.clone() };
+                let mut params = json!(request);
+                params["cloudAuto"] = json!(true);
+                Some(JobQueue::insert_queued(&tx, JobKind::Summarize, Some(meeting_id), None, &params)?)
+            }
+            Err(e) => {
+                tracing::warn!(meeting = %meeting_id, error = %e, "automatic cloud summary skipped");
+                None
+            }
+        },
+        None => None,
     };
     // Commit the checkpoint with the outputs so resuming cannot enqueue them again.
     checkpoint.done.push("save".into());

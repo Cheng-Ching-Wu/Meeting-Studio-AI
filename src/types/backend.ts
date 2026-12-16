@@ -251,6 +251,60 @@ export type ModelEvent =
 export type JobKind = "import" | "transcribe" | "diarize" | "summarize" | "model_download" | "export" | "backup";
 export type JobStatus = "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
+/** Cloud transcription setup (`cloud_asr_status`). Keys never reach the frontend. */
+/** One hour of batch audio, in US dollars, from the built-in price table. */
+export interface CloudAsrPrice {
+  model: string;
+  perHour: number;
+  multilingualPerHour: number | null;
+  diarizationPerHour: number;
+  keytermsPerHour: number;
+  /** When the price was read (YYYY-MM-DD). */
+  asOf: string;
+  source: string;
+  /** False for an OpenAI-compatible endpoint without a price: only the length is shown. */
+  known: boolean;
+}
+
+export interface CloudAsrProvider {
+  id: string;
+  name: string;
+  hasKey: boolean;
+  price: CloudAsrPrice;
+  /** Separates speakers (the OpenAI-compatible endpoint does not). */
+  diarization: boolean;
+}
+
+/** An OpenAI-compatible `/audio/transcriptions` endpoint (OpenAI, Groq, a local Whisper server). */
+export interface CloudAsrCompat {
+  /** The API base, e.g. `https://api.openai.com/v1`. */
+  endpoint: string;
+  model: string;
+  /** Upload limit per request; longer recordings are sent in pieces. */
+  maxMb: number;
+  /** What an hour costs, for the estimate; unknown when null. */
+  perHour: number | null;
+}
+
+export interface CloudAsrStatus {
+  /** New transcriptions run in the cloud (setting `processing.mode`; new installs default to cloud). */
+  cloud: boolean;
+  provider: string;
+  providers: CloudAsrProvider[];
+  /** "first": confirm the first upload, then only show a notice. "always": confirm every upload. */
+  confirm: "first" | "always";
+  confirmed: boolean;
+  /** Dictionary terms are sent as key terms, which the provider prices extra. */
+  keyterms: boolean;
+  /** Recordings are queued for transcription as soon as they are finalized. */
+  autoTranscribe: boolean;
+  recordingLanguage: MeetingLanguage;
+  /** The user agreed that those recordings upload without a confirmation (cloud mode only). */
+  autoConsent: boolean;
+  /** The OpenAI-compatible endpoint's settings, once entered. */
+  compat: CloudAsrCompat | null;
+}
+
 export interface JobView {
   isPreview?: boolean;
   /** A `backup` job copying the data for a move. */
@@ -315,6 +369,8 @@ export interface TranscribeOptions {
   /** Overrides the compute strategy setting. */
   device?: "cuda" | "cpu" | null;
   autoSummary?: SummaryOptions;
+  /** Cloud or local for this meeting only; the `processing.mode` setting when omitted. */
+  engine?: "cloud" | "local" | null;
 }
 
 export interface ImportRequest extends TranscribeOptions {
@@ -484,6 +540,14 @@ export interface CloudSummaryModelInput {
   model: string;
   context: number;
   output: number;
+}
+
+/** One entry of an endpoint's model list. Sizes are known only where the provider reports them. */
+export interface CloudModelChoice {
+  id: string;
+  name: string | null;
+  context: number | null;
+  output: number | null;
 }
 
 export interface CloudSummaryModel extends CloudSummaryModelInput {

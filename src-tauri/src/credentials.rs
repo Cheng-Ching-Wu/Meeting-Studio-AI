@@ -34,6 +34,30 @@ pub fn delete_cloud_key(id: &str) -> AppResult<()> {
     }
 }
 
+fn asr_entry(provider: &str) -> AppResult<keyring::Entry> {
+    keyring::Entry::new(SERVICE, &format!("asr-provider-{provider}")).map_err(store_error)
+}
+
+/// API key of a cloud transcription provider (`cloud_asr::ProviderId::as_str`).
+pub fn asr_key(provider: &str) -> AppResult<Option<String>> {
+    match asr_entry(provider)?.get_password() {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(store_error(e)),
+    }
+}
+
+pub fn set_asr_key(provider: &str, key: &str) -> AppResult<()> {
+    asr_entry(provider)?.set_password(key).map_err(store_error)
+}
+
+pub fn delete_asr_key(provider: &str) -> AppResult<()> {
+    match asr_entry(provider)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(store_error(e)),
+    }
+}
+
 fn store_error(e: keyring::Error) -> AppError {
     // The error never includes the secret; log the kind only.
     tracing::warn!(kind = ?std::mem::discriminant(&e), "credential store error");

@@ -5,8 +5,12 @@
 //! returns the new segments without saving anything; `apply` replaces the
 //! segment with them in a new version (source `reprocess`), keeping the
 //! one before.
+//!
+//! In cloud mode `run_cloud` cuts the stretch with FFmpeg and sends it to
+//! the cloud provider instead; no engine or model is needed.
 
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -15,8 +19,10 @@ use serde_json::{Map, Value, json};
 use super::pipeline::{Files, Pipeline};
 use super::speakers::copy_version;
 use super::{LANGUAGES, TranscribeOptions};
+use crate::cloud_asr::{self, Poll};
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::ffmpeg;
 use crate::vocabulary::Dictionary;
 
 /// The engine refuses longer ranges; a segment is normally under 30 s.
@@ -100,20 +106,7 @@ struct EngineSegment {
 /// Ask the engine for the segment's stretch again, in `language`. Nothing
 /// is saved. The engine must be running.
 pub fn run(p: &Pipeline, meeting_id: &str, segment_id: &str, language: &str) -> AppResult<RetranscribePreview> {
-    if !LANGUAGES.contains(&language) {
-        return Err(AppError::InvalidInput("不支援的語言設定".into()));
-    }
-    let (t, dict) = p.db.with(|c| Ok((target(c, meeting_id, segment_id)?, Dictionary::load(c)?)))?;
-    if t.end_ms <= t.start_ms {
-        return Err(AppError::InvalidInput("這個段落沒有長度，無法重新辨識".into()));
-    }
-    if t.end_ms - t.start_ms > MAX_RANGE_MS {
-        return Err(AppError::InvalidInput("段落超過 10 分鐘，無法單段重新辨識".into()));
-    }
-    let input = Files::new(&super::work_dir(&p.paths, meeting_id)).input;
-    if !input.is_file() {
-        return Err(AppError::coded("AUDIO_MISSING", "找不到辨識用的音訊，請重新執行整場辨識"));
-    }
+    let (t, dict, input) = checked(p, meeting_id, segment_id, language)?;
 
     let device = p.choose_device(None, &|| {})?;
     // The model the transcript came from, while it is still downloaded.
@@ -153,6 +146,113 @@ pub fn run(p: &Pipeline, meeting_id: &str, segment_id: &str, language: &str) -> 
         model_id: model_id.to_string(),
         segments,
     })
+}
+
+/// The segment, the dictionary and the recognition input, once the request is valid.
+fn checked(p: &Pipeline, meeting_id: &str, segment_id: &str, language: &str) -> AppResult<(Target, Dictionary, std::path::PathBuf)> {
+    if !LANGUAGES.contains(&language) {
+        return Err(AppError::InvalidInput("不支援的語言設定".into()));
+    }
+    let (t, dict) = p.db.with(|c| Ok((target(c, meeting_id, segment_id)?, Dictionary::load(c)?)))?;
+    if t.end_ms <= t.start_ms {
+        return Err(AppError::InvalidInput("這個段落沒有長度，無法重新辨識".into()));
+    }
+    if t.end_ms - t.start_ms > MAX_RANGE_MS {
+        return Err(AppError::InvalidInput("段落超過 10 分鐘，無法單段重新辨識".into()));
+    }
+    let input = Files::new(&super::work_dir(&p.paths, meeting_id)).input;
+    if !input.is_file() {
+        return Err(AppError::coded("AUDIO_MISSING", "找不到辨識用的音訊，請重新執行整場辨識"));
+    }
+    Ok((t, dict, input))
+}
+
+/// The same with the cloud provider: the stretch is cut and compressed,
+/// uploaded, recognised, and deleted from the provider afterwards. Nothing
+/// is saved locally. The provider bills the stretch's length.
+pub fn run_cloud(p: &Pipeline, meeting_id: &str, segment_id: &str, language: &str) -> AppResult<RetranscribePreview> {
+    let (t, dict, input) = checked(p, meeting_id, segment_id, language)?;
+    let provider_id = p.db.with(|c| cloud_asr::selected_provider(c))?;
+    let name = provider_id.name();
+    let provider = match &p.cloud {
+        Some(open) => open(provider_id)?,
+        None => {
+            let compat = p.db.with(|c| cloud_asr::compat_config(c))?;
+            cloud_asr::open(provider_id, Duration::from_secs(120), compat.as_ref())?
+        }
+    };
+    let cancel = AtomicBool::new(false);
+    let clip = input.with_file_name(format!("retranscribe-{}.ogg", db::new_id()));
+    let ffmpeg_dir = ffmpeg::require(p.resource_dir.as_deref())?;
+    ffmpeg::encode_range_for_upload(&ffmpeg_dir, &input, &clip, t.start_ms, t.end_ms, &cancel)?;
+    let request = cloud_asr::Request { language: language.to_string(), keyterms: dict.prompt_terms.clone(), ..Default::default() };
+    if provider.synchronous() {
+        let length = (t.end_ms - t.start_ms) as u64;
+        let result = cloud_asr::transcribe_file(provider.as_ref(), &ffmpeg_dir, &clip, length, &request, &cancel);
+        let _ = std::fs::remove_file(&clip);
+        return Ok(preview(meeting_id, segment_id, &t, &dict, result?));
+    }
+    let upload = provider.upload(&clip, &cancel);
+    let _ = std::fs::remove_file(&clip);
+    let job = provider.submit(&upload?, &request, &cancel)?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let recognition = loop {
+        match provider.poll(&job, &cancel) {
+            Ok(Poll::Pending) => {}
+            Ok(Poll::Done(r)) => break r,
+            Ok(Poll::Failed(message)) => {
+                tracing::warn!(provider = provider_id.as_str(), message_len = message.len(), "cloud segment recognition failed");
+                return Err(AppError::coded("CLOUD_ASR_FAILED", format!("{name} 無法辨識這一段，可以換一種語言再試")));
+            }
+            Err(e) => {
+                let _ = provider.delete(&job);
+                return Err(e);
+            }
+        }
+        if Instant::now() > deadline {
+            let _ = provider.delete(&job);
+            return Err(AppError::coded("CLOUD_ASR_TIMEOUT", format!("{name} 處理時間過長，請稍後再試")));
+        }
+        cloud_asr::wait(Duration::from_secs(2), &cancel)?;
+    };
+    if let Err(e) = provider.delete(&job) {
+        tracing::warn!(provider = provider_id.as_str(), code = e.code(), "could not delete the cloud segment transcript");
+    }
+    Ok(preview(meeting_id, segment_id, &t, &dict, recognition))
+}
+
+/// A cloud recognition of the segment's stretch, as the preview.
+fn preview(meeting_id: &str, segment_id: &str, t: &Target, dict: &Dictionary, recognition: cloud_asr::Recognition) -> RetranscribePreview {
+    let (file, _) = cloud_asr::assemble::assemble(&recognition, &crate::textnorm::Dictionary::from_rules(&dict.rules));
+    let segments = from_assembled(file.segments, t.start_ms, t.end_ms);
+    let model_id = super::pipeline::cloud_model_id(&recognition);
+    tracing::info!(meeting = %meeting_id, model = model_id, segments = segments.len(), "segment re-recognised in the cloud");
+    RetranscribePreview {
+        version_id: t.version_id.clone(),
+        segment_id: segment_id.to_string(),
+        start_ms: t.start_ms,
+        end_ms: t.end_ms,
+        language: cloud_asr::our_language(recognition.language.as_deref()),
+        model_id,
+        segments,
+    }
+}
+
+/// Assembled cloud segments, timed from the start of the clip, as segments of the meeting.
+fn from_assembled(raw: Vec<super::store::SegmentOut>, start_ms: i64, end_ms: i64) -> Vec<NewSegment> {
+    let shifted = raw
+        .into_iter()
+        .map(|s| EngineSegment {
+            start: s.start + start_ms as f64 / 1000.0,
+            end: s.end + start_ms as f64 / 1000.0,
+            raw_text: s.raw_text,
+            normalized_text: s.normalized_text,
+            avg_logprob: s.avg_logprob,
+            no_speech_prob: s.no_speech_prob,
+            flags: s.flags,
+        })
+        .collect();
+    to_segments(shifted, start_ms, end_ms)
 }
 
 fn to_segments(raw: Vec<EngineSegment>, start_ms: i64, end_ms: i64) -> Vec<NewSegment> {

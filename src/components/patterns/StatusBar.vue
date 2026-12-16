@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { Cpu, ListTodo, Loader2, MemoryStick, Server, Sparkles } from "@lucide/vue";
 import JobsPanel from "@/components/patterns/JobsPanel.vue";
@@ -7,11 +7,20 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useJobsStore } from "@/stores/jobs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSystemStore } from "@/stores/system";
+import { useCloudAsrStore } from "@/stores/cloudAsr";
 import { formatBytes } from "@/lib/format";
 
 const { t } = useI18n();
 const system = useSystemStore();
 const jobs = useJobsStore();
+// In cloud mode the engine is not started, so its state is not news.
+const cloudAsr = useCloudAsrStore();
+onMounted(() => void cloudAsr.refresh().catch(() => {}));
+const cloud = computed(() =>
+  cloudAsr.configured
+    ? { cls: "text-success", label: t("status.cloud", { name: cloudAsr.provider?.name ?? "" }) }
+    : { cls: "text-warning", label: t("status.cloudNoKey") },
+);
 
 const jobsLabel = computed(() => {
   const running = jobs.active.filter((j) => j.status === "running").length;
@@ -75,7 +84,15 @@ const vram = computed(() => {
     role="status"
     aria-live="polite"
   >
-    <Tooltip>
+    <RouterLink
+      v-if="cloudAsr.cloudMode"
+      to="/settings"
+      class="flex items-center gap-1.5 rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <Sparkles class="size-3.5" aria-hidden="true" />
+      {{ t("status.processing") }}：<span :class="cloud.cls">{{ cloud.label }}</span>
+    </RouterLink>
+    <Tooltip v-else>
       <TooltipTrigger as-child>
         <RouterLink to="/models" class="flex items-center gap-1.5 rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
           <Sparkles class="size-3.5" aria-hidden="true" />
@@ -85,12 +102,12 @@ const vram = computed(() => {
       <TooltipContent v-if="engine.detail" class="max-w-96">{{ engine.detail }}</TooltipContent>
     </Tooltip>
 
-    <span class="flex items-center gap-1.5">
+    <span v-if="!cloudAsr.cloudMode" class="flex items-center gap-1.5">
       <Cpu class="size-3.5" aria-hidden="true" />
       {{ t("status.device") }}：{{ deviceLabel }}
     </span>
 
-    <Tooltip>
+    <Tooltip v-if="!cloudAsr.cloudMode || ollama.ok">
       <TooltipTrigger as-child>
         <span class="flex cursor-default items-center gap-1.5" tabindex="0">
           <Server class="size-3.5" aria-hidden="true" />

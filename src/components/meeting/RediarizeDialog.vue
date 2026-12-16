@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ipc, IpcError } from "@/lib/ipc";
 import { speakerHint, speakerProblem, type SpeakerMode } from "@/lib/meetings";
+import { formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
 import { useJobsStore } from "@/stores/jobs";
 
 const props = defineProps<{
@@ -20,7 +21,16 @@ const props = defineProps<{
   speakerCount: number;
   /** The current version has edited text or named speakers. */
   hasChanges: boolean;
+  /** Recognised in the cloud: no local recognition to reuse, so the whole meeting is recognised again. */
+  cloud?: boolean;
+  durationMs?: number | null;
+  language?: string;
 }>();
+const cloudAsr = useCloudAsrStore();
+const cost = computed(() => {
+  const usd = props.durationMs ? cloudAsr.estimate(props.durationMs, props.language) : null;
+  return usd === null ? "" : `，預估 ${formatUsd(usd)}（以服務商帳單為準）`;
+});
 const open = defineModel<boolean>("open", { required: true });
 
 const jobs = useJobsStore();
@@ -34,6 +44,7 @@ const starting = ref(false);
 
 watch(open, (o) => {
   if (!o) return;
+  if (props.cloud) void cloudAsr.refresh().catch(() => {});
   mode.value = "exact";
   count.value = props.speakerCount || undefined;
   min.value = undefined;
@@ -46,7 +57,7 @@ async function start() {
   try {
     const job = await ipc.meetingRediarize(props.meetingId, speakerHint(mode.value, ...fields()));
     jobs.upsert(job);
-    toast.success("已開始重跑講者分離", { description: "完成後會產生新版本，目前的版本會保留。" });
+    toast.success(props.cloud ? "已開始重新辨識整場" : "已開始重跑講者分離", { description: "完成後會產生新版本，目前的版本會保留。" });
     open.value = false;
   } catch (e) {
     toast.error("無法重跑講者分離", { description: e instanceof IpcError ? e.message : undefined });
@@ -61,7 +72,10 @@ async function start() {
     <DialogContent class="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>重跑講者分離</DialogTitle>
-        <DialogDescription>
+        <DialogDescription v-if="cloud">
+          這場會議是用雲端辨識的，沒有可以沿用的本機中間結果，所以會用新的講者人數把整場重新上傳到 {{ cloudAsr.provider?.name ?? "雲端服務" }} 辨識，並重新計費{{ cost }}。
+        </DialogDescription>
+        <DialogDescription v-else>
           沿用已完成的語音辨識，只重新判斷誰在說話，再重新切段、指派講者。講者人數判斷錯時特別有用。
         </DialogDescription>
       </DialogHeader>
@@ -88,14 +102,14 @@ async function start() {
       </div>
 
       <p class="text-xs text-muted-foreground">
-        在背景執行，約需要錄音長度的幾分之一。新版本的講者會重新命名為講者 A、B……
+        在背景執行，約需要錄音長度的幾分之一。<template v-if="cloud">文字也會重新辨識，可能和目前版本略有不同。</template>新版本的講者會重新命名為講者 A、B……
         <span v-if="hasChanges" class="text-warning">你在目前版本做的文字修改與講者名稱不會帶到新版本，但目前版本會完整保留，可在「版本記錄」查看或還原。</span>
       </p>
 
       <DialogFooter>
         <Button variant="ghost" @click="open = false">取消</Button>
         <Button :disabled="!!problem || starting" @click="start">
-          <Loader2 v-if="starting" class="size-4 animate-spin" aria-hidden="true" />開始
+          <Loader2 v-if="starting" class="size-4 animate-spin" aria-hidden="true" />{{ cloud ? "上傳並重新辨識" : "開始" }}
         </Button>
       </DialogFooter>
     </DialogContent>

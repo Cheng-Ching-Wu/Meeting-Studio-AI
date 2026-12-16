@@ -50,6 +50,9 @@ const STAGE_LABEL: Record<string, string> = {
   embeddings: "講者分離",
   speaker_counting: "講者分離",
   discrete_diarization: "講者分離",
+  cloud_compress: "壓縮音訊",
+  cloud_upload: "上傳音訊",
+  cloud_wait: "雲端辨識中",
   assemble: "整理逐字稿",
   save: "儲存逐字稿",
   // recording finalize

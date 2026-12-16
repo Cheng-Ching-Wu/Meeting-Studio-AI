@@ -130,6 +130,21 @@ impl SummaryOptions {
         Ok(())
     }
 
+    /// Runs on the local Ollama catalog; otherwise it names a cloud model or a ChatGPT plan.
+    pub fn is_local(&self) -> bool {
+        ollama::summary_model(&self.model_id).is_ok()
+    }
+
+    /// Before a transcription is queued with this automatic summary: the template
+    /// is frozen, and a cloud model must exist and have the automatic-summary consent.
+    pub fn prepare_auto(&mut self, c: &Connection) -> AppResult<()> {
+        self.freeze_template(c)?;
+        if !self.is_local() {
+            cloud::check_auto(c, &self.model_id)?;
+        }
+        Ok(())
+    }
+
     fn template(&self, c: &Connection) -> AppResult<Template> {
         match &self.template_snapshot {
             Some(template) => Ok(template.clone()),
@@ -983,6 +998,10 @@ impl JobHandler for SummaryJob {
         }
         let request: SummaryRequest = serde_json::from_value(ctx.params.clone())
             .map_err(|_| AppError::InvalidInput("摘要作業缺少來源逐字稿版本".into()))?;
+        if ctx.params.get("cloudAuto").and_then(Value::as_bool) == Some(true) {
+            let approval = self.0.with(|c| cloud::auto_approval(c, &request))?;
+            return cloud::run(&self.0, ctx, &request, &approval);
+        }
         if let Some(approval) = ctx.params.get("cloudApproval") {
             let approval = serde_json::from_value(approval.clone())
                 .map_err(|_| cloud::consent_required())?;

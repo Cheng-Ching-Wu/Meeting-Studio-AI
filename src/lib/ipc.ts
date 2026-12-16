@@ -3,6 +3,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CloudAsrCompat,
+  CloudAsrStatus,
   AppError,
   AppFolder,
   AppInfo,
@@ -67,6 +69,8 @@ import type {
   ChatGptModel,
   CloudSummaryModel,
   CloudSummaryModelInput,
+  CloudSummaryProvider,
+  CloudModelChoice,
   CloudSummaryPreview,
   SummarySectionEdit,
   SummaryTemplate,
@@ -164,6 +168,13 @@ export const ipc = {
   /** Validates with Hugging Face, stores in Windows Credential Manager, returns the account name. */
   hfTokenSet: (token: string) => call<string>("hf_token_set", { token }),
   hfTokenDelete: () => call<void>("hf_token_delete"),
+  cloudAsrStatus: () => call<CloudAsrStatus>("cloud_asr_status"),
+  /** Checks the key with the provider, then stores it in Windows Credential Manager. */
+  cloudAsrSetKey: (provider: string, key: string) => call<void>("cloud_asr_set_key", { provider, key }),
+  cloudAsrTest: (provider: string) => call<void>("cloud_asr_test", { provider }),
+  cloudAsrDeleteKey: (provider: string) => call<void>("cloud_asr_delete_key", { provider }),
+  /** Validates and stores the OpenAI-compatible endpoint's settings. */
+  cloudAsrSetCompat: (config: CloudAsrCompat) => call<void>("cloud_asr_set_compat", { config }),
   jobsList: () => call<JobView[]>("jobs_list"),
   jobCancel: (id: string) => call<void>("job_cancel", { id }),
   jobRetry: (id: string) => call<void>("job_retry", { id }),
@@ -174,6 +185,8 @@ export const ipc = {
   meetingImportParts: (request: ImportPartsRequest) => call<JobView>("meeting_import_parts", { request }),
   meetingImport: (request: ImportRequest) => call<ImportResult>("meeting_import", { request }),
   /** Queue recognition for a meeting without a transcript (a finished recording). */
+  /** Queues a failed cloud transcription again on this computer, with the same options. */
+  meetingTranscribeLocally: (jobId: string) => call<JobView>("meeting_transcribe_locally", { jobId }),
   meetingTranscribe: (meetingId: string, options: TranscribeOptions) =>
     call<JobView>("meeting_transcribe", { meetingId, options }),
   meetingsList: (limit?: number) => call<MeetingSummary[]>("meetings_list", { limit }),
@@ -208,6 +221,11 @@ export const ipc = {
     call<CloudSummaryModel>("cloud_model_save", { id, input, key, consent }),
   cloudModelDelete: (id: string) => call<void>("cloud_model_delete", { id }),
   cloudModelTest: (id: string) => call<void>("cloud_model_test", { id }),
+  // Only provider and endpoint matter for the list; the other fields are placeholders.
+  cloudModelChoices: (id: string | undefined, provider: CloudSummaryProvider, endpoint: string, key: string | undefined) =>
+    call<CloudModelChoice[]>("cloud_model_list_choices", {
+      id, key, input: { name: "", provider, endpoint, model: "", context: 100000, output: 4096 },
+    }),
   summaryCloudPreview: (request: SummaryRequest, anonymizeSpeakers: boolean) =>
     call<CloudSummaryPreview>("summary_cloud_preview", { request, anonymizeSpeakers }),
   summaryGenerate: (request: SummaryRequest, cloudConfirmation?: CloudSummaryConfirmation) =>

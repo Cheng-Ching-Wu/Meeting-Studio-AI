@@ -12,6 +12,7 @@ import SpeakerPanel from "@/components/meeting/SpeakerPanel.vue";
 import VersionsDialog from "@/components/meeting/VersionsDialog.vue";
 import ApplyDictionaryDialog from "@/components/meeting/ApplyDictionaryDialog.vue";
 import RetranscribeDialog from "@/components/meeting/RetranscribeDialog.vue";
+import AutoSummaryOptions from "@/components/meeting/AutoSummaryOptions.vue";
 import RediarizeDialog from "@/components/meeting/RediarizeDialog.vue";
 import TranscriptList from "@/components/meeting/TranscriptList.vue";
 import TranscriptToolbar from "@/components/meeting/TranscriptToolbar.vue";
@@ -50,6 +51,7 @@ import { applyReplace, mergeSegments, newSegmentAfter, splitSegment } from "@/li
 import { filterSegments, findMatches, matchesBySegment, NO_FILTER, replaceText, type Filter } from "@/lib/search";
 import { useJobsStore } from "@/stores/jobs";
 import { useModelsStore } from "@/stores/models";
+import { formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
 import type { MeetingDetail, MeetingLanguage, Peaks, Segment, Speaker, SummaryCitation, Transcript, WorkspaceTab } from "@/types/backend";
 
 const route = useRoute();
@@ -131,7 +133,51 @@ watch(
 // -- a recording waiting for recognition (no transcript, no job yet) ---------
 const models = useModelsStore();
 onMounted(() => models.start());
-const asrReady = computed(() => models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
+const cloudAsr = useCloudAsrStore();
+onMounted(() => void cloudAsr.refresh().catch(() => {}));
+// Follows the processing mode: cloud needs a key, local a downloaded model.
+const localAsrReady = computed(() => models.models.some((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
+const asrReady = computed(() => (cloudAsr.cloudMode ? cloudAsr.configured : localAsrReady.value));
+// A failed cloud recognition can run again on this computer with the same options.
+const canRunLocally = computed(() => {
+  const j = job.value;
+  return !!j && j.status === "failed" && !!j.errorCode?.startsWith("CLOUD_ASR") && localAsrReady.value;
+});
+const switchingLocal = ref(false);
+async function transcribeLocally() {
+  const j = job.value;
+  if (!j || switchingLocal.value) return;
+  switchingLocal.value = true;
+  try {
+    await ipc.meetingTranscribeLocally(j.id);
+    await jobs.refresh();
+    toast.success("已改用本機辨識", { description: "辨識在背景進行，完成時會通知。" });
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : "無法改用本機辨識");
+  } finally {
+    switchingLocal.value = false;
+  }
+}
+const uploadNotice = computed(() => {
+  const name = cloudAsr.provider?.name ?? "雲端服務";
+  const ms = meeting.value?.durationMs;
+  if (!ms) return `將上傳到 ${name}。`;
+  const usd = cloudAsr.estimate(ms, startLanguage.value);
+  return `將上傳到 ${name}（約 ${formatClock(ms)}${usd === null ? "" : `，預估 ${formatUsd(usd)}，以服務商帳單為準`}）`;
+});
+const confirmingUpload = ref(false);
+const startSummary = ref(false);
+const startSummaryOptions = ref<InstanceType<typeof AutoSummaryOptions> | null>(null);
+async function requestTranscription() {
+  if ((await startSummaryOptions.value?.ensureConsent()) === false) return;
+  if (cloudAsr.cloudMode && cloudAsr.needsConfirm) confirmingUpload.value = true;
+  else void startTranscription();
+}
+async function confirmUpload() {
+  confirmingUpload.value = false;
+  await cloudAsr.markConfirmed().catch(() => {});
+  await startTranscription();
+}
 const startLanguage = ref<MeetingLanguage>("zh");
 const startSpeakerMode = ref<"auto" | "exact">("auto");
 // Number inputs give undefined when empty.
@@ -147,13 +193,17 @@ async function startTranscription() {
   if (!m || starting.value || startProblem.value || !asrReady.value) return;
   starting.value = true;
   try {
+    const autoSummary = startSummaryOptions.value?.options();
     await ipc.meetingTranscribe(m.id, {
       language: startLanguage.value,
       speakers: speakerHint(startSpeakerMode.value, startSpeakerCount.value ?? null, null, null),
+      autoSummary,
     });
     m.transcriptStatus = "queued";
     await jobs.refresh();
-    toast.success("已加入辨識佇列", { description: "辨識在背景進行，完成時會通知。" });
+    toast.success("已加入辨識佇列", {
+      description: autoSummary ? "辨識完成後會自動排入摘要作業。" : "辨識在背景進行，完成時會通知。",
+    });
   } catch (e) {
     toast.error(e instanceof IpcError ? e.message : "無法開始辨識");
   } finally {
@@ -586,6 +636,8 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
 
 // -- what to show -------------------------------------------------------------
 const settings = computed(() => meeting.value?.version?.settings ?? null);
+// The OpenAI-compatible endpoint has no speaker separation to run again.
+const noDiarization = computed(() => settings.value?.engine === "cloud" && settings.value?.provider === "openai_compat");
 const warnings = computed(() => settings.value?.warnings ?? []);
 const LANGUAGE_LABEL: Record<string, string> = { zh: "中文", en: "英文", ja: "日文", ko: "韓文", "zh-en": "中英混合", auto: "自動偵測" };
 const runInfo = computed(() => {
@@ -653,7 +705,13 @@ const runInfo = computed(() => {
         <Skeleton v-else-if="loading" class="h-7 w-64" />
       </div>
       <div v-if="transcript && workspaceView === 'transcript'" class="flex shrink-0 items-center gap-1">
-        <Button variant="ghost" size="sm" :disabled="!!(job && isActive(job))" @click="rediarizeDialog = true">
+        <Button
+          variant="ghost"
+          size="sm"
+          :disabled="!!(job && isActive(job)) || noDiarization"
+          :title="noDiarization ? '這場會議用 OpenAI 相容端點辨識，那個服務沒有講者分離' : undefined"
+          @click="rediarizeDialog = true"
+        >
           <Users class="size-4" aria-hidden="true" />重跑講者
         </Button>
         <Button variant="ghost" size="sm" @click="dictionaryDialog = true">
@@ -698,7 +756,9 @@ const runInfo = computed(() => {
             <AudioLines class="size-4 text-primary" aria-hidden="true" />
             {{ meeting.transcriptStatus === "failed" ? "語音辨識失敗，可以重新開始" : "還沒有逐字稿" }}
           </h2>
-          <p class="mt-1 text-xs text-muted-foreground">確認錄音內容後，開始在本機辨識成逐字稿。</p>
+          <p class="mt-1 text-xs text-muted-foreground">
+            {{ cloudAsr.cloudMode ? uploadNotice : "確認錄音內容後，開始在本機辨識成逐字稿。" }}
+          </p>
         </div>
         <div class="grid grid-cols-[6rem_1fr] items-center gap-x-4 gap-y-3">
           <label for="start-language" class="text-sm">語言</label>
@@ -728,14 +788,27 @@ const runInfo = computed(() => {
             />
           </div>
         </div>
-        <p v-if="!asrReady && models.models.length" role="alert" class="text-xs text-warning">
+        <p v-if="!asrReady && cloudAsr.cloudMode" role="alert" class="text-xs text-warning">
+          雲端語音辨識還沒有 API 金鑰，請到
+          <RouterLink :to="{ name: 'settings' }" class="underline underline-offset-2">系統設定</RouterLink>
+          填入。
+        </p>
+        <p v-else-if="!asrReady && models.models.length" role="alert" class="text-xs text-warning">
           還沒有可用的語音辨識模型，請到
           <RouterLink :to="{ name: 'models' }" class="underline underline-offset-2">模型管理</RouterLink>
           下載一個。
         </p>
         <p v-else-if="startProblem" role="alert" class="text-xs text-destructive">{{ startProblem }}</p>
+        <AutoSummaryOptions
+          ref="startSummaryOptions"
+          v-model="startSummary"
+          class="border-t border-border pt-4"
+          :disabled="starting"
+          scope="套用到這場會議。"
+        />
+        <p v-if="startSummaryOptions?.problem" class="text-xs text-muted-foreground">{{ startSummaryOptions.problem }}</p>
         <div class="flex justify-end">
-          <Button size="sm" :disabled="starting || !!startProblem || !asrReady" @click="startTranscription">
+          <Button size="sm" :disabled="starting || !!startProblem || !asrReady || !!startSummaryOptions?.problem" @click="requestTranscription">
             <Loader2 v-if="starting" class="size-4 animate-spin" aria-hidden="true" />
             開始辨識
           </Button>
@@ -767,8 +840,13 @@ const runInfo = computed(() => {
       </template>
       <template v-else-if="job && ['failed', 'cancelled', 'interrupted'].includes(job.status)">
         <p v-if="job.errorMessage && job.status !== 'cancelled'" role="alert" class="text-sm text-destructive">{{ job.errorMessage }}</p>
-        <p class="text-xs text-muted-foreground">重試時會接續已完成的部分。</p>
-        <div class="flex justify-end">
+        <p class="text-xs text-muted-foreground">
+          重試時會接續已完成的部分。<template v-if="canRunLocally">也可以改用這台電腦上的模型辨識，不再上傳。</template>
+        </p>
+        <div class="flex justify-end gap-2">
+          <Button v-if="canRunLocally" variant="outline" size="sm" :disabled="switchingLocal" @click="transcribeLocally">
+            <Loader2 v-if="switchingLocal" class="size-3.5 animate-spin" aria-hidden="true" />改用本機辨識
+          </Button>
           <Button variant="outline" size="sm" @click="jobs.retry(job)">
             <RotateCcw class="size-3.5" aria-hidden="true" />重試
           </Button>
@@ -943,6 +1021,9 @@ const runInfo = computed(() => {
       :meeting-id="id"
       :speaker-count="new Set(segments.map((s) => s.speakerId).filter(Boolean)).size"
       :has-changes="hasChanges"
+      :cloud="settings?.engine === 'cloud'"
+      :duration-ms="meeting?.durationMs ?? null"
+      :language="settings?.language?.requested"
     />
 
     <RetranscribeDialog
@@ -971,6 +1052,21 @@ const runInfo = computed(() => {
           <Button :disabled="working" @click="createVersion">
             <Loader2 v-if="working" class="size-4 animate-spin" aria-hidden="true" />保存
           </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog :open="confirmingUpload" @update:open="(open) => { if (!open) confirmingUpload = false; }">
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>上傳錄音到 {{ cloudAsr.provider?.name }}？</DialogTitle>
+          <DialogDescription>{{ uploadNotice }}</DialogDescription>
+        </DialogHeader>
+        <p class="text-sm text-muted-foreground">
+          錄音會壓縮後上傳，由服務辨識並依音訊長度向你的帳戶收費；完成後程式會要求服務刪除這份音檔與結果。
+        </p>
+        <DialogFooter>
+          <Button variant="outline" @click="confirmingUpload = false">取消</Button>
+          <Button @click="confirmUpload">上傳並開始辨識</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

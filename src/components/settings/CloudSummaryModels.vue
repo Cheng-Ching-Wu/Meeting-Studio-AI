@@ -6,13 +6,16 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ipc, IpcError } from "@/lib/ipc";
-import type { CloudSummaryModel, CloudSummaryModelInput, CloudSummaryProvider } from "@/types/backend";
+import type { CloudModelChoice, CloudSummaryModel, CloudSummaryModelInput, CloudSummaryProvider } from "@/types/backend";
 
 const ENDPOINTS: Record<CloudSummaryProvider, string> = {
   open_ai: "https://api.openai.com/v1/chat/completions",
   anthropic: "https://api.anthropic.com/v1/messages",
 };
 const PROVIDERS: Record<CloudSummaryProvider, string> = { open_ai: "OpenAI 相容", anthropic: "Anthropic" };
+
+// Saved or deleted: first-run setup re-checks whether summaries are available.
+const emit = defineEmits<{ changed: [] }>();
 
 const models = ref<CloudSummaryModel[]>([]);
 const draft = ref<CloudSummaryModelInput | null>(null);
@@ -24,6 +27,17 @@ const loading = ref(true);
 const error = ref<string | null>(null);
 const formError = ref<string | null>(null);
 const consentStep = ref(false);
+// Model picker: the endpoint's model list, or free text when the list is unavailable.
+const CUSTOM = "__custom__";
+// Summaries rarely need more; a larger default only lengthens worst-case waits.
+const OUTPUT_CAP = 16384;
+const choices = ref<CloudModelChoice[] | null>(null);
+const choicesError = ref<string | null>(null);
+const manualModel = ref(false);
+const pickerValue = computed(() => {
+  const id = draft.value?.model ?? "";
+  return choices.value?.some((choice) => choice.id === id) ? id : CUSTOM;
+});
 
 const needsConsent = computed(() => draft.value && (
   !original.value || original.value.endpoint !== draft.value.endpoint.trim() || original.value.provider !== draft.value.provider
@@ -47,9 +61,59 @@ function edit(model?: CloudSummaryModel) {
   key.value = "";
   formError.value = null;
   consentStep.value = false;
+  resetChoices();
   draft.value = model
     ? { name: model.name, provider: model.provider, endpoint: model.endpoint, model: model.model, context: model.context, output: model.output }
     : { name: "", provider: "open_ai", endpoint: ENDPOINTS.open_ai, model: "", context: 128000, output: 4096 };
+}
+
+function resetChoices() {
+  choices.value = null;
+  choicesError.value = null;
+  manualModel.value = false;
+}
+
+async function loadChoices() {
+  const model = draft.value;
+  if (!model || inProgress.value) return;
+  choicesError.value = null;
+  inProgress.value = "choices";
+  try {
+    // An edited model may reuse its saved key, but only for the endpoint it was saved with.
+    const list = await ipc.cloudModelChoices(original.value?.id, model.provider, model.endpoint.trim(), key.value || undefined);
+    choices.value = list;
+    if (!list.length) {
+      choicesError.value = "這個端點沒有回傳可用的模型，請直接輸入模型代號";
+      manualModel.value = true;
+    } else {
+      manualModel.value = !!model.model && !list.some((choice) => choice.id === model.model);
+    }
+  } catch (e) {
+    choicesError.value = e instanceof IpcError ? e.message : "無法讀取模型清單，請直接輸入模型代號";
+    manualModel.value = true;
+  } finally {
+    inProgress.value = null;
+  }
+}
+
+function pickModel(event: Event) {
+  const model = draft.value;
+  if (!model) return;
+  const id = (event.target as HTMLSelectElement).value;
+  if (id === CUSTOM) {
+    manualModel.value = true;
+    return;
+  }
+  model.model = id;
+  const choice = choices.value?.find((item) => item.id === id);
+  if (!choice) return;
+  if (!model.name.trim()) model.name = choice.name ?? choice.id;
+  if (choice.context) model.context = Math.min(Math.max(choice.context, 4096), 2_000_000);
+  if (choice.output) model.output = Math.min(choice.output, OUTPUT_CAP, model.context - 2304);
+}
+
+function choiceLabel(choice: CloudModelChoice) {
+  return choice.name ? `${choice.name}（${choice.id}）` : choice.id;
 }
 
 function close() {
@@ -66,6 +130,7 @@ function setProvider(event: Event) {
   model.provider = provider;
   model.endpoint = ENDPOINTS[provider];
   key.value = "";
+  resetChoices();
 }
 
 async function save(consent = false) {
@@ -81,6 +146,7 @@ async function save(consent = false) {
     models.value = [...models.value.filter((item) => item.id !== model.id), model].sort((a, b) => a.name.localeCompare(b.name));
     draft.value = null;
     toast.success("已儲存雲端模型");
+    emit("changed");
   } catch (e) {
     formError.value = e instanceof IpcError ? e.message : "無法儲存雲端模型";
     consentStep.value = false;
@@ -112,6 +178,7 @@ async function remove() {
     await ipc.cloudModelDelete(model.id);
     models.value = models.value.filter((item) => item.id !== model.id);
     toast.success("已刪除雲端模型");
+    emit("changed");
   } catch (e) {
     error.value = e instanceof IpcError ? e.message : "無法刪除雲端模型";
   } finally {
@@ -181,16 +248,36 @@ async function remove() {
           </label>
           <label class="flex flex-col gap-1 text-sm">
             完整 API 端點網址
-            <Input v-model="draft.endpoint" :disabled="!!inProgress" type="url" required />
-          </label>
-          <label class="flex flex-col gap-1 text-sm">
-            模型代號
-            <Input v-model="draft.model" :disabled="!!inProgress" maxlength="120" required />
+            <Input v-model="draft.endpoint" :disabled="!!inProgress" type="url" required @change="resetChoices" />
           </label>
           <label class="flex flex-col gap-1 text-sm">
             API 金鑰
             <Input v-model="key" :disabled="!!inProgress" type="password" autocomplete="new-password" :placeholder="original?.hasKey ? '已設定，留空以保留' : '本機端點可留空'" />
           </label>
+          <div class="flex flex-col gap-1 text-sm">
+            <label for="cloud-model-id">模型代號</label>
+            <div class="flex gap-2">
+              <select
+                v-if="choices?.length && !manualModel"
+                id="cloud-model-id"
+                :value="pickerValue"
+                :disabled="!!inProgress"
+                class="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2"
+                @change="pickModel"
+              >
+                <option v-if="pickerValue === CUSTOM" :value="CUSTOM" disabled>請選擇模型</option>
+                <option v-for="choice in choices" :key="choice.id" :value="choice.id">{{ choiceLabel(choice) }}</option>
+                <option :value="CUSTOM">其他（自行輸入）…</option>
+              </select>
+              <Input v-else id="cloud-model-id" v-model="draft.model" class="min-w-0 flex-1" :disabled="!!inProgress" maxlength="120" required />
+              <Button type="button" variant="outline" :disabled="!!inProgress || !draft.endpoint.trim()" @click="loadChoices">
+                {{ inProgress === "choices" ? "讀取中…" : choices ? "重新讀取" : "讀取清單" }}
+              </Button>
+            </div>
+            <p v-if="choicesError" class="text-xs text-muted-foreground" role="status">{{ choicesError }}</p>
+            <p v-else-if="!choices" class="text-xs text-muted-foreground">填好端點與金鑰後可讀取清單；也可以直接輸入。</p>
+            <p v-else-if="!manualModel && draft.provider === 'anthropic'" class="text-xs text-muted-foreground">選擇後會自動帶入上下文長度與輸出上限。</p>
+          </div>
           <div class="grid grid-cols-2 gap-3">
             <label class="flex flex-col gap-1 text-sm">
               上下文長度（tokens）

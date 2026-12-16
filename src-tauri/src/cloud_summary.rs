@@ -252,6 +252,108 @@ pub fn delete(c: &mut Connection, id: &str) -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    pub id: String,
+    pub name: Option<String>,
+    pub context: Option<usize>,
+    pub output: Option<usize>,
+}
+
+/// Reads the model list of an endpoint before the model is saved. A key typed in the dialog
+/// wins; otherwise the saved key of `id` is used, and only if it belongs to this same endpoint.
+pub fn list_models(
+    c: &Connection,
+    id: Option<&str>,
+    mut input: ModelInput,
+    key: Option<&str>,
+) -> AppResult<Vec<ModelChoice>> {
+    input.endpoint = input.endpoint.trim().to_owned();
+    if input.endpoint.len() > 2048 {
+        return Err(invalid("請輸入有效的 API 端點網址"));
+    }
+    let key = match key.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(key) if key.len() > 1024 || !key.bytes().all(|b| b.is_ascii_graphic()) => {
+            return Err(invalid("API 金鑰格式不正確"));
+        }
+        Some(key) => Some(key.to_owned()),
+        None => match id {
+            Some(id) => {
+                find(c, id)?;
+                let stored = crate::credentials::cloud_key(id)?;
+                matching_key(stored.as_deref(), &input)
+            }
+            None => None,
+        },
+    };
+    Session::new(input, key, Duration::from_secs(20))?.models()
+}
+
+fn models_unsupported() -> AppError {
+    AppError::coded(
+        "CLOUD_MODELS_UNSUPPORTED",
+        "這個端點沒有提供模型清單，請直接輸入模型代號",
+    )
+}
+
+/// The models path next to a chat endpoint: `/v1/messages` → `/v1/models`,
+/// `/v1/chat/completions` → `/v1/models`. Azure deployments have no such list.
+fn models_path(provider: Provider, path: &str, azure: bool) -> Option<String> {
+    let path = path.trim_end_matches('/');
+    let prefix = match provider {
+        Provider::Anthropic => path.strip_suffix("/messages")?,
+        Provider::OpenAi if azure => return None,
+        Provider::OpenAi => path.strip_suffix("/chat/completions")?,
+    };
+    Some(format!("{prefix}/models"))
+}
+
+// Ids an OpenAI-compatible list returns that cannot write a summary.
+const NOT_CHAT: [&str; 11] = [
+    "embed", "tts", "whisper", "dall-e", "moderation", "transcribe", "image", "audio",
+    "realtime", "davinci", "babbage",
+];
+
+fn parse_models(provider: Provider, data: &Value) -> Option<Vec<ModelChoice>> {
+    let size = |item: &Value, keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| item.get(*key).and_then(Value::as_u64))
+            .map(|n| n as usize)
+    };
+    let list = data.get("data")?.as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim();
+                if id.is_empty() || id.chars().count() > 120 || id.chars().any(char::is_control) {
+                    return None;
+                }
+                let lower = id.to_ascii_lowercase();
+                if provider == Provider::OpenAi && NOT_CHAT.iter().any(|word| lower.contains(word)) {
+                    return None;
+                }
+                let name = item
+                    .get("display_name")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty() && *name != id && name.chars().count() <= 120)
+                    .map(str::to_owned);
+                Some(ModelChoice {
+                    id: id.to_owned(),
+                    name,
+                    context: size(item, &["max_input_tokens", "context_length", "context_window"]),
+                    output: match provider {
+                        Provider::Anthropic => size(item, &["max_tokens"]),
+                        Provider::OpenAi => None,
+                    },
+                })
+            })
+            .collect(),
+    )
+}
+
 pub struct Session {
     input: ModelInput,
     uri: Uri,
@@ -302,19 +404,7 @@ impl Session {
         if self.input.provider == Provider::Anthropic {
             req = req.header("anthropic-version", "2023-06-01");
         }
-        if let Some(key) = &self.key {
-            let azure = self.uri.host().is_some_and(|h| {
-                let host = h.to_ascii_lowercase();
-                host.ends_with(".openai.azure.com")
-                    || host.ends_with(".cognitiveservices.azure.com")
-            });
-            let (header, value) = match (self.input.provider, azure) {
-                (Provider::Anthropic, _) => ("x-api-key", key.clone()),
-                (Provider::OpenAi, true) => ("api-key", key.clone()),
-                (Provider::OpenAi, false) => ("authorization", format!("Bearer {key}")),
-            };
-            let mut value = HeaderValue::from_str(&value).map_err(|_| authenticate_error())?;
-            value.set_sensitive(true);
+        if let Some((header, value)) = self.auth_header()? {
             req = req.header(header, value);
         }
         let started = Instant::now();
@@ -375,6 +465,102 @@ impl Session {
             retry_after,
             data,
         })
+    }
+
+    fn azure(&self) -> bool {
+        self.uri.host().is_some_and(|h| {
+            let host = h.to_ascii_lowercase();
+            host.ends_with(".openai.azure.com") || host.ends_with(".cognitiveservices.azure.com")
+        })
+    }
+
+    fn auth_header(&self) -> AppResult<Option<(&'static str, HeaderValue)>> {
+        let Some(key) = &self.key else {
+            return Ok(None);
+        };
+        let (header, value) = match (self.input.provider, self.azure()) {
+            (Provider::Anthropic, _) => ("x-api-key", key.clone()),
+            (Provider::OpenAi, true) => ("api-key", key.clone()),
+            (Provider::OpenAi, false) => ("authorization", format!("Bearer {key}")),
+        };
+        let mut value = HeaderValue::from_str(&value).map_err(|_| authenticate_error())?;
+        value.set_sensitive(true);
+        Ok(Some((header, value)))
+    }
+
+    /// Lists the models the endpoint offers, for the picker in the model dialog.
+    fn models(&self) -> AppResult<Vec<ModelChoice>> {
+        let base = models_path(self.input.provider, self.uri.path(), self.azure())
+            .ok_or_else(models_unsupported)?;
+        let authority = self.uri.authority().map(|a| a.as_str()).unwrap_or_default();
+        let scheme = self.uri.scheme_str().unwrap_or("https");
+        let mut choices = Vec::new();
+        let mut after: Option<String> = None;
+        // Anthropic pages with after_id; five pages of 1000 is far more than any account has.
+        for _ in 0..5 {
+            let query = match (self.input.provider, &after) {
+                (Provider::Anthropic, Some(id)) => format!("?limit=1000&after_id={id}"),
+                (Provider::Anthropic, None) => "?limit=1000".to_owned(),
+                (Provider::OpenAi, _) => String::new(),
+            };
+            let uri: Uri = format!("{scheme}://{authority}{base}{query}")
+                .parse()
+                .map_err(|_| models_unsupported())?;
+            let mut req = self.agent.get(uri);
+            if self.input.provider == Provider::Anthropic {
+                req = req.header("anthropic-version", "2023-06-01");
+            }
+            if let Some((header, value)) = self.auth_header()? {
+                req = req.header(header, value);
+            }
+            let response = req.call().map_err(transport_error)?;
+            let status = response.status().as_u16();
+            match status {
+                200..=299 => {}
+                401 | 403 => return Err(authenticate_error()),
+                404 | 405 => return Err(models_unsupported()),
+                429 => {
+                    return Err(AppError::coded("CLOUD_RATE_LIMIT", "雲端服務請求過多，請稍後再試"));
+                }
+                status => {
+                    return Err(AppError::coded(
+                        "CLOUD_HTTP",
+                        format!("雲端服務回應錯誤（HTTP {status}）"),
+                    ));
+                }
+            }
+            let mut raw = Vec::new();
+            response
+                .into_body()
+                .into_reader()
+                .take(MAX_RESPONSE_BYTES + 1)
+                .read_to_end(&mut raw)
+                .map_err(|_| network_error())?;
+            if raw.len() as u64 > MAX_RESPONSE_BYTES {
+                return Err(models_unsupported());
+            }
+            let data: Value = serde_json::from_slice(&raw).map_err(|_| models_unsupported())?;
+            let page = parse_models(self.input.provider, &data).ok_or_else(models_unsupported)?;
+            let last = page.last().map(|choice| choice.id.clone());
+            choices.extend(page);
+            let more = data.get("has_more").and_then(Value::as_bool) == Some(true);
+            if self.input.provider != Provider::Anthropic || !more || last.is_none() {
+                break;
+            }
+            after = data
+                .get("last_id")
+                .and_then(Value::as_str)
+                .filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
+                .map(str::to_owned);
+            if after.is_none() {
+                break;
+            }
+        }
+        if self.input.provider == Provider::OpenAi {
+            choices.sort_by(|a, b| a.id.cmp(&b.id));
+        }
+        choices.dedup_by(|a, b| a.id == b.id);
+        Ok(choices)
     }
 
     fn body(
@@ -527,7 +713,11 @@ impl WireResponse {
         .iter()
         .any(|phrase| message.contains(phrase));
         keys.iter()
-            .any(|key| field == *key || (unsupported && message.contains(key)))
+            // Newer Claude models answer a forced tool_choice with a 400 that names the field
+            // but may not use any of the phrases above; fall back to plain JSON for it too.
+            .any(|key| {
+                field == *key || ((unsupported || *key == "tool_choice") && message.contains(key))
+            })
     }
 }
 

@@ -370,11 +370,9 @@ impl FinalizeJob {
             .map(|t| json!({ "track": t.track, "driftPpm": t.drift_ppm(), "corrected": t.stretch.is_some() }))
             .collect();
         let queued = self.db.with(|c| {
-            let auto = settings::get(c, "recording.auto_transcribe")?.and_then(|v| v.as_bool()).unwrap_or(false);
-            let language = settings::get(c, "asr.default_language")?
-                .and_then(|v| v.as_str().map(str::to_string))
-                .filter(|l| crate::meetings::LANGUAGES.contains(&l.as_str()))
-                .unwrap_or_else(|| "zh".into());
+            // Fixed now, so a later mode switch does not move a queued job.
+            let auto = crate::cloud_asr::auto_transcribe_engine(c)?;
+            let language = default_language(c)?;
             let tx = c.transaction()?;
             tx.execute(
                 "INSERT INTO meetings (id, title, meeting_date, duration_ms, language, transcript_status)
@@ -384,8 +382,8 @@ impl FinalizeJob {
                     title,
                     date,
                     mix_ms as i64,
-                    auto.then_some(&language),
-                    if auto { "queued" } else { "none" }
+                    auto.is_some().then_some(&language),
+                    if auto.is_some() { "queued" } else { "none" }
                 ],
             )?;
             for (o, p) in outputs.iter().zip(&probes) {
@@ -409,8 +407,8 @@ impl FinalizeJob {
             store::add_event(&tx, &session.id, &json!({ "type": "finalized", "mixMs": mix_ms, "tracks": drift }))?;
             store::set_status(&tx, &session.id, Status::Done, None)?;
             tx.execute("UPDATE processing_jobs SET meeting_id = ?2 WHERE id = ?1", params![ctx.id, session.meeting_id])?;
-            let queued = if auto {
-                let opts = crate::meetings::TranscribeOptions { language, ..Default::default() };
+            let queued = if let Some(engine) = auto {
+                let opts = crate::meetings::TranscribeOptions { language, engine: Some(engine.into()), ..Default::default() };
                 let params = serde_json::to_value(&opts).map_err(|e| AppError::Internal(e.to_string()))?;
                 Some(JobQueue::insert_queued(&tx, JobKind::Transcribe, Some(&session.meeting_id), None, &params)?)
             } else {
@@ -489,6 +487,13 @@ impl JobHandler for FinalizeJob {
             tracing::warn!(code = e.code(), "finalize failure not recorded: {e}");
         }
     }
+}
+
+/// The configured language used when a finalized recording queues recognition.
+pub(crate) fn default_language(c: &rusqlite::Connection) -> AppResult<String> {
+    Ok(settings::get(c, "asr.default_language")?
+        .and_then(|v| v.as_str().filter(|l| crate::meetings::LANGUAGES.contains(l)).map(str::to_string))
+        .unwrap_or_else(|| "zh".into()))
 }
 
 #[cfg(test)]

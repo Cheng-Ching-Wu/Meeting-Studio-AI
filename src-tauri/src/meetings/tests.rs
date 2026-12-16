@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::pipeline::{Checkpoint, Pipeline, TranscribeJob, commit_transcript, pick_device};
 use super::store::{self, TranscriptFile, save_transcript, speaker_label};
 use super::*;
+use crate::cloud_asr::ProviderId;
 use crate::engine::{EngineManager, EngineState, Launch, ProbeReport};
 use crate::jobs::{JobEvent, JobKind, JobQueue};
 use crate::models::{ModelEvent, ModelManager};
@@ -86,6 +87,42 @@ fn auto_summary_and_transcription_checkpoint_commit_together() {
         assert!(serde_json::from_str::<Checkpoint>(&saved_checkpoint).unwrap().done.iter().any(|stage| stage == "save"));
         Ok(())
     }).unwrap();
+}
+
+#[test]
+fn cloud_auto_summary_is_queued_only_with_the_consent() {
+    let (db, _dir) = db();
+    add_meeting(&db, "cloud");
+    let db = Arc::new(db);
+    let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
+    let options = SummaryOptions { model_id: "cloud-model".into(), ..Default::default() };
+    let settings = json!({ "language": "zh" });
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO cloud_summary_models (id, name, provider, endpoint, model, context, output, revision)
+             VALUES ('cloud-model','Cloud','open_ai','https://example.test/v1/chat/completions','m',4096,256,'r')",
+            [],
+        )?;
+        Ok(())
+    }).unwrap();
+    for consent in [false, true] {
+        db.with(|c| crate::db::settings::set(c, crate::summaries::cloud::AUTO_CONSENT_KEY, &json!(consent))).unwrap();
+        let job = queue.enqueue(JobKind::Transcribe, Some("cloud"), None, &settings).unwrap();
+        let (version, successor) = db
+            .with(|c| commit_transcript(c, &job.id, "cloud", &sample(), &settings, &mut Checkpoint::default(), Some(&options)))
+            .unwrap();
+        assert_eq!(successor.is_some(), consent);
+        if let Some(summary) = successor {
+            assert_eq!(summary.kind, JobKind::Summarize);
+            assert_eq!(summary.model_id, None);
+            let params: String = db
+                .with(|c| Ok(c.query_row("SELECT params_json FROM processing_jobs WHERE id = ?1", [&summary.id], |r| r.get(0))?))
+                .unwrap();
+            let params: Value = serde_json::from_str(&params).unwrap();
+            assert_eq!(params["cloudAuto"], json!(true));
+            assert_eq!(params["versionId"], json!(version));
+        }
+    }
 }
 
 #[test]
@@ -434,12 +471,14 @@ fn run_import_e2e(auto_summary: bool) {
     let paths = AppPaths::new(dir.path().join("data"));
     paths.ensure().unwrap();
     let db = Arc::new(Db::open(&paths.database).unwrap());
+    // A new database defaults to cloud transcription; this test runs the engine.
+    db.with(|c| crate::db::settings::set(c, crate::cloud_asr::MODE_KEY, &json!("local"))).unwrap();
     let launch = Launch::resolve(None, models_dir.clone(), paths.meetings_dir.clone(), paths.cache_dir.clone()).unwrap();
     let engine = EngineManager::new(Ok(launch), Box::new(|_: &EngineState| {}), None);
     engine.start().unwrap();
     let models = ModelManager::new(models_dir, db.clone(), Box::new(|_: &ModelEvent| {})).unwrap();
     let queue = JobQueue::new(db.clone(), Box::new(|_: &JobEvent| {})).unwrap();
-    let pipeline = Arc::new(Pipeline { db: db.clone(), paths: paths.clone(), engine: engine.clone(), models, resource_dir: None });
+    let pipeline = Arc::new(Pipeline { db: db.clone(), paths: paths.clone(), engine: engine.clone(), models, resource_dir: None, cloud: None });
     queue.register(JobKind::Transcribe, Arc::new(TranscribeJob(pipeline)));
     if auto_summary {
         queue.register(JobKind::Summarize, Arc::new(crate::summaries::SummaryJob(db.clone(), Arc::default())));
@@ -737,6 +776,32 @@ fn versions_are_listed_read_and_restored() {
 }
 
 #[test]
+fn dictionary_preview_calculates_changes_without_an_installed_engine() {
+    let db = Db::open_in_memory().unwrap();
+    add_meeting(&db, "m1");
+    let mut transcript = sample();
+    transcript.segments[0].raw_text = "软件です".into();
+    transcript.segments[0].normalized_text = "软件です".into();
+    let version = db.with(|c| {
+        c.execute(
+            "INSERT INTO vocabulary (id, kind, term, replacement, enabled) VALUES ('v1', 'replace', '開始', '開工', 1)",
+            [],
+        )?;
+        save_transcript(c, "m1", &transcript, None, &json!({ "language": { "requested": "zh" } }))
+    }).unwrap();
+    let engine = EngineManager::new(Err("not installed".into()), Box::new(|_| {}), None);
+    for mode in ["cloud", "local"] {
+        db.with(|c| crate::db::settings::set(c, crate::cloud_asr::MODE_KEY, &json!(mode))).unwrap();
+        let preview = crate::commands::dictionary_preview_for(&db, &engine, "m1").unwrap();
+        assert_eq!((preview.version_id.as_str(), preview.segments), (version.as_str(), 2));
+        assert_eq!(preview.changes.len(), 1);
+        let change = &preview.changes[0];
+        assert_eq!((change.seq, change.before.as_deref(), change.after.as_str()), (2, Some("開始吧"), "開工吧"));
+        assert!(matches!(engine.state(), EngineState::NotInstalled { .. }));
+    }
+}
+
+#[test]
 fn dictionary_changes_go_into_a_new_version() {
     let (db, _dir) = db();
     add_meeting(&db, "m1");
@@ -927,4 +992,274 @@ fn only_unused_speakers_are_removed() {
     let seg = t2.segments.iter().find(|s| s.speaker_id.as_deref() == Some(used.as_str())).unwrap();
     db.with(|c| speakers::set_segment_speaker(c, &speakers::SegmentSpeaker { segment_id: seg.id.clone(), speaker_id: None })).unwrap();
     assert_eq!(db.with(|c| speakers::remove(c, &used)).unwrap_err().code(), "INVALID_INPUT");
+}
+
+/// A cloud provider that answers from memory and records what it was asked.
+#[derive(Default)]
+struct FakeCloud {
+    calls: std::sync::Mutex<Vec<String>>,
+    polls: std::sync::atomic::AtomicUsize,
+    fail: bool,
+}
+
+impl crate::cloud_asr::Provider for Arc<FakeCloud> {
+    fn upload(&self, file: &Path, _: &std::sync::atomic::AtomicBool) -> AppResult<String> {
+        assert!(std::fs::metadata(file).unwrap().len() > 0, "compressed upload is empty");
+        self.calls.lock().unwrap().push("upload".into());
+        Ok("upload-1".into())
+    }
+    fn submit(&self, upload: &str, request: &crate::cloud_asr::Request, _: &std::sync::atomic::AtomicBool) -> AppResult<String> {
+        self.calls.lock().unwrap().push(format!("submit {upload} {} {:?}", request.language, request.keyterms));
+        Ok("job-1".into())
+    }
+    fn poll(&self, id: &str, _: &std::sync::atomic::AtomicBool) -> AppResult<crate::cloud_asr::Poll> {
+        use crate::cloud_asr::{Poll, ProviderId, Recognition, Word};
+        assert_eq!(id, "job-1");
+        if self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return Ok(Poll::Pending);
+        }
+        if self.fail {
+            return Ok(Poll::Failed("no speech".into()));
+        }
+        let w = |text: &str, start: u64, end: u64, speaker: &str| Word {
+            text: text.into(), start_ms: start, end_ms: end, speaker: Some(speaker.into()), confidence: Some(0.9),
+        };
+        Ok(Poll::Done(Recognition {
+            provider: ProviderId::AssemblyAi,
+            model: Some("assemblyai-stt-3-7".into()),
+            language: Some("zh".into()),
+            audio_ms: Some(2000),
+            words: vec![w("我们", 0, 500, "A"), w("开会。", 500, 1100, "A"), w("好的。", 1300, 1900, "B")],
+        }))
+    }
+    fn delete(&self, id: &str) -> AppResult<()> {
+        self.calls.lock().unwrap().push(format!("delete {id}"));
+        Ok(())
+    }
+    fn test(&self) -> AppResult<()> {
+        Ok(())
+    }
+}
+
+/// Imports a 2 s tone and transcribes it with `fake` in cloud mode; returns
+/// the job and the meeting.
+fn cloud_run<P>(fake: P, provider: ProviderId) -> Option<(crate::jobs::JobView, String, Arc<Db>, AppPaths, tempfile::TempDir)>
+where
+    P: crate::cloud_asr::Provider + Clone + Send + Sync + 'static,
+{
+    let (ffmpeg, _) = crate::ffmpeg::locate(None)?;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(dir.path().join("data"));
+    paths.ensure().unwrap();
+    let db = Arc::new(Db::open(&paths.database).unwrap());
+    db.with(|c| {
+        crate::db::settings::set(c, crate::cloud_asr::MODE_KEY, &json!("cloud"))?;
+        crate::db::settings::set(c, crate::cloud_asr::PROVIDER_KEY, &json!(provider.as_str()))?;
+        c.execute("INSERT INTO vocabulary (id, kind, term, enabled) VALUES ('v1', 'prompt', 'Meeting Studio', 1)", [])?;
+        Ok(())
+    })
+    .unwrap();
+    // No engine at all: cloud transcription must not need it.
+    let engine = EngineManager::new(Err("not installed".into()), Box::new(|_: &EngineState| {}), None);
+    let models = ModelManager::new(dir.path().join("models"), db.clone(), Box::new(|_: &ModelEvent| {})).unwrap();
+    let queue = JobQueue::new(db.clone(), Box::new(|_: &JobEvent| {})).unwrap();
+    let opener = fake.clone();
+    let pipeline = Arc::new(Pipeline {
+        db: db.clone(), paths: paths.clone(), engine, models, resource_dir: None,
+        cloud: Some(Arc::new(move |_| Ok(Box::new(opener.clone()) as Box<dyn crate::cloud_asr::Provider>))),
+    });
+    queue.register(JobKind::Transcribe, Arc::new(TranscribeJob(pipeline)));
+    queue.start();
+
+    let src = dir.path().join("cloud.wav");
+    make_tone(&ffmpeg, &src, 2);
+    let options = TranscribeOptions { language: "zh-en".into(), ..Default::default() };
+    let req = ImportRequest { path: src.display().to_string(), title: None, meeting_date: None, tags: vec![], options: options.clone() };
+    let meeting = import(&paths, &ffmpeg, &db, &req).unwrap();
+    let job = queue.enqueue(JobKind::Transcribe, Some(&meeting), None, &serde_json::to_value(&options).unwrap()).unwrap();
+    let end = wait_for(&queue, &job.id, Duration::from_secs(120), |j| !matches!(j.status.as_str(), "queued" | "running"));
+    queue.shutdown();
+    Some((end, meeting, db, paths, dir))
+}
+
+#[test]
+fn cloud_transcription_needs_no_engine_and_saves_a_normal_version() {
+    let fake = Arc::new(FakeCloud::default());
+    let Some((job, meeting, db, paths, _dir)) = cloud_run(fake.clone(), ProviderId::AssemblyAi) else { return };
+    assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["upload".to_string(), "submit upload-1 zh-en [\"Meeting Studio\"]".into(), "delete job-1".into()]
+    );
+    db.with(|c| {
+        let (model_id, settings): (Option<String>, String) = c.query_row(
+            "SELECT model_id, settings_json FROM transcript_versions WHERE meeting_id = ?1 AND is_current = 1",
+            [&meeting],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(model_id, None);
+        let settings: Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(settings["asrModel"], "assemblyai:assemblyai-stt-3-7");
+        assert_eq!(settings["engine"], "cloud");
+        assert_eq!(settings["provider"], "assemblyai");
+        assert_eq!(settings["language"]["detected"], "zh");
+        let mut st = c.prepare(
+            "SELECT s.normalized_text, sp.label FROM transcript_segments s JOIN transcript_versions v ON v.id = s.version_id
+             JOIN speakers sp ON sp.id = s.speaker_id WHERE v.meeting_id = ?1 ORDER BY s.seq",
+        )?;
+        let rows: Vec<(String, String)> = st.query_map([&meeting], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        assert_eq!(rows, vec![("我們開會。".to_string(), "A".to_string()), ("好的。".into(), "B".into())]);
+        let status: String = c.query_row("SELECT transcript_status FROM meetings WHERE id = ?1", [&meeting], |r| r.get(0))?;
+        assert_eq!(status, "done");
+        Ok(())
+    })
+    .unwrap();
+    // The compressed upload does not stay on disk.
+    assert!(!super::work_dir(&paths, &meeting).join("cloud_input.ogg").exists());
+}
+
+#[test]
+fn cloud_meetings_redo_segments_and_speakers_in_the_cloud() {
+    let Some((job, meeting, db, paths, dir)) = cloud_run(Arc::new(FakeCloud::default()), ProviderId::AssemblyAi) else { return };
+    assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
+    let fake = Arc::new(FakeCloud::default());
+    let opener = fake.clone();
+    let engine = EngineManager::new(Err("not installed".into()), Box::new(|_: &EngineState| {}), None);
+    let models = ModelManager::new(dir.path().join("models"), db.clone(), Box::new(|_: &ModelEvent| {})).unwrap();
+    let pipeline = Pipeline {
+        db: db.clone(), paths: paths.clone(), engine, models, resource_dir: None,
+        cloud: Some(Arc::new(move |_| Ok(Box::new(opener.clone()) as Box<dyn crate::cloud_asr::Provider>))),
+    };
+    let (segment, start, end): (String, i64, i64) = db
+        .with(|c| Ok(c.query_row(
+            "SELECT s.id, s.start_ms, s.end_ms FROM transcript_segments s JOIN transcript_versions v ON v.id = s.version_id
+             WHERE v.meeting_id = ?1 AND v.is_current = 1 ORDER BY s.seq LIMIT 1",
+            [&meeting],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?))
+        .unwrap();
+
+    // One segment: no engine, the clip goes up and is deleted afterwards.
+    let preview = super::retranscribe::run_cloud(&pipeline, &meeting, &segment, "zh").unwrap();
+    assert_eq!(preview.model_id, "assemblyai:assemblyai-stt-3-7");
+    assert!(!preview.segments.is_empty());
+    assert!(preview.segments.iter().all(|s| s.start_ms >= start && s.end_ms <= end));
+    assert_eq!(preview.segments[0].normalized_text, "我們開會。");
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["upload".to_string(), "submit upload-1 zh [\"Meeting Studio\"]".into(), "delete job-1".into()]
+    );
+    let leftovers = std::fs::read_dir(super::work_dir(&paths, &meeting)).unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("retranscribe-"))
+        .count();
+    assert_eq!(leftovers, 0);
+
+    // Speakers: the whole meeting again in the cloud, without the local diarization model.
+    let opts = pipeline.rediarize_options(&meeting, SpeakerHint::Exact { count: 2 }).unwrap();
+    assert_eq!(opts.engine.as_deref(), Some("cloud"));
+    assert!(!opts.rediarize);
+    assert_eq!(opts.language, "zh-en");
+    assert_eq!(opts.speakers, SpeakerHint::Exact { count: 2 });
+}
+
+/// A provider that answers in the request (like Deepgram), with a tiny
+/// upload limit so a 2 s recording goes in pieces.
+#[derive(Default)]
+struct FakeSync {
+    pieces: std::sync::Mutex<Vec<u64>>,
+}
+
+impl crate::cloud_asr::Provider for Arc<FakeSync> {
+    fn synchronous(&self) -> bool {
+        true
+    }
+    fn max_upload_bytes(&self) -> Option<u64> {
+        Some(1500)
+    }
+    fn transcribe(
+        &self,
+        file: &Path,
+        _: &crate::cloud_asr::Request,
+        duration_ms: u64,
+        _: &std::sync::atomic::AtomicBool,
+    ) -> AppResult<crate::cloud_asr::Recognition> {
+        use crate::cloud_asr::{ProviderId, Recognition, Word};
+        let bytes = std::fs::metadata(file).unwrap().len();
+        assert!((1..=self.max_upload_bytes().unwrap()).contains(&bytes), "{bytes}");
+        let mut pieces = self.pieces.lock().unwrap();
+        pieces.push(duration_ms);
+        let n = pieces.len();
+        Ok(Recognition {
+            provider: ProviderId::Deepgram,
+            model: Some("nova-3".into()),
+            language: Some("zh-TW".into()),
+            audio_ms: Some(duration_ms),
+            words: vec![Word { text: format!("第{n}段。"), start_ms: 100, end_ms: 400, speaker: Some("0".into()), confidence: None }],
+        })
+    }
+    fn upload(&self, _: &Path, _: &std::sync::atomic::AtomicBool) -> AppResult<String> {
+        unreachable!("synchronous providers do not upload first")
+    }
+    fn submit(&self, _: &str, _: &crate::cloud_asr::Request, _: &std::sync::atomic::AtomicBool) -> AppResult<String> {
+        unreachable!()
+    }
+    fn poll(&self, _: &str, _: &std::sync::atomic::AtomicBool) -> AppResult<crate::cloud_asr::Poll> {
+        unreachable!()
+    }
+    fn delete(&self, _: &str) -> AppResult<()> {
+        Ok(())
+    }
+    fn test(&self) -> AppResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_synchronous_provider_gets_long_input_in_pieces() {
+    let fake = Arc::new(FakeSync::default());
+    let Some((job, meeting, db, paths, _dir)) = cloud_run(fake.clone(), ProviderId::Deepgram) else { return };
+    assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
+    let pieces = fake.pieces.lock().unwrap().clone();
+    assert!(pieces.len() >= 2, "{pieces:?}");
+    assert!((pieces.iter().sum::<u64>() as i64 - 2000).abs() < 50, "{pieces:?}");
+    db.with(|c| {
+        let mut st = c.prepare(
+            "SELECT s.normalized_text, s.start_ms FROM transcript_segments s JOIN transcript_versions v ON v.id = s.version_id
+             WHERE v.meeting_id = ?1 ORDER BY s.seq",
+        )?;
+        let rows: Vec<(String, i64)> = st.query_map([&meeting], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        assert_eq!(rows.len(), pieces.len());
+        assert_eq!(rows[0], ("第1段。".to_string(), 100));
+        // The second piece's word is moved to where that piece starts.
+        assert_eq!(rows[1].1, pieces[0] as i64 + 100);
+        let settings: String = c.query_row(
+            "SELECT settings_json FROM transcript_versions WHERE meeting_id = ?1 AND is_current = 1", [&meeting], |r| r.get(0),
+        )?;
+        let settings: Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(settings["engine"], "cloud");
+        assert_eq!(settings["asrModel"], "deepgram:nova-3");
+        assert_eq!(settings["provider"], "deepgram");
+        assert_eq!(settings["language"]["requested"], "zh-en");
+        assert_eq!(settings["cloud"]["estimatedUsd"], 0.0002);
+        assert_eq!(settings["estimatedCost"]["usd"], settings["cloud"]["estimatedUsd"]);
+        Ok(())
+    })
+    .unwrap();
+    let work = super::work_dir(&paths, &meeting);
+    assert!(!work.join("cloud_input.piece.ogg").exists());
+    assert!(!work.join("cloud_input.ogg").exists());
+}
+
+#[test]
+fn a_failed_cloud_job_starts_over_on_retry() {
+    let fake = Arc::new(FakeCloud { fail: true, ..Default::default() });
+    let Some((job, _meeting, db, _paths, _dir)) = cloud_run(fake, ProviderId::AssemblyAi) else { return };
+    assert_eq!(job.status, "failed");
+    assert_eq!(job.error_code.as_deref(), Some("CLOUD_ASR_FAILED"));
+    let checkpoint: String = db
+        .with(|c| Ok(c.query_row("SELECT checkpoint_json FROM processing_jobs WHERE id = ?1", [&job.id], |r| r.get(0))?))
+        .unwrap();
+    let checkpoint: Value = serde_json::from_str(&checkpoint).unwrap();
+    assert_eq!(checkpoint["engine"], "cloud");
+    assert!(checkpoint["cloud"].is_null(), "{checkpoint}");
 }

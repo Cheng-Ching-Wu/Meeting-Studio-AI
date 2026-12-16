@@ -304,8 +304,31 @@ pub fn encode_for_upload(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(f64),
 ) -> AppResult<()> {
+    encode_upload(dir, src, dst, None, expected_ms, cancel, on_progress)
+}
+
+/// One stretch of the recognition input, encoded like `encode_for_upload`
+/// (re-recognising a single segment in the cloud).
+pub fn encode_range_for_upload(dir: &Path, src: &Path, dst: &Path, start_ms: i64, end_ms: i64, cancel: &AtomicBool) -> AppResult<()> {
+    let length = (end_ms - start_ms).max(0) as u64;
+    encode_upload(dir, src, dst, Some((start_ms.max(0) as u64, length)), Some(length), cancel, &mut |_| {})
+}
+
+fn encode_upload(
+    dir: &Path,
+    src: &Path,
+    dst: &Path,
+    range: Option<(u64, u64)>,
+    expected_ms: Option<u64>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(f64),
+) -> AppResult<()> {
     let tmp = dst.with_extension("ogg.partial");
     let mut cmd = ffmpeg_command(dir);
+    if let Some((start, length)) = range {
+        let seconds = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
+        cmd.args(["-ss", &seconds(start), "-t", &seconds(length)]);
+    }
     cmd.args(["-i"])
         .arg(src)
         .args(["-map", "0:a:0", "-vn", "-ac", "1", "-ar"])

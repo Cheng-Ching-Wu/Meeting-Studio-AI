@@ -1,27 +1,35 @@
 # Meeting Studio AI
 
-在自己的 Windows 電腦上，把會議錄音變成可編輯、可搜尋的繁體中文逐字稿與結構化摘要。錄音與語音辨識留在本機。若啟用雲端摘要，手動產生前可以查看並確認要傳送的內容。
+在 Windows 電腦上，把會議錄音變成可編輯、可搜尋的繁體中文逐字稿與結構化摘要。預設用雲端語音辨識服務處理，裝好填入金鑰就能用；也可以改成完全在本機處理，錄音不離開電腦。
 
 ## 功能
 
 - **匯入或錄音**：匯入常見音訊、影片檔，或同時錄下麥克風與電腦播放的聲音（線上會議的對方）。
-- **逐字稿**：Whisper 語音辨識、字詞時間對齊、pyannote 講者分離，自動轉成繁體中文並套用你的專有名詞字典。
+- **逐字稿**：兩種處理方式擇一，也可以每場會議各自選擇。
+  - 雲端：上傳到 AssemblyAI 辨識與分離講者，依音訊長度付費，不需要顯示卡或下載模型。
+  - 本機：Whisper 語音辨識、字詞時間對齊、pyannote 講者分離，免費、不連網。
+  - 兩種都會自動轉成繁體中文並套用你的專有名詞字典。
 - **編輯**：邊聽邊改，拆分、合併、改講者、調時間，全部可以復原；保留版本記錄。
-- **摘要**：可用本機 Ollama 或自行設定的雲端模型產生目的、重點、決議、後續事項，每一項都連回逐字稿原文。
+- **摘要**：可用本機 Ollama、自行設定的雲端模型或 ChatGPT 方案產生目的、重點、決議、後續事項，每一項都連回逐字稿原文；可以辨識完自動產生。
 - **管理**：全文搜尋歷史會議，匯出 Word、Markdown、純文字、SRT、JSON，備份與還原。
-- **依硬體調整**：實際測試你的顯示卡，推薦適合的模型；沒有 NVIDIA 顯示卡也能用 CPU 處理。
+- **依硬體調整（本機模式）**：實際測試你的顯示卡，推薦適合的模型；沒有 NVIDIA 顯示卡也能用 CPU 處理。
 
 ## 安裝
 
-下載安裝檔後依 [安裝說明](docs/INSTALLATION.md) 操作。第一次啟動需要網路，用來安裝 AI 引擎（約 3–4 GB）與下載模型；之後的處理不需要網路。
+下載安裝檔後依 [安裝說明](docs/INSTALLATION.md) 操作。
 
-系統需求：Windows 10／11 64 位元、8 GB 記憶體（建議 16 GB）、15 GB 以上可用空間。建議使用 6 GB 以上顯示記憶體的 NVIDIA 顯示卡。
+| | 雲端模式（預設） | 本機模式 |
+|---|---|---|
+| 需要 | Windows 10／11 64 位元、網路、語音辨識服務的 API 金鑰 | Windows 10／11 64 位元、8 GB 記憶體（建議 16 GB）、15 GB 以上可用空間；建議 6 GB 以上顯示記憶體的 NVIDIA 顯示卡 |
+| 第一次設定 | 貼上 API 金鑰 | 安裝 AI 引擎（下載約 3–4 GB）與模型，之後不需要網路 |
+| 費用 | 依音訊長度向服務商付費（AssemblyAI 約每小時 $0.21 起） | 免費 |
 
 ## 隱私
 
 - 沒有帳號、雲端同步或使用統計。
-- AI 引擎在程式層級封鎖所有對外連線。
-- 安裝 AI 引擎、下載模型與檢查更新會連網。啟用雲端摘要後，只有手動測試連線或確認送出時才會連到你設定的摘要服務。
+- 雲端模式只把音訊送到你選的語音辨識服務，每次上傳前顯示目的地與預估金額，完成後要求服務刪除辨識結果。
+- 本機模式的 AI 引擎在程式層級封鎖所有對外連線。
+- 雲端摘要只在你確認手動送出，或同意自動摘要使用雲端模型時，連到你設定的摘要服務。
 
 詳見 [隱私說明](docs/PRIVACY.md)。
 
@@ -30,7 +38,7 @@
 | 文件 | 內容 |
 |---|---|
 | [INSTALLATION](docs/INSTALLATION.md) | 安裝、首次設定、更新、解除安裝、疑難排解 |
-| [PRIVACY](docs/PRIVACY.md) | 資料存放位置、網路連線、Token 與紀錄檔 |
+| [PRIVACY](docs/PRIVACY.md) | 資料存放位置、網路連線、雲端服務、Token 與紀錄檔 |
 | [CHANGELOG](CHANGELOG.md) | 版本變更 |
 | [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES.md) | 第三方軟體與模型授權 |
 | [TEST_PLAN](docs/TEST_PLAN.md)／[TEST_REPORT](docs/TEST_REPORT.md) | 測試範圍與結果、未驗證項目 |
@@ -46,9 +54,10 @@
 |---|---|---|
 | 介面 | Vue 3、TypeScript、Tailwind、shadcn-vue、Pinia | `src/` |
 | 應用程式 | Rust、Tauri 2、SQLite（FTS5） | `src-tauri/` |
-| AI 引擎 | Python 子行程（stdin/stdout JSON lines）：faster-whisper、WhisperX 對齊、pyannote.audio、OpenCC | `engine/` |
+| 雲端辨識 | AssemblyAI REST API，在 Rust 端上傳、輪詢並組成逐字稿 | `src-tauri/src/cloud_asr/` |
+| AI 引擎（本機模式） | Python 子行程（stdin/stdout JSON lines）：faster-whisper、WhisperX 對齊、pyannote.audio、OpenCC | `engine/` |
 | 音訊 | FFmpeg CLI | 安裝檔內附 |
-| 摘要 | Ollama（使用者另外安裝） | — |
+| 摘要 | Ollama（使用者另外安裝）、OpenAI 相容／Anthropic 端點、ChatGPT 方案 | `src-tauri/src/summaries/` |
 
 ### 需要的工具
 

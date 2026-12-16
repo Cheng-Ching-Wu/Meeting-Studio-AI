@@ -83,7 +83,7 @@ fn cloud_span(stage: &str) -> (f64, f64) {
 }
 
 /// `asrModel` of a cloud transcript: `provider:model`.
-fn cloud_model_id(r: &Recognition) -> String {
+pub(super) fn cloud_model_id(r: &Recognition) -> String {
     format!("{}:{}", r.provider.as_str(), r.model.as_deref().unwrap_or("default"))
 }
 
@@ -873,11 +873,11 @@ impl Pipeline {
 impl Pipeline {
     /// Options for re-running speaker diarization on a meeting (F-06): the
     /// current version's recognition settings with a new speaker hint.
+    /// A meeting recognised in the cloud keeps no local recognition to reuse:
+    /// its speakers are found again by recognising the whole meeting in the
+    /// cloud with the new hint, which the provider bills again.
     pub fn rediarize_options(&self, meeting_id: &str, speakers: SpeakerHint) -> AppResult<TranscribeOptions> {
         speakers.validate()?;
-        if self.models.ready_dir("diarization-community-1").is_err() {
-            return Err(AppError::coded("NO_DIARIZATION_MODEL", "尚未下載講者分離模型，請到「模型管理」下載"));
-        }
         let (busy, settings): (i64, Option<String>) = self.db.with(|c| {
             let busy = c.query_row(
                 "SELECT count(*) FROM processing_jobs
@@ -896,16 +896,32 @@ impl Pipeline {
         if busy > 0 {
             return Err(AppError::coded("BUSY", "這場會議已有辨識作業，請等它結束"));
         }
+        let settings: Value = settings.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+        let language = settings.pointer("/language/requested").and_then(Value::as_str).unwrap_or("auto").to_string();
+        let channel = settings.get("channel").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
+        if settings.get("engine").and_then(Value::as_str) == Some("cloud") {
+            let opts = TranscribeOptions {
+                language,
+                speakers,
+                channel,
+                engine: Some("cloud".into()),
+                ..Default::default()
+            };
+            opts.validate(None)?;
+            return Ok(opts);
+        }
+        if self.models.ready_dir("diarization-community-1").is_err() {
+            return Err(AppError::coded("NO_DIARIZATION_MODEL", "尚未下載講者分離模型，請到「模型管理」下載"));
+        }
         let f = Files::new(&super::work_dir(&self.paths, meeting_id));
         if !(f.input.is_file() && f.asr.is_file()) {
             return Err(rediarize_files_missing());
         }
-        let settings: Value = settings.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
         let opts = TranscribeOptions {
-            language: settings.pointer("/language/requested").and_then(Value::as_str).unwrap_or("auto").to_string(),
+            language,
             asr_model: settings.get("asrModel").and_then(Value::as_str).map(str::to_string),
             speakers,
-            channel: settings.get("channel").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
+            channel,
             device: None,
             rediarize: true,
             auto_summary: None,

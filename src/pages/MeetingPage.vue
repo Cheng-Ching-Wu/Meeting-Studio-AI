@@ -975,6 +975,8 @@ const runInfo = computed(() => {
       :meeting-id="id"
       :speaker-count="new Set(segments.map((s) => s.speakerId).filter(Boolean)).size"
       :has-changes="hasChanges"
+      :cloud="settings?.engine === 'cloud'"
+      :duration-ms="meeting?.durationMs ?? null"
     />
 
     <RetranscribeDialog

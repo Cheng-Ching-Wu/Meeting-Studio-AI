@@ -14,6 +14,7 @@ import { formatClock } from "@/lib/format";
 import { ipc, IpcError } from "@/lib/ipc";
 import { LANGUAGE_OPTIONS } from "@/lib/meetings";
 import { displayText, segmentHint } from "@/lib/transcript";
+import { formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
 import type { MeetingLanguage, NewSegment, RetranscribePreview, Segment } from "@/types/backend";
 
 const props = defineProps<{
@@ -25,6 +26,15 @@ const props = defineProps<{
 const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ applied: []; play: [startMs: number, endMs: number] }>();
 
+const cloudAsr = useCloudAsrStore();
+/** Cloud mode sends the stretch to the provider, which bills it. */
+const cloudNotice = computed(() => {
+  const s = props.segment;
+  if (!cloudAsr.cloudMode || !s) return null;
+  const usd = cloudAsr.estimate(Math.max(0, s.endMs - s.startMs));
+  const cost = usd === null ? "" : `，預估 ${formatUsd(usd)}`;
+  return `這一段會上傳到 ${cloudAsr.provider?.name ?? "雲端服務"} 辨識，並依長度計費${cost}。`;
+});
 const language = ref<MeetingLanguage>(props.defaultLanguage);
 const running = ref(false);
 const result = ref<RetranscribePreview | null>(null);
@@ -36,6 +46,7 @@ let attempt = 0;
 watch(open, (o) => {
   attempt++;
   if (!o) return;
+  void cloudAsr.refresh().catch(() => {});
   language.value = props.defaultLanguage;
   result.value = null;
   error.value = null;
@@ -97,6 +108,7 @@ async function apply() {
         <DialogDescription>
           只重新辨識 {{ lengthLabel }} 的聲音，不做語音偵測，適合「可能漏辨識」或語言判斷錯的段落。先看結果，確認後才會取代。
         </DialogDescription>
+        <p v-if="cloudNotice" class="text-xs text-muted-foreground" role="status">{{ cloudNotice }}</p>
       </DialogHeader>
 
       <div class="flex flex-wrap items-end gap-3">
@@ -114,7 +126,7 @@ async function apply() {
         </Button>
         <Button :disabled="running" @click="run">
           <Loader2 v-if="running" class="size-4 animate-spin" aria-hidden="true" />
-          {{ result || error ? "再辨識一次" : "開始辨識" }}
+          {{ result || error ? "再辨識一次" : cloudNotice ? "上傳並辨識" : "開始辨識" }}
         </Button>
       </div>
 
@@ -129,7 +141,7 @@ async function apply() {
       <section class="flex min-h-0 flex-col gap-1" aria-live="polite">
         <h3 class="text-xs font-medium text-muted-foreground">新的辨識結果</h3>
         <p v-if="running" role="status" class="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-          <Loader2 class="size-4 animate-spin" aria-hidden="true" />辨識中，載入模型可能需要十幾秒……
+          <Loader2 class="size-4 animate-spin" aria-hidden="true" />{{ cloudNotice ? "上傳並辨識中，約需要十幾秒……" : "辨識中，載入模型可能需要十幾秒……" }}
         </p>
         <p v-else-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
         <p v-else-if="!result" class="py-2 text-sm text-muted-foreground">選好語言後按「開始辨識」。</p>

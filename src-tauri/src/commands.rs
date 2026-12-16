@@ -1052,6 +1052,10 @@ pub async fn segment_retranscribe(
 ) -> AppResult<RetranscribePreview> {
     let (db, engine, pipeline) = (state.db.clone(), state.engine.clone(), state.pipeline.clone());
     blocking("單段重新辨識", move || {
+        // Cloud mode sends the stretch to the provider: no engine, no model lock.
+        if db.with(|c| crate::cloud_asr::cloud_selected(c))? {
+            return retranscribe::run_cloud(&pipeline, &meeting_id, &segment_id, &language);
+        }
         // A running transcription holds the model lock; waiting behind it
         // could take as long as the whole meeting.
         let busy: i64 = db.with(|c| {
@@ -1084,6 +1088,12 @@ pub async fn meeting_rediarize(state: State<'_, AppState>, meeting_id: String, s
     let (pipeline, jobs) = (state.pipeline.clone(), state.jobs.clone());
     blocking("重跑講者分離", move || {
         let opts = pipeline.rediarize_options(&meeting_id, speakers)?;
+        if opts.engine.as_deref() == Some("cloud") {
+            let provider = pipeline.db.with(|c| crate::cloud_asr::selected_provider(c))?;
+            if !crate::cloud_asr::has_key(provider)? {
+                return Err(AppError::coded("CLOUD_ASR_NO_KEY", format!("{} 還沒有 API 金鑰，請到系統設定填入", provider.name())));
+            }
+        }
         let params = serde_json::to_value(&opts).map_err(|e| AppError::Internal(e.to_string()))?;
         jobs.enqueue(JobKind::Transcribe, Some(&meeting_id), None, &params)
     })

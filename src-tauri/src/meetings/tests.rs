@@ -1088,6 +1088,50 @@ fn cloud_transcription_needs_no_engine_and_saves_a_normal_version() {
 }
 
 #[test]
+fn cloud_meetings_redo_segments_and_speakers_in_the_cloud() {
+    let Some((job, meeting, db, paths, dir)) = cloud_run(Arc::new(FakeCloud::default())) else { return };
+    assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
+    let fake = Arc::new(FakeCloud::default());
+    let opener = fake.clone();
+    let engine = EngineManager::new(Err("not installed".into()), Box::new(|_: &EngineState| {}), None);
+    let models = ModelManager::new(dir.path().join("models"), db.clone(), Box::new(|_: &ModelEvent| {})).unwrap();
+    let pipeline = Pipeline {
+        db: db.clone(), paths: paths.clone(), engine, models, resource_dir: None,
+        cloud: Some(Arc::new(move |_| Ok(Box::new(opener.clone()) as Box<dyn crate::cloud_asr::Provider>))),
+    };
+    let (segment, start, end): (String, i64, i64) = db
+        .with(|c| Ok(c.query_row(
+            "SELECT s.id, s.start_ms, s.end_ms FROM transcript_segments s JOIN transcript_versions v ON v.id = s.version_id
+             WHERE v.meeting_id = ?1 AND v.is_current = 1 ORDER BY s.seq LIMIT 1",
+            [&meeting],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?))
+        .unwrap();
+
+    // One segment: no engine, the clip goes up and is deleted afterwards.
+    let preview = super::retranscribe::run_cloud(&pipeline, &meeting, &segment, "zh").unwrap();
+    assert_eq!(preview.model_id, "assemblyai:assemblyai-stt-3-7");
+    assert!(!preview.segments.is_empty());
+    assert!(preview.segments.iter().all(|s| s.start_ms >= start && s.end_ms <= end));
+    assert_eq!(preview.segments[0].normalized_text, "我們開會。");
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["upload".to_string(), "submit upload-1 zh [\"Meeting Studio\"]".into(), "delete job-1".into()]
+    );
+    let leftovers = std::fs::read_dir(super::work_dir(&paths, &meeting)).unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("retranscribe-"))
+        .count();
+    assert_eq!(leftovers, 0);
+
+    // Speakers: the whole meeting again in the cloud, without the local diarization model.
+    let opts = pipeline.rediarize_options(&meeting, SpeakerHint::Exact { count: 2 }).unwrap();
+    assert_eq!(opts.engine.as_deref(), Some("cloud"));
+    assert!(!opts.rediarize);
+    assert_eq!(opts.language, "zh-en");
+    assert_eq!(opts.speakers, SpeakerHint::Exact { count: 2 });
+}
+
+#[test]
 fn a_failed_cloud_job_starts_over_on_retry() {
     let fake = Arc::new(FakeCloud { fail: true, ..Default::default() });
     let Some((job, _meeting, db, _paths, _dir)) = cloud_run(fake) else { return };

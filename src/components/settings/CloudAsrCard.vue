@@ -106,7 +106,7 @@ const MODES = [
         </select>
       </label>
       <p class="text-xs text-muted-foreground">
-        處理完成後，程式會要求服務刪除這份音檔與結果。單段重新辨識與重新分離講者目前仍需要本機的 AI 引擎。
+        處理完成後，程式會要求服務刪除這份音檔與結果。單段重新辨識也會上傳那一段；雲端辨識的會議改講者人數時會整場重新辨識，都會另外計費。
       </p>
     </template>
     <p v-else-if="system.engine?.state === 'notInstalled'" class="text-xs text-warning" role="status">

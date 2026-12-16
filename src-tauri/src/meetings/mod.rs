@@ -136,7 +136,11 @@ impl TranscribeOptions {
         if self.engine.as_deref().is_some_and(|e| !matches!(e, "cloud" | "local")) {
             return Err(AppError::InvalidInput("不支援的辨識方式".into()));
         }
-        if let Some(summary) = &self.auto_summary {
+        // A catalog id must be an Ollama summary model; any other id names a cloud
+        // model, which `SummaryOptions::prepare_auto` checks against the database.
+        if let Some(summary) = &self.auto_summary
+            && (summary.model_id.trim().is_empty() || crate::models::catalog::find(&summary.model_id).is_some())
+        {
             crate::ollama::summary_model(&summary.model_id)?;
         }
         self.speakers.validate()

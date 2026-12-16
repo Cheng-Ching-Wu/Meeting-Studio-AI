@@ -30,6 +30,11 @@ describe("onboarding features", () => {
     expect(unavailableAt("token", all)).toEqual([]);
   });
 
+  it("counts a cloud summary model as AI summary in local mode", () => {
+    const all = features({ ...everything, ollamaRunning: false, models: [], cloudSummary: true });
+    expect(all.find((f) => f.id === "summary")?.missing).toEqual([]);
+  });
+
   it("only asks for the token while the diarization model is missing", () => {
     const noToken = { ...everything, tokenConfigured: false };
     expect(unavailableAt("token", features(noToken))).toEqual([]);

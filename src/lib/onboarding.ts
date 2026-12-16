@@ -115,9 +115,12 @@ function localFeatures(s: SetupState): Feature[] {
   const align: Missing[] = [...engine];
   if (!hasReady(s.models, "alignment")) align.push({ step: "models", text: "尚未下載字詞對齊模型" });
 
+  // A cloud summary model or ChatGPT plan also summarizes in local mode.
   const summary: Missing[] = [];
-  if (!s.ollamaRunning) summary.push({ step: "ollama", text: "Ollama 沒有在執行" });
-  if (!hasReady(s.models, "summary")) summary.push({ step: "models", text: "尚未下載摘要模型" });
+  if (!s.cloudSummary) {
+    if (!s.ollamaRunning) summary.push({ step: "ollama", text: "Ollama 沒有在執行" });
+    if (!hasReady(s.models, "summary")) summary.push({ step: "models", text: "尚未下載摘要模型" });
+  }
 
   return [
     { id: "transcribe", label: "匯入音訊與轉錄", missing: transcribe },

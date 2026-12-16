@@ -453,7 +453,7 @@ pub async fn meeting_import(app: AppHandle, state: State<'_, AppState>, mut requ
     let (db, paths, jobs) = (state.db.clone(), state.paths.clone(), state.jobs.clone());
     blocking("匯入", move || {
         if let Some(options) = request.options.auto_summary.as_mut() {
-            db.with(|c| options.freeze_template(c))?;
+            db.with(|c| options.prepare_auto(c))?;
         }
         let ffmpeg = ffmpeg::require(resources.as_deref())?;
         let meeting_id = meetings::import(&paths, &ffmpeg, &db, &request)?;
@@ -480,7 +480,7 @@ pub async fn meeting_import_parts(
     let (db, paths, jobs) = (state.db.clone(), state.paths.clone(), state.jobs.clone());
     blocking("匯入多個音檔", move || {
         if let Some(summary) = request.options.auto_summary.as_mut() {
-            db.with(|c| summary.freeze_template(c))?;
+            db.with(|c| summary.prepare_auto(c))?;
         }
         let ffmpeg = ffmpeg::require(resources.as_deref())?;
         meetings::import_parts::enqueue(&paths, &ffmpeg, &db, &jobs, request)
@@ -499,7 +499,7 @@ pub async fn meeting_transcribe(
     let (db, jobs) = (state.db.clone(), state.jobs.clone());
     blocking("排入辨識", move || {
         if let Some(summary) = options.auto_summary.as_mut() {
-            db.with(|c| summary.freeze_template(c))?;
+            db.with(|c| summary.prepare_auto(c))?;
         }
         options.validate(None)?;
         let claimed = db.with(|c| {

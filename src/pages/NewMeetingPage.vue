@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { formatBytes, formatClock } from "@/lib/format";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
@@ -31,7 +31,7 @@ import {
 } from "@/lib/meetings";
 import { useModelsStore } from "@/stores/models";
 import { formatUsd, useCloudAsrStore } from "@/stores/cloudAsr";
-import type { AudioInspection, MeetingLanguage, SummaryDetailLevel, SummaryTemplate } from "@/types/backend";
+import type { AudioInspection, ChatGptModel, CloudSummaryModel, MeetingLanguage, SummaryDetailLevel, SummaryTemplate } from "@/types/backend";
 
 const router = useRouter();
 const models = useModelsStore();
@@ -163,6 +163,7 @@ onMounted(async () => {
   models.start();
   if (!inTauri()) return;
   void loadTemplates();
+  void loadCloudSummary();
   void cloudAsr.refresh().catch(() => {});
   unlisten = await getCurrentWebview().onDragDropEvent((e) => {
     const p = e.payload;
@@ -206,9 +207,43 @@ watch(summaryTemplateId, (id) => {
   const template = summaryTemplates.value.find((item) => item.id === id);
   if (template) summaryDetail.value = template.detailLevel;
 });
-const chosenSummary = computed(() =>
-  models.summaryModels.some((model) => model.id === summaryModel.value) ? summaryModel.value : models.defaultSummaryId,
+// Automatic summaries run on a local Ollama model, a cloud model with a key, or a
+// ChatGPT plan (docs/CLOUD_DEFAULT_PLAN.md 4.4). A cloud one sends the transcript
+// without the per-summary confirmation, so it needs the consent first.
+const cloudSummaryModels = ref<CloudSummaryModel[]>([]);
+const chatgptSummaryModels = ref<ChatGptModel[]>([]);
+const summaryConsent = ref(false);
+async function loadCloudSummary() {
+  const [cloud, chatgpt, settings] = await Promise.all([
+    ipc.cloudModelsList().catch(() => [] as CloudSummaryModel[]),
+    ipc.chatgptModels().catch(() => [] as ChatGptModel[]),
+    ipc.settingsGetAll().catch(() => ({}) as Record<string, unknown>),
+  ]);
+  cloudSummaryModels.value = cloud.filter((model) => model.hasKey);
+  chatgptSummaryModels.value = chatgpt;
+  summaryConsent.value = settings["cloud_summary.auto_consent"] === true;
+}
+const summaryGroups = computed(() => [
+  { label: "本機 Ollama", models: models.summaryModels.map((m) => ({ id: m.id, name: m.name })) },
+  { label: "雲端", models: cloudSummaryModels.value.map((m) => ({ id: m.id, name: m.name })) },
+  { label: "ChatGPT 方案（實驗功能）", models: chatgptSummaryModels.value.map((m) => ({ id: m.id, name: m.name })) },
+].filter((group) => group.models.length));
+const summaryChoices = computed(() => summaryGroups.value.flatMap((group) => group.models));
+const chosenSummary = computed(() => {
+  if (summaryChoices.value.some((model) => model.id === summaryModel.value)) return summaryModel.value;
+  // Without a local model running, the first cloud choice; in cloud mode, cloud first.
+  const local = models.summaryModels.some((m) => m.id === models.defaultSummaryId) ? models.defaultSummaryId : "";
+  const cloud = cloudSummaryModels.value[0]?.id ?? chatgptSummaryModels.value[0]?.id ?? "";
+  return (cloudAsr.cloudMode ? cloud || local : local || cloud) || "";
+});
+const cloudSummaryChosen = computed(() =>
+  automaticSummary.value && !!chosenSummary.value && !models.summaryModels.some((m) => m.id === chosenSummary.value),
 );
+const summaryServiceName = computed(() => {
+  const id = chosenSummary.value;
+  if (chatgptSummaryModels.value.some((m) => m.id === id)) return "ChatGPT";
+  return cloudSummaryModels.value.find((m) => m.id === id)?.name ?? "雲端模型";
+});
 
 const asrModels = computed(() => models.models.filter((m) => m.kind === "asr" && (m.status === "ready" || m.status === "bundled")));
 const asrModel = ref<string>("");
@@ -236,7 +271,7 @@ const blocker = computed(() => {
   if (useCloud.value && !cloudAsr.configured) return "雲端語音辨識還沒有 API 金鑰，請到系統設定填入";
   if (!useCloud.value && !asrModels.value.length) return "還沒有可用的語音辨識模型";
   if (speakerError.value) return speakerError.value;
-  if (automaticSummary.value && !chosenSummary.value) return "自動摘要需要可用的本機 Ollama 模型";
+  if (automaticSummary.value && !chosenSummary.value) return "自動摘要需要本機 Ollama 模型，或已設定的雲端模型、ChatGPT 方案";
   if (automaticSummary.value && !summaryTemplateId.value) return templateError.value ?? "正在讀取摘要範本";
   if (merging.value) {
     if (files.value.length > 50) return "一場會議最多可合併 50 個音檔";
@@ -250,13 +285,29 @@ const blocker = computed(() => {
 
 // The first upload (or every upload, if so set) is confirmed in a dialog.
 const confirming = ref(false);
+const summaryConsentOpen = ref(false);
 async function requestStart() {
   if (blocker.value || busy.value) return;
+  if (cloudSummaryChosen.value && !summaryConsent.value) {
+    summaryConsentOpen.value = true;
+    return;
+  }
   if (useCloud.value && cloudAsr.needsConfirm) {
     confirming.value = true;
     return;
   }
   await start();
+}
+async function agreeSummaryConsent() {
+  try {
+    await ipc.settingsSet("cloud_summary.auto_consent", true);
+  } catch (e) {
+    toast.error(e instanceof IpcError ? e.message : "設定沒有儲存");
+    return;
+  }
+  summaryConsent.value = true;
+  summaryConsentOpen.value = false;
+  await requestStart();
 }
 async function confirmUpload() {
   confirming.value = false;
@@ -585,16 +636,21 @@ function describe(i: AudioInspection): string {
           <Switch id="auto-summary" v-model="automaticSummary" :disabled="busy" aria-describedby="auto-summary-description" />
           <div>
             <Label id="auto-summary-title" for="auto-summary">辨識完成後自動產生摘要</Label>
-            <p id="auto-summary-description" class="mt-1 text-xs text-muted-foreground">使用本機 Ollama，套用到這次匯入的所有音訊。</p>
+            <p id="auto-summary-description" class="mt-1 text-xs text-muted-foreground">
+              套用到這次匯入的所有音訊。<template v-if="cloudSummaryChosen">辨識完成後會直接把逐字稿送到 {{ summaryServiceName }} 產生摘要，不再逐次確認。</template>
+            </p>
           </div>
         </div>
-        <div v-if="automaticSummary && models.summaryModels.length" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div v-if="automaticSummary && summaryChoices.length" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div class="flex flex-col gap-1.5">
             <Label for="auto-summary-model" class="text-xs">摘要模型</Label>
             <Select :model-value="chosenSummary" :disabled="busy" @update:model-value="summaryModel = String($event)">
               <SelectTrigger id="auto-summary-model" class="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="model in models.summaryModels" :key="model.id" :value="model.id">{{ model.name }}</SelectItem>
+                <SelectGroup v-for="group in summaryGroups" :key="group.label">
+                  <SelectLabel>{{ group.label }}</SelectLabel>
+                  <SelectItem v-for="model in group.models" :key="model.id" :value="model.id">{{ model.name }}</SelectItem>
+                </SelectGroup>
               </SelectContent>
             </Select>
           </div>
@@ -618,8 +674,8 @@ function describe(i: AudioInspection): string {
           </div>
         </div>
         <div v-else-if="automaticSummary" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span>請啟動 Ollama，並在模型管理確認已安裝摘要模型。</span>
-          <Button variant="outline" size="sm" :disabled="models.loading" @click="models.refresh()">重新檢查</Button>
+          <span>請在模型管理設定雲端摘要模型或 ChatGPT 方案，或啟動 Ollama 並安裝摘要模型。</span>
+          <Button variant="outline" size="sm" :disabled="models.loading" @click="models.refresh(); loadCloudSummary()">重新檢查</Button>
         </div>
         <div v-if="automaticSummary && templateError" class="flex items-center gap-2">
           <p class="text-xs text-destructive" role="alert">{{ templateError }}</p>
@@ -636,6 +692,25 @@ function describe(i: AudioInspection): string {
         </Button>
       </div>
     </div>
+
+    <Dialog v-model:open="summaryConsentOpen">
+      <DialogContent class="max-w-md">
+        <DialogHeader>
+          <DialogTitle>自動把逐字稿送去摘要？</DialogTitle>
+          <DialogDescription>
+            辨識完成後，逐字稿會直接送到 {{ summaryServiceName }} 產生摘要，不會再逐次確認要送出的內容。
+          </DialogDescription>
+        </DialogHeader>
+        <ul class="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>這個同意之後也適用於其他使用雲端模型的自動摘要。</li>
+          <li>不想自動送出的話，請關閉自動摘要，或改選本機 Ollama 模型；之後可在會議頁手動產生摘要。</li>
+        </ul>
+        <DialogFooter>
+          <Button variant="outline" @click="summaryConsentOpen = false">取消</Button>
+          <Button @click="agreeSummaryConsent">同意並繼續</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Dialog :open="confirming" @update:open="(open) => { if (!open) confirming = false; }">
       <DialogContent>

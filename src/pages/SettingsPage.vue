@@ -42,7 +42,14 @@ const consentReminder = ref(true);
 /** Queue recognition as soon as a recording is finalized (default: review first). */
 const autoTranscribe = ref(false);
 
-const SWITCHES = { "recording.consent_reminder": consentReminder, "recording.auto_transcribe": autoTranscribe };
+/** Automatic summaries may send transcripts to a cloud model without the per-summary confirmation. */
+const summaryAutoConsent = ref(false);
+
+const SWITCHES = {
+  "recording.consent_reminder": consentReminder,
+  "recording.auto_transcribe": autoTranscribe,
+  "cloud_summary.auto_consent": summaryAutoConsent,
+};
 
 async function saveSwitch(key: keyof typeof SWITCHES, v: boolean) {
   const target = SWITCHES[key];
@@ -92,6 +99,7 @@ onMounted(async () => {
   info.value = appInfo;
   consentReminder.value = all["recording.consent_reminder"] !== false;
   autoTranscribe.value = all["recording.auto_transcribe"] === true;
+  summaryAutoConsent.value = all["cloud_summary.auto_consent"] === true;
 });
 </script>
 
@@ -178,6 +186,17 @@ onMounted(async () => {
           <p v-else-if="cloudAsr.autoUpload" class="-mt-1 text-xs text-muted-foreground">
             雲端模式下錄完會直接上傳到 {{ cloudAsr.provider?.name }} 辨識。
           </p>
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <label for="summary-auto-consent">自動摘要可直接送到雲端模型</label>
+              <p class="text-xs text-muted-foreground">新增會議時選了雲端模型或 ChatGPT 做自動摘要，辨識完成後會直接送出逐字稿，不再逐次確認。關閉後，使用雲端模型的自動摘要會先詢問。</p>
+            </div>
+            <Switch
+              id="summary-auto-consent"
+              :model-value="summaryAutoConsent"
+              @update:model-value="(v: boolean) => saveSwitch('cloud_summary.auto_consent', v)"
+            />
+          </div>
         </CardContent>
       </Card>
 

@@ -89,6 +89,42 @@ fn auto_summary_and_transcription_checkpoint_commit_together() {
 }
 
 #[test]
+fn cloud_auto_summary_is_queued_only_with_the_consent() {
+    let (db, _dir) = db();
+    add_meeting(&db, "cloud");
+    let db = Arc::new(db);
+    let queue = JobQueue::new(db.clone(), Box::new(|_| {})).unwrap();
+    let options = SummaryOptions { model_id: "cloud-model".into(), ..Default::default() };
+    let settings = json!({ "language": "zh" });
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO cloud_summary_models (id, name, provider, endpoint, model, context, output, revision)
+             VALUES ('cloud-model','Cloud','open_ai','https://example.test/v1/chat/completions','m',4096,256,'r')",
+            [],
+        )?;
+        Ok(())
+    }).unwrap();
+    for consent in [false, true] {
+        db.with(|c| crate::db::settings::set(c, crate::summaries::cloud::AUTO_CONSENT_KEY, &json!(consent))).unwrap();
+        let job = queue.enqueue(JobKind::Transcribe, Some("cloud"), None, &settings).unwrap();
+        let (version, successor) = db
+            .with(|c| commit_transcript(c, &job.id, "cloud", &sample(), &settings, &mut Checkpoint::default(), Some(&options)))
+            .unwrap();
+        assert_eq!(successor.is_some(), consent);
+        if let Some(summary) = successor {
+            assert_eq!(summary.kind, JobKind::Summarize);
+            assert_eq!(summary.model_id, None);
+            let params: String = db
+                .with(|c| Ok(c.query_row("SELECT params_json FROM processing_jobs WHERE id = ?1", [&summary.id], |r| r.get(0))?))
+                .unwrap();
+            let params: Value = serde_json::from_str(&params).unwrap();
+            assert_eq!(params["cloudAuto"], json!(true));
+            assert_eq!(params["versionId"], json!(version));
+        }
+    }
+}
+
+#[test]
 fn no_auto_summary_for_opt_out_or_empty_transcript() {
     let (db, _dir) = db();
     add_meeting(&db, "manual");

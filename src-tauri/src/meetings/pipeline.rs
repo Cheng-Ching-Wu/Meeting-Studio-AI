@@ -931,11 +931,27 @@ pub(super) fn commit_transcript(
         let effective_text = if row.normalized_text.is_empty() { &row.raw_text } else { &row.normalized_text };
         !effective_text.trim().is_empty()
     });
-    let summary = if let Some(options) = auto_summary.filter(|options| has_text && crate::ollama::summary_model(&options.model_id).is_ok()) {
-        let request = SummaryRequest { meeting_id: meeting_id.into(), version_id: version_id.clone(), options: options.clone() };
-        Some(JobQueue::insert_queued(&tx, JobKind::Summarize, Some(meeting_id), Some(&options.model_id), &json!(request))?)
-    } else {
-        None
+    let summary = match auto_summary.filter(|_| has_text) {
+        Some(options) if options.is_local() => {
+            let request = SummaryRequest { meeting_id: meeting_id.into(), version_id: version_id.clone(), options: options.clone() };
+            Some(JobQueue::insert_queued(&tx, JobKind::Summarize, Some(meeting_id), Some(&options.model_id), &json!(request))?)
+        }
+        // A cloud model: queued only while the automatic-summary consent stands
+        // (it may have been withdrawn since the transcription was queued). The
+        // job confirms what it sends when it runs (`summaries::cloud::auto_approval`).
+        Some(options) => match crate::summaries::cloud::check_auto(&tx, &options.model_id) {
+            Ok(()) => {
+                let request = SummaryRequest { meeting_id: meeting_id.into(), version_id: version_id.clone(), options: options.clone() };
+                let mut params = json!(request);
+                params["cloudAuto"] = json!(true);
+                Some(JobQueue::insert_queued(&tx, JobKind::Summarize, Some(meeting_id), None, &params)?)
+            }
+            Err(e) => {
+                tracing::warn!(meeting = %meeting_id, error = %e, "automatic cloud summary skipped");
+                None
+            }
+        },
+        None => None,
     };
     // Commit the checkpoint with the outputs so resuming cannot enqueue them again.
     checkpoint.done.push("save".into());

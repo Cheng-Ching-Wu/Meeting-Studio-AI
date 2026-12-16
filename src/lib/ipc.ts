@@ -68,6 +68,8 @@ import type {
   ChatGptModel,
   CloudSummaryModel,
   CloudSummaryModelInput,
+  CloudSummaryProvider,
+  CloudModelChoice,
   CloudSummaryPreview,
   SummarySectionEdit,
   SummaryTemplate,
@@ -214,6 +216,11 @@ export const ipc = {
     call<CloudSummaryModel>("cloud_model_save", { id, input, key, consent }),
   cloudModelDelete: (id: string) => call<void>("cloud_model_delete", { id }),
   cloudModelTest: (id: string) => call<void>("cloud_model_test", { id }),
+  // Only provider and endpoint matter for the list; the other fields are placeholders.
+  cloudModelChoices: (id: string | undefined, provider: CloudSummaryProvider, endpoint: string, key: string | undefined) =>
+    call<CloudModelChoice[]>("cloud_model_list_choices", {
+      id, key, input: { name: "", provider, endpoint, model: "", context: 100000, output: 4096 },
+    }),
   summaryCloudPreview: (request: SummaryRequest, anonymizeSpeakers: boolean) =>
     call<CloudSummaryPreview>("summary_cloud_preview", { request, anonymizeSpeakers }),
   summaryGenerate: (request: SummaryRequest, cloudConfirmation?: CloudSummaryConfirmation) =>

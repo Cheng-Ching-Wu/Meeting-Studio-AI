@@ -693,6 +693,15 @@ pub async fn cloud_model_delete(state: State<'_, AppState>, id: String) -> AppRe
 }
 
 #[tauri::command]
+pub async fn cloud_model_list_choices(
+    state: State<'_, AppState>, id: Option<String>, input: crate::cloud_summary::ModelInput,
+    key: Option<String>,
+) -> AppResult<Vec<crate::cloud_summary::ModelChoice>> {
+    let db = state.db.clone();
+    blocking("讀取模型清單", move || db.with(|c| crate::cloud_summary::list_models(c, id.as_deref(), input, key.as_deref()))).await
+}
+
+#[tauri::command]
 pub async fn cloud_model_test(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let db = state.db.clone();
     blocking("測試雲端模型", move || {

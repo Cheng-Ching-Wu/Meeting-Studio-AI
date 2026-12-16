@@ -314,6 +314,7 @@ pub fn run() {
             commands::cloud_model_save,
             commands::cloud_model_delete,
             commands::cloud_model_test,
+            commands::cloud_model_list_choices,
             commands::summary_cloud_preview,
             commands::summary_generate,
             commands::summary_get,

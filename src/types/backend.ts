@@ -500,6 +500,14 @@ export interface CloudSummaryModelInput {
   output: number;
 }
 
+/** One entry of an endpoint's model list. Sizes are known only where the provider reports them. */
+export interface CloudModelChoice {
+  id: string;
+  name: string | null;
+  context: number | null;
+  output: number | null;
+}
+
 export interface CloudSummaryModel extends CloudSummaryModelInput {
   id: string;
   hasKey: boolean;

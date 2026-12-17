@@ -121,7 +121,7 @@ const CONTENT = [
         <DialogDescription>匯出目前版本的逐字稿與目前的摘要。設定會記住，下次沿用。</DialogDescription>
       </DialogHeader>
 
-      <div class="grid min-h-0 flex-1 gap-4 sm:grid-cols-[15rem_1fr]">
+      <div class="grid min-h-0 flex-1 gap-4 sm:grid-cols-[15rem_minmax(0,1fr)]">
         <div class="flex flex-col gap-4 overflow-y-auto">
           <fieldset class="flex flex-col gap-1.5">
             <legend class="mb-1 text-xs font-medium">格式</legend>

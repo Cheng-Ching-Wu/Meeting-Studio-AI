@@ -167,7 +167,7 @@ function when(iso: string) {
         <DialogTitle>從這個備份還原？</DialogTitle>
         <DialogDescription>會先完整檢查備份檔，確認無誤後，重新啟動應用程式時才換成備份的資料。</DialogDescription>
       </DialogHeader>
-      <dl v-if="candidate" class="grid grid-cols-[7rem_1fr] gap-y-1.5 text-sm">
+      <dl v-if="candidate" class="grid grid-cols-[7rem_minmax(0,1fr)] gap-y-1.5 text-sm">
         <dt class="text-muted-foreground">建立時間</dt><dd>{{ when(candidate.info.createdAt) }}</dd>
         <dt class="text-muted-foreground">會議數</dt><dd>{{ candidate.info.meetingCount }} 場</dd>
         <dt class="text-muted-foreground">檔案</dt><dd>{{ candidate.info.fileCount }} 個，共 {{ formatBytes(candidate.info.totalBytes) }}</dd>

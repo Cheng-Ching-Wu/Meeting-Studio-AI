@@ -175,7 +175,7 @@ async function deletePrevious() {
         <DialogTitle>把資料搬到這裡？</DialogTitle>
         <DialogDescription class="font-mono text-xs break-all">{{ candidate?.target }}</DialogDescription>
       </DialogHeader>
-      <dl v-if="candidate" class="grid grid-cols-[7rem_1fr] gap-y-1.5 text-sm">
+      <dl v-if="candidate" class="grid grid-cols-[7rem_minmax(0,1fr)] gap-y-1.5 text-sm">
         <dt class="text-muted-foreground">要複製的資料</dt><dd>約 {{ formatBytes(candidate.bytes) }}</dd>
         <dt class="text-muted-foreground">磁碟可用空間</dt><dd>{{ formatBytes(candidate.freeBytes) }}</dd>
       </dl>

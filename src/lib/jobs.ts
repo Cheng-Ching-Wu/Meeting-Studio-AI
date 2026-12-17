@@ -98,3 +98,56 @@ export function formatElapsed(ms: number | null): string | null {
   if (m < 60) return `${m} 分 ${s % 60} 秒`;
   return `${Math.floor(m / 60)} 小時 ${m % 60} 分`;
 }
+
+// -- Remaining time, estimated from recent progress ---------------------------
+
+/** One observation of a running job's progress. */
+export interface ProgressSample {
+  t: number;
+  p: number;
+}
+
+/** The rate is measured over this much recent progress history. */
+const RATE_WINDOW_MS = 90_000;
+/** Too little history or movement gives wild numbers: wait for this much. */
+const MIN_SPAN_MS = 10_000;
+const MIN_MOVE = 0.005;
+
+/**
+ * Add an observation, keeping only the recent window. A progress that moves
+ * backwards (the job restarted) starts the history again.
+ */
+export function addSample(samples: ProgressSample[], s: ProgressSample): ProgressSample[] {
+  const last = samples[samples.length - 1];
+  if (last && s.p < last.p) return [s];
+  if (last && s.p === last.p) return samples;
+  const next = [...samples, s];
+  // Keep one sample older than the window so the span can cover all of it.
+  let start = 0;
+  while (start + 1 < next.length && s.t - next[start + 1]!.t >= RATE_WINDOW_MS) start++;
+  return start ? next.slice(start) : next;
+}
+
+/**
+ * Time left at `now`, from the rate of recent progress; null while there is
+ * not enough history to say.
+ */
+export function remainingMs(samples: ProgressSample[], now: number): number | null {
+  const first = samples[0];
+  const last = samples[samples.length - 1];
+  if (!first || !last || first === last) return null;
+  const span = last.t - first.t;
+  const move = last.p - first.p;
+  if (span < MIN_SPAN_MS || move < MIN_MOVE) return null;
+  const left = ((1 - last.p) * span) / move - (now - last.t);
+  return Math.max(0, left);
+}
+
+/** "約 3 分鐘", rounded up so it never promises too little. */
+export function formatRemaining(ms: number | null): string | null {
+  if (ms === null) return null;
+  if (ms < 60_000) return "不到 1 分鐘";
+  const m = Math.ceil(ms / 60_000);
+  if (m < 60) return `約 ${m} 分鐘`;
+  return `約 ${Math.floor(m / 60)} 小時 ${m % 60} 分`;
+}

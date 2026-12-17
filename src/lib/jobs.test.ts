@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { elapsedMs, formatElapsed, jobLabel, stageLabel } from "./jobs";
+import { addSample, elapsedMs, formatElapsed, formatRemaining, jobLabel, remainingMs, stageLabel, type ProgressSample } from "./jobs";
 import type { JobView } from "@/types/backend";
 
 const base: JobView = {
@@ -31,5 +31,37 @@ describe("jobLabel", () => {
   it("tells a data move apart from a backup", () => {
     expect(jobLabel({ ...base, kind: "backup" })).toBe("備份");
     expect(jobLabel({ ...base, kind: "backup", isRelocate: true })).toBe("搬移資料");
+  });
+});
+
+describe("remaining time", () => {
+  const run = (points: [number, number][]) =>
+    points.reduce<ProgressSample[]>((acc, [t, p]) => addSample(acc, { t: t * 1000, p }), []);
+
+  it("projects the recent rate onto the rest of the work", () => {
+    // 10% in 20 s, so 60% left takes 120 s; 5 s have passed since.
+    const s = run([[0, 0.3], [10, 0.35], [20, 0.4]]);
+    expect(remainingMs(s, 25_000)).toBeCloseTo(115_000, 3);
+    expect(remainingMs(s, 500_000)).toBe(0);
+  });
+
+  it("waits for enough history and movement", () => {
+    expect(remainingMs(run([[0, 0.1]]), 1000)).toBeNull();
+    expect(remainingMs(run([[0, 0.1], [5, 0.2]]), 5000)).toBeNull();
+    expect(remainingMs(run([[0, 0.1], [30, 0.101]]), 30_000)).toBeNull();
+  });
+
+  it("forgets old history and restarts when progress goes back", () => {
+    const s = run([[0, 0.1], [50, 0.2], [100, 0.3], [150, 0.4]]);
+    expect(s.map((x) => x.t / 1000)).toEqual([50, 100, 150]);
+    expect(run([[0, 0.5], [10, 0.6], [20, 0.1]])).toEqual([{ t: 20_000, p: 0.1 }]);
+    expect(run([[0, 0.5], [10, 0.5]])).toHaveLength(1);
+  });
+
+  it("formats rounded up", () => {
+    expect(formatRemaining(null)).toBeNull();
+    expect(formatRemaining(30_000)).toBe("不到 1 分鐘");
+    expect(formatRemaining(61_000)).toBe("約 2 分鐘");
+    expect(formatRemaining(3_660_000)).toBe("約 1 小時 1 分");
   });
 });

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "mini",
+  "description": "Mini window shown while a recording or background jobs run. It reads the same events and calls the same app commands as the main window; besides that it may only be dragged by its header.",
+  "windows": ["mini"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
+}

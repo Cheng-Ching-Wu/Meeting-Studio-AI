@@ -365,6 +365,15 @@ impl JobQueue {
             .ok_or_else(|| AppError::NotFound("此作業".into()))
     }
 
+    /// Any job queued or running (the mini window has something to show).
+    pub fn has_active(&self) -> AppResult<bool> {
+        self.db.with(|c| {
+            let n: i64 =
+                c.query_row("SELECT COUNT(*) FROM processing_jobs WHERE status IN ('queued','running')", [], |r| r.get(0))?;
+            Ok(n > 0)
+        })
+    }
+
     /// Models with an unfinished (queued or running) job of `kind`.
     pub fn busy_models(&self, kind: JobKind) -> AppResult<Vec<String>> {
         self.db.with(|c| {

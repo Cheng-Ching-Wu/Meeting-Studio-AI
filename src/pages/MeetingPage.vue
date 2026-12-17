@@ -760,7 +760,7 @@ const runInfo = computed(() => {
             {{ cloudAsr.cloudMode ? uploadNotice : "確認錄音內容後，開始在本機辨識成逐字稿。" }}
           </p>
         </div>
-        <div class="grid grid-cols-[6rem_1fr] items-center gap-x-4 gap-y-3">
+        <div class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-x-4 gap-y-3">
           <label for="start-language" class="text-sm">語言</label>
           <Select v-model="startLanguage">
             <SelectTrigger id="start-language" class="w-56"><SelectValue /></SelectTrigger>

@@ -410,7 +410,7 @@ function describe(i: AudioInspection): string {
                 <X class="size-3.5" aria-hidden="true" />
               </Button>
             </div>
-            <div v-if="!merging && (f.state === 'ready' || f.state === 'importing')" class="grid grid-cols-[1fr_10rem] gap-3 pl-7" :class="(f.inspection?.channels ?? 1) > 1 ? 'grid-cols-[1fr_10rem_10rem]' : ''">
+            <div v-if="!merging && (f.state === 'ready' || f.state === 'importing')" class="grid grid-cols-[minmax(0,1fr)_10rem] gap-3 pl-7" :class="(f.inspection?.channels ?? 1) > 1 ? 'grid-cols-[minmax(0,1fr)_10rem_10rem]' : ''">
               <div class="flex flex-col gap-1.5">
                 <Label :for="`title-${f.key}`" class="text-xs">會議名稱</Label>
                 <Input :id="`title-${f.key}`" v-model="f.title" maxlength="200" />
@@ -446,7 +446,7 @@ function describe(i: AudioInspection): string {
               :title="f.fileName"
             >{{ index + 1 }}</span>
           </div>
-          <div class="grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
+          <div class="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
             <div class="flex flex-col gap-1.5">
               <Label for="merged-title" class="text-xs">會議名稱</Label>
               <Input id="merged-title" v-model="mergedTitle" :placeholder="defaultMergedTitle" maxlength="200" :disabled="busy" />

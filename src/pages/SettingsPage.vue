@@ -142,7 +142,7 @@ onMounted(async () => {
           </CardAction>
         </CardHeader>
         <CardContent class="px-4 text-sm">
-          <dl v-if="info" class="grid grid-cols-[8rem_1fr] gap-y-1.5">
+          <dl v-if="info" class="grid grid-cols-[8rem_minmax(0,1fr)] gap-y-1.5">
             <dt class="text-muted-foreground">資料目錄</dt><dd class="font-mono text-xs break-all selectable">{{ info.dataDir }}</dd>
             <dt class="text-muted-foreground">資料庫</dt><dd class="font-mono text-xs break-all selectable">{{ info.database }}</dd>
             <dt class="text-muted-foreground">版本</dt><dd>{{ info.version }}（資料庫結構 v{{ info.schemaVersion }}）</dd>

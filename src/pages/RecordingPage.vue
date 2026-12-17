@@ -412,7 +412,7 @@ function problemsOf(t: { droppedPackets: number; xruns: number; stats: { gaps: n
             </Button>
           </CardHeader>
           <CardContent class="flex flex-col gap-5">
-            <div v-for="t in TRACKS" :key="t" class="grid grid-cols-[8rem_1fr] items-center gap-x-4 gap-y-2">
+            <div v-for="t in TRACKS" :key="t" class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-x-4 gap-y-2">
               <label :for="`device-${t}`" class="flex items-center gap-2 text-sm font-medium">
                 <component :is="t === 'mic' ? Mic : Volume2" class="size-4" aria-hidden="true" />
                 {{ TRACK_LABEL[t] }}

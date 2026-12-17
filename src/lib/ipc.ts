@@ -22,6 +22,8 @@ import type {
   ExportOptions,
   ExportPreview,
   ExportRequest,
+  AudioExportOptions,
+  AudioExportRequest,
   FfmpegStatus,
   HardwareReport,
   ImportRequest,
@@ -205,6 +207,8 @@ export const ipc = {
   meetingsDelete: (ids: string[]) => call<DeleteReport>("meetings_delete", { ids }),
   exportPreview: (meetingId: string, options: ExportOptions) => call<ExportPreview>("export_preview", { meetingId, options }),
   exportStart: (request: ExportRequest) => call<JobView>("export_start", { request }),
+  audioExportOptions: (meetingId: string) => call<AudioExportOptions>("audio_export_options", { meetingId }),
+  audioExportStart: (request: AudioExportRequest) => call<JobView>("audio_export_start", { request }),
   /** Shows a finished export job's file in Explorer. */
   exportReveal: (jobId: string) => call<void>("export_reveal", { jobId }),
   meetingGet: (id: string) => call<MeetingDetail>("meeting_get", { id }),

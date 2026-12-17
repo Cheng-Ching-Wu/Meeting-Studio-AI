@@ -13,6 +13,7 @@ use crate::ffmpeg::{self, FfmpegStatus};
 use crate::backup::{self, BackupInfo, BackupRequest, RestoreResult};
 use crate::error::{AppError, AppResult};
 use crate::overview::{self, OverviewStats};
+use crate::audio_export::{self, AudioExportOptions, AudioExportRequest, Content};
 use crate::export::{self, ExportOptions, ExportPreview, ExportRequest};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
@@ -692,19 +693,50 @@ pub async fn export_reveal(app: AppHandle, state: State<'_, AppState>, job_id: S
                     |r| r.get(0),
                 )
                 .map_err(|_| AppError::NotFound("匯出作業".into()))?;
-            let request: ExportRequest = serde_json::from_str(params.as_deref().unwrap_or_default())
+            let params: Value = serde_json::from_str(params.as_deref().unwrap_or_default())
                 .map_err(|_| AppError::NotFound("匯出作業".into()))?;
-            Ok(request.path)
+            // Audio saved as separate tracks: open the folder they went to.
+            if let Some(audio) = params.get("audio") {
+                let request: AudioExportRequest =
+                    serde_json::from_value(audio.clone()).map_err(|_| AppError::NotFound("匯出作業".into()))?;
+                return Ok((request.path, request.content == Content::Tracks));
+            }
+            let request: ExportRequest = serde_json::from_value(params).map_err(|_| AppError::NotFound("匯出作業".into()))?;
+            Ok((request.path, false))
         })
     })
     .await?;
+    let (path, is_folder) = path;
     if !std::path::Path::new(&path).exists() {
         return Err(AppError::NotFound("匯出的檔案（可能已被移動或刪除）".into()));
     }
-    app.opener().reveal_item_in_dir(&path).map_err(|e| {
+    let opened = if is_folder {
+        app.opener().open_path(&path, None::<&str>)
+    } else {
+        app.opener().reveal_item_in_dir(&path)
+    };
+    opened.map_err(|e| {
         tracing::warn!("reveal failed: {e}");
         AppError::Internal("無法開啟檔案所在的資料夾".into())
     })
+}
+
+/// The files a meeting's audio can be saved as.
+#[tauri::command]
+pub async fn audio_export_options(state: State<'_, AppState>, meeting_id: String) -> AppResult<AudioExportOptions> {
+    let (db, paths) = (state.db.clone(), state.paths.clone());
+    blocking("音檔下載選項", move || db.with(|c| audio_export::options(&paths, c, &meeting_id))).await
+}
+
+/// Queues saving the meeting's audio; the path comes from the save or folder dialog.
+#[tauri::command]
+pub async fn audio_export_start(state: State<'_, AppState>, request: AudioExportRequest) -> AppResult<JobView> {
+    let (db, paths, jobs) = (state.db.clone(), state.paths.clone(), state.jobs.clone());
+    blocking("下載音檔", move || {
+        db.with(|c| audio_export::check(&paths, c, &request))?;
+        jobs.enqueue(JobKind::Export, Some(&request.meeting_id), None, &serde_json::json!({ "audio": request }))
+    })
+    .await
 }
 
 #[tauri::command]

@@ -311,6 +311,8 @@ export interface JobView {
   isRelocate?: boolean;
   isMergeImport?: boolean;
   isTrackImport?: boolean;
+  /** An `export` job saving the meeting's audio. */
+  isAudioExport?: boolean;
   id: string;
   kind: JobKind;
   status: JobStatus;
@@ -932,6 +934,42 @@ export interface ExportRequest {
   meetingId: string;
   options: ExportOptions;
   /** From the save dialog. */
+  path: string;
+}
+
+// -- Downloading a meeting's audio (src-tauri/src/audio_export.rs) -------------
+
+export type AudioExportContent = "full" | "tracks";
+export type AudioExportFormat = "original" | "mp3" | "m4a";
+
+/** One file of a meeting's audio that can be saved. */
+export interface AudioFileInfo {
+  /** "麥克風", "系統聲音" or "<n>_<original name>"; null for the whole meeting. */
+  label: string | null;
+  /** Suggested file name without the extension. */
+  stem: string;
+  /** The stored file's extension, lowercase. */
+  extension: string;
+  codec: string | null;
+  sizeBytes: number | null;
+  durationMs: number | null;
+  /** Not where the database says, e.g. on a drive that is not connected. */
+  missing: boolean;
+}
+
+export interface AudioExportOptions {
+  /** Null for a meeting kept as separate tracks. */
+  full: AudioFileInfo | null;
+  tracks: AudioFileInfo[];
+}
+
+export interface AudioExportRequest {
+  meetingId: string;
+  content: AudioExportContent;
+  format: AudioExportFormat;
+  /** MP3 and M4A only: 128 or 192. */
+  bitrateKbps?: number;
+  /** full: the file from the save dialog; tracks: the chosen folder. */
   path: string;
 }
 

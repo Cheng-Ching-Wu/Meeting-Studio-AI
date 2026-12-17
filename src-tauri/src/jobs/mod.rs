@@ -115,6 +115,8 @@ pub struct JobView {
     pub is_relocate: bool,
     pub is_merge_import: bool,
     pub is_track_import: bool,
+    /// An `export` job saving the meeting's audio.
+    pub is_audio_export: bool,
 }
 
 const VIEW_COLUMNS: &str = "id, kind, status, stage, progress, meeting_id, model_id, error_code, error_message,
@@ -127,7 +129,9 @@ const VIEW_COLUMNS: &str = "id, kind, status, stage, progress, meeting_id, model
      CASE WHEN kind = 'import' AND json_valid(params_json)
        THEN coalesce(json_extract(params_json, '$.mode') = 'merge', 0) ELSE 0 END,
      CASE WHEN kind = 'import' AND json_valid(params_json)
-       THEN coalesce(json_extract(params_json, '$.mode') = 'tracks', 0) ELSE 0 END";
+       THEN coalesce(json_extract(params_json, '$.mode') = 'tracks', 0) ELSE 0 END,
+     CASE WHEN kind = 'export' AND json_valid(params_json)
+       THEN json_type(params_json, '$.audio') IS NOT NULL ELSE 0 END";
 
 fn view_from_row(r: &Row<'_>) -> rusqlite::Result<JobView> {
     let kind: String = r.get(1)?;
@@ -150,6 +154,7 @@ fn view_from_row(r: &Row<'_>) -> rusqlite::Result<JobView> {
         is_relocate: r.get(15)?,
         is_merge_import: r.get(16)?,
         is_track_import: r.get(17)?,
+        is_audio_export: r.get(18)?,
     })
 }
 

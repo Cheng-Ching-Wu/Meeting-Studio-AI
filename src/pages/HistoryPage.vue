@@ -31,6 +31,7 @@ import EmptyState from "@/components/patterns/EmptyState.vue";
 import MeetingDeleteDialog from "@/components/history/MeetingDeleteDialog.vue";
 import MeetingEditDialog from "@/components/history/MeetingEditDialog.vue";
 import ExportDialog from "@/components/export/ExportDialog.vue";
+import AudioExportDialog from "@/components/export/AudioExportDialog.vue";
 import TagsAddDialog from "@/components/history/TagsAddDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -202,6 +203,7 @@ function duplicate(m: LibraryItem) {
 
 const editing = ref<LibraryItem | null>(null);
 const exportId = ref<string | null>(null);
+const audioExportId = ref<string | null>(null);
 const deleteIds = ref<string[]>([]);
 const tagIds = ref<string[]>([]);
 function onSaved() {
@@ -460,7 +462,8 @@ const nothingAtAll = computed(() => items.value?.length === 0 && !searching.valu
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem @select="editing = m"><Pencil class="size-4" aria-hidden="true" />編輯資訊</DropdownMenuItem>
-                  <DropdownMenuItem @select="exportId = m.id"><Download class="size-4" aria-hidden="true" />匯出…</DropdownMenuItem>
+                  <DropdownMenuItem @select="exportId = m.id"><Download class="size-4" aria-hidden="true" />匯出逐字稿…</DropdownMenuItem>
+                  <DropdownMenuItem @select="audioExportId = m.id"><AudioLines class="size-4" aria-hidden="true" />下載音檔…</DropdownMenuItem>
                   <DropdownMenuItem :disabled="busy" @select="duplicate(m)"><Copy class="size-4" aria-hidden="true" />建立副本</DropdownMenuItem>
                   <DropdownMenuItem :disabled="busy" @select="archiveOne(m)">
                     <component :is="m.isArchived ? ArchiveRestore : Archive" class="size-4" aria-hidden="true" />{{ m.isArchived ? "取消封存" : "封存" }}
@@ -511,6 +514,7 @@ const nothingAtAll = computed(() => items.value?.length === 0 && !searching.valu
       </template>
     </div>
     <ExportDialog :meeting-id="exportId" @close="exportId = null" />
+    <AudioExportDialog :meeting-id="audioExportId" @close="audioExportId = null" />
     <MeetingEditDialog :meeting="editing" @saved="onSaved" @close="editing = null" />
     <TagsAddDialog :ids="tagIds" @saved="onSaved" @close="tagIds = []" />
     <MeetingDeleteDialog :ids="deleteIds" @deleted="onDeleted" @close="deleteIds = []" />

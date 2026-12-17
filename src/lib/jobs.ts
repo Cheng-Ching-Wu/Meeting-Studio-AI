@@ -61,6 +61,9 @@ const STAGE_LABEL: Record<string, string> = {
   recording_mix: "合併與混音",
   recording_verify: "檢查音檔",
   recording_save: "建立會議",
+  // audio download
+  audio_copy: "複製音檔",
+  audio_encode: "轉換格式",
 };
 
 export function jobLabel(job: JobView): string {
@@ -68,6 +71,7 @@ export function jobLabel(job: JobView): string {
   if (job.isTrackImport) return "匯入音軌";
   if (job.isPreview) return "摘要範本預覽";
   if (job.isRelocate) return "搬移資料";
+  if (job.isAudioExport) return "下載音檔";
   return job.kind === "summarize" && !job.meetingId ? "摘要生成測試" : KIND_LABEL[job.kind];
 }
 

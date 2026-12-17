@@ -211,7 +211,12 @@ fn duration_text(ms: i64) -> String {
 /// A file name for the save dialog: 「2026-12-14 週會.docx」, without
 /// characters Windows refuses and without reserved device names.
 pub fn file_name(doc_title: &str, date: &str, format: Format) -> String {
-    let raw = format!("{date} {doc_title}");
+    format!("{}.{}", file_stem(&format!("{date} {doc_title}")), format.extension())
+}
+
+/// `raw` made safe as a Windows file name without its extension: no
+/// reserved characters or device names, at most 120 characters.
+pub fn file_stem(raw: &str) -> String {
     let mut stem: String = raw
         .chars()
         .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
@@ -225,7 +230,7 @@ pub fn file_name(doc_title: &str, date: &str, format: Format) -> String {
     if stem.is_empty() || reserved {
         stem = format!("會議_{stem}");
     }
-    format!("{stem}.{}", format.extension())
+    stem
 }
 
 fn info_rows(doc: &Doc) -> Vec<(&'static str, String)> {
@@ -678,15 +683,24 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
     })
 }
 
-pub struct ExportJob(pub Arc<Db>);
+/// Text exports, and audio downloads (`{"audio": …}` parameters).
+pub struct ExportJob {
+    pub db: Arc<Db>,
+    pub audio: crate::audio_export::AudioExporter,
+}
 
 impl JobHandler for ExportJob {
     fn run(&self, ctx: &JobContext) -> AppResult<()> {
+        if let Some(audio) = ctx.params.get("audio") {
+            let request = serde_json::from_value(audio.clone())
+                .map_err(|_| AppError::InvalidInput("下載音檔的設定無法讀取".into()))?;
+            return self.audio.run(ctx, request);
+        }
         let request: ExportRequest =
             serde_json::from_value(ctx.params.clone()).map_err(|_| AppError::InvalidInput("匯出設定無法讀取".into()))?;
         let path = request.validate()?;
         ctx.progress("讀取會議", Some(0.1));
-        let doc = self.0.with(|c| load(c, &request.meeting_id))?;
+        let doc = self.db.with(|c| load(c, &request.meeting_id))?;
         ctx.check_cancelled()?;
         ctx.progress("產生檔案", Some(0.4));
         let bytes = render(&doc, &request.options)?;

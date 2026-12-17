@@ -19,6 +19,8 @@ import TranscriptToolbar from "@/components/meeting/TranscriptToolbar.vue";
 import SegmentTimeDialog from "@/components/meeting/SegmentTimeDialog.vue";
 import SummaryPanel from "@/components/meeting/SummaryPanel.vue";
 import ExportDialog from "@/components/export/ExportDialog.vue";
+import AudioExportDialog from "@/components/export/AudioExportDialog.vue";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import EmptyState from "@/components/patterns/EmptyState.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -60,6 +62,7 @@ const jobs = useJobsStore();
 const id = computed(() => String(route.params.id));
 const workspaceView = ref<WorkspaceTab>("transcript");
 const exportOpen = ref(false);
+const audioExportOpen = ref(false);
 const activeCitation = shallowRef<SummaryCitation | null>(null);
 watch(workspaceView, (tab) => {
   activeCitation.value = null;
@@ -740,9 +743,17 @@ const runInfo = computed(() => {
           <Redo2 class="size-4" aria-hidden="true" />
         </Button>
       </div>
-      <Button v-if="meeting" variant="outline" size="sm" class="shrink-0" @click="exportOpen = true">
-        <Download class="size-4" aria-hidden="true" />匯出
-      </Button>
+      <DropdownMenu v-if="meeting">
+        <DropdownMenuTrigger as-child>
+          <Button variant="outline" size="sm" class="shrink-0">
+            <Download class="size-4" aria-hidden="true" />匯出<ChevronDown class="size-3.5" aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem @select="exportOpen = true"><Download class="size-4" aria-hidden="true" />匯出逐字稿…</DropdownMenuItem>
+          <DropdownMenuItem @select="audioExportOpen = true"><AudioLines class="size-4" aria-hidden="true" />下載音檔…</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </header>
 
     <p v-if="loadError" role="alert" class="px-8 py-6 text-sm text-destructive">{{ loadError }}</p>
@@ -1015,6 +1026,7 @@ const runInfo = computed(() => {
     </Dialog>
 
     <ExportDialog :meeting-id="exportOpen ? id : null" @close="exportOpen = false" />
+    <AudioExportDialog :meeting-id="audioExportOpen ? id : null" @close="audioExportOpen = false" />
     <VersionsDialog v-if="liveTranscript" v-model:open="historyDialog" :meeting-id="id" :current="liveTranscript" @restored="reloadTranscript" />
 
     <ApplyDictionaryDialog v-if="transcript" v-model:open="dictionaryDialog" :meeting-id="id" @applied="reloadTranscript" />

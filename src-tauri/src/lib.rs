@@ -1,3 +1,4 @@
+mod audio_export;
 mod backup;
 mod chatgpt;
 mod cloud_asr;
@@ -183,7 +184,17 @@ pub fn run() {
             )
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             jobs.register(jobs::JobKind::ModelDownload, Arc::new(models::DownloadJob(models.clone())));
-            jobs.register(jobs::JobKind::Export, Arc::new(export::ExportJob(db.clone())));
+            jobs.register(
+                jobs::JobKind::Export,
+                Arc::new(export::ExportJob {
+                    db: db.clone(),
+                    audio: audio_export::AudioExporter {
+                        db: db.clone(),
+                        paths: paths.clone(),
+                        resource_dir: app.path().resource_dir().ok(),
+                    },
+                }),
+            );
             jobs.register(jobs::JobKind::Backup, Arc::new(backup::BackupJob { paths: paths.clone(), db: db.clone(), default_dir: default_dir.clone() }));
             let summary_previews = Arc::new(summaries::PreviewCache::default());
             jobs.register(jobs::JobKind::Summarize, Arc::new(summaries::SummaryJob(db.clone(), summary_previews.clone())));
@@ -296,6 +307,8 @@ pub fn run() {
             commands::export_preview,
             commands::export_start,
             commands::export_reveal,
+            commands::audio_export_options,
+            commands::audio_export_start,
             commands::backup_suggested_name,
             commands::backup_start,
             commands::backup_inspect,

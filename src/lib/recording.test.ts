@@ -66,17 +66,29 @@ describe("recording", () => {
     expect(meterPercent(0.1)).toBeCloseTo(66.7, 1); // -20 dBFS
   });
 
-  it("warns about a silent microphone after 30 s, system audio after 5 min", () => {
+  it("warns only after both recording tracks have been silent for 30 seconds", () => {
     let heard = updateLastHeard({}, view(0, 0.2, 0));
-    heard = updateLastHeard(heard, view(29_000, 0, 0));
-    expect(silenceWarnings(heard, view(29_000, 0, 0))).toEqual([]);
-    heard = updateLastHeard(heard, view(31_000, 0, 0));
-    expect(silenceWarnings(heard, view(31_000, 0, 0))).toHaveLength(1);
-    expect(silenceWarnings(heard, view(31_000, 0, 0, true))).toEqual([]);
-    heard = updateLastHeard(heard, view(301_000, 0.3, 0));
-    const w = silenceWarnings(heard, view(301_000, 0.3, 0));
-    expect(w).toHaveLength(1);
-    expect(w[0]).toContain("系統音訊");
+    expect(silenceWarnings(heard, view(29_999, 0, 0))).toEqual([]);
+    expect(silenceWarnings(heard, view(30_000, 0, 0))).toEqual([
+      "麥克風和系統音訊已連續 30 秒沒有聲音，請檢查是否靜音或選錯裝置。",
+    ]);
+    expect(silenceWarnings(heard, view(30_000, 0, 0, true))).toEqual([]);
+
+    for (const active of [view(301_000, 0.3, 0), view(601_000, 0, 0.3)]) {
+      heard = updateLastHeard(heard, active);
+      expect(silenceWarnings(heard, active)).toEqual([]);
+      expect(silenceWarnings(heard, view(active.recordedMs + 29_999, 0, 0))).toEqual([]);
+      expect(silenceWarnings(heard, view(active.recordedMs + 30_000, 0, 0))).toHaveLength(1);
+    }
+  });
+
+  it("uses the existing silence timing when only one track is enabled", () => {
+    const mic = { ...view(30_000, 0, 0), tracks: [track("mic", 0)] };
+    expect(silenceWarnings({ mic: 0 }, mic)[0]).toContain("麥克風");
+    const system = { ...view(299_999, 0, 0), tracks: [track("system", 0)] };
+    expect(silenceWarnings({ system: 0 }, system)).toEqual([]);
+    expect(silenceWarnings({ system: 0 }, { ...system, recordedMs: 300_000 })[0]).toContain("系統音訊");
+    expect(silenceWarnings({}, { ...system, tracks: [] })).toEqual([]);
   });
 
   it("estimates recording time left", () => {

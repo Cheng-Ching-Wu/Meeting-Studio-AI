@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "vue-sonner";
 import { inTauri, ipc, IpcError } from "@/lib/ipc";
-import { isActive, jobLabel, needsAttention } from "@/lib/jobs";
+import { addSample, isActive, jobLabel, needsAttention, remainingMs, type ProgressSample } from "@/lib/jobs";
 import { useModelsStore } from "@/stores/models";
 import type { JobEvent, JobView } from "@/types/backend";
 
@@ -11,11 +11,29 @@ import type { JobEvent, JobView } from "@/types/backend";
 export const useJobsStore = defineStore("jobs", () => {
   const jobs = ref<JobView[]>([]);
   let listening = false;
+  // Recent progress of running jobs, for the remaining-time estimate. Not
+  // reactive: readers re-evaluate on their own clock tick.
+  const samples = new Map<string, ProgressSample[]>();
+
+  function observe(job: JobView) {
+    if (job.status !== "running" || job.progress === null) {
+      samples.delete(job.id);
+      return;
+    }
+    samples.set(job.id, addSample(samples.get(job.id) ?? [], { t: Date.now(), p: job.progress }));
+  }
+
+  /** Estimated time left for a running job, or null while it cannot be told. */
+  function remaining(j: JobView, now: number = Date.now()): number | null {
+    return j.status === "running" ? remainingMs(samples.get(j.id) ?? [], now) : null;
+  }
 
   async function refresh() {
     if (!inTauri()) return;
     try {
       jobs.value = await ipc.jobsList();
+      jobs.value.forEach(observe);
+      for (const id of samples.keys()) if (!jobs.value.some((j) => j.id === id)) samples.delete(id);
     } catch {
       /* keep the last list */
     }
@@ -26,6 +44,7 @@ export const useJobsStore = defineStore("jobs", () => {
     const previous = i >= 0 ? jobs.value[i] : undefined;
     if (i >= 0) jobs.value.splice(i, 1, job);
     else jobs.value.unshift(job);
+    observe(job);
     // Tell the user when something finishes while they look elsewhere.
     if (previous && previous.status !== job.status) {
       const what = `${jobLabel(job)}${titleSuffix(job)}`;
@@ -68,5 +87,5 @@ export const useJobsStore = defineStore("jobs", () => {
     return "";
   }
 
-  return { jobs, active, attention, start, refresh, upsert, cancel, retry, dismiss, dismissFinished, titleSuffix };
+  return { jobs, active, attention, start, refresh, upsert, cancel, retry, dismiss, dismissFinished, remaining, titleSuffix };
 });

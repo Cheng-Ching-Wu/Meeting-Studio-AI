@@ -4,7 +4,7 @@ import { useIntervalFn } from "@vueuse/core";
 import { AlertCircle, CheckCircle2, ListX, Loader2, RotateCcw, X, XCircle } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { elapsedMs, formatElapsed, isActive, jobLabel, stageLabel, STATUS_LABEL } from "@/lib/jobs";
+import { elapsedMs, formatElapsed, formatRemaining, isActive, jobLabel, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { useJobsStore } from "@/stores/jobs";
 import type { JobView } from "@/types/backend";
 
@@ -18,6 +18,13 @@ const finished = computed(() => store.jobs.filter((j) => ["succeeded", "failed",
 
 function elapsed(j: JobView) {
   return formatElapsed(elapsedMs(j, now.value));
+}
+
+/** Remaining time of a running transcription, or null for other jobs. */
+function eta(j: JobView) {
+  if (j.kind !== "transcribe" || j.status !== "running" || j.progress === null) return null;
+  const left = formatRemaining(store.remaining(j, now.value));
+  return left ? `預計還要${left}` : "正在估算剩餘時間";
 }
 </script>
 
@@ -72,6 +79,7 @@ function elapsed(j: JobView) {
             <span v-if="j.status === 'running' && stageLabel(j.stage)">{{ stageLabel(j.stage) }}</span>
             <span v-if="j.status === 'running' && j.progress !== null">{{ Math.floor(j.progress * 100) }}%</span>
             <span v-if="elapsed(j)">耗時 {{ elapsed(j) }}</span>
+            <span v-if="eta(j)">{{ eta(j) }}</span>
             <span v-if="j.attempts > 1">第 {{ j.attempts }} 次執行</span>
           </p>
           <p v-if="j.errorMessage && j.status !== 'cancelled'" class="text-xs" :class="j.status === 'interrupted' ? 'text-warning' : 'text-destructive'">

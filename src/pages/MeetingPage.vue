@@ -3,7 +3,7 @@
 // at the workspace level, so it is not rebuilt when tabs are added.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
-import { useEventListener } from "@vueuse/core";
+import { useEventListener, useIntervalFn } from "@vueuse/core";
 import { toast } from "vue-sonner";
 import { AlertTriangle, ArrowLeft, AudioLines, BookA, ChevronDown, Download, GitCompare, History as HistoryIcon, Loader2, Redo2, RotateCcw, Undo2, Users, X, XCircle } from "@lucide/vue";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -29,7 +29,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatClock, formatDurationLong } from "@/lib/format";
 import { ipc, IpcError } from "@/lib/ipc";
-import { isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
+import { formatRemaining, isActive, stageLabel, STATUS_LABEL } from "@/lib/jobs";
 import { routeTab } from "@/lib/library";
 import { LANGUAGE_OPTIONS, MEETING_STATUS_LABEL, speakerHint, speakerProblem } from "@/lib/meetings";
 import {
@@ -533,6 +533,16 @@ const dictionaryDialog = ref(false);
 const rediarizeDialog = ref(false);
 /** A job running (or failed) for a meeting that already has a transcript: a re-run. */
 const rerunJob = computed(() => (transcript.value && job.value && job.value.status !== "succeeded" && job.value.status !== "cancelled" ? job.value : null));
+// Remaining time of the running job. The clock ticks every second, but the
+// text (and so the page) only changes when the estimate does.
+const clock = ref(Date.now());
+useIntervalFn(() => (clock.value = Date.now()), 1000);
+const jobEta = computed(() => {
+  const j = job.value;
+  if (!j || j.status !== "running" || j.progress === null) return null;
+  const left = formatRemaining(jobs.remaining(j, clock.value));
+  return left ? `預計還要${left}` : "正在估算剩餘時間";
+});
 const hasChanges = computed(
   () => segments.value.some((s) => s.isEdited) || (transcript.value?.speakers ?? []).some((s) => s.displayName),
 );
@@ -832,6 +842,7 @@ const runInfo = computed(() => {
         <p class="flex gap-3 text-xs text-muted-foreground" role="status">
           <span>{{ job.status === "queued" ? "等待其他作業完成" : stageLabel(job.stage) }}</span>
           <span v-if="job.status === 'running' && job.progress !== null">{{ Math.floor(job.progress * 100) }}%</span>
+          <span v-if="jobEta">{{ jobEta }}</span>
         </p>
         <p class="text-xs text-muted-foreground">可以離開這個頁面，辨識會在背景繼續，完成時會通知。</p>
         <div class="flex justify-end">
@@ -868,6 +879,7 @@ const runInfo = computed(() => {
             <span class="text-xs text-muted-foreground">
               {{ rerunJob.status === "queued" ? "等待其他作業完成" : stageLabel(rerunJob.stage) }}
               <template v-if="rerunJob.status === 'running' && rerunJob.progress !== null">· {{ Math.floor(rerunJob.progress * 100) }}%</template>
+              <template v-if="jobEta">· {{ jobEta }}</template>
             </span>
             <Button variant="ghost" size="sm" class="ml-auto" @click="jobs.cancel(rerunJob)">取消</Button>
           </div>

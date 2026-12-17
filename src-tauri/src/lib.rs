@@ -278,6 +278,7 @@ pub fn run() {
             commands::job_cancel,
             commands::job_retry,
             commands::job_dismiss,
+            commands::jobs_dismiss_finished,
             commands::audio_inspect,
             commands::meeting_import,
             commands::meeting_import_parts,

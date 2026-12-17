@@ -53,6 +53,7 @@ export const useJobsStore = defineStore("jobs", () => {
   const cancel = (j: JobView) => act(() => ipc.jobCancel(j.id), "取消失敗");
   const retry = (j: JobView) => act(() => ipc.jobRetry(j.id), "重試失敗");
   const dismiss = (j: JobView) => act(() => ipc.jobDismiss(j.id), "移除失敗");
+  const dismissFinished = () => act(async () => void (await ipc.jobsDismissFinished()), "清除失敗");
 
   const active = computed(() => jobs.value.filter(isActive));
   const attention = computed(() => jobs.value.filter(needsAttention));
@@ -67,5 +68,5 @@ export const useJobsStore = defineStore("jobs", () => {
     return "";
   }
 
-  return { jobs, active, attention, start, refresh, upsert, cancel, retry, dismiss, titleSuffix };
+  return { jobs, active, attention, start, refresh, upsert, cancel, retry, dismiss, dismissFinished, titleSuffix };
 });

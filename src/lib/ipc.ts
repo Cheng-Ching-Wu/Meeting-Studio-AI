@@ -179,6 +179,8 @@ export const ipc = {
   jobCancel: (id: string) => call<void>("job_cancel", { id }),
   jobRetry: (id: string) => call<void>("job_retry", { id }),
   jobDismiss: (id: string) => call<void>("job_dismiss", { id }),
+  /** Removes every succeeded, failed or cancelled job; returns how many. */
+  jobsDismissFinished: () => call<number>("jobs_dismiss_finished"),
   /** Reads the file only: format, length, duplicates. */
   audioInspect: (path: string) => call<AudioInspection>("audio_inspect", { path }),
   /** Copies the file into a new meeting and queues its transcription. */

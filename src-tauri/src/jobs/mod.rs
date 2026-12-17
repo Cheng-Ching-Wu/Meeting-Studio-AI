@@ -476,6 +476,16 @@ impl JobQueue {
         Ok(())
     }
 
+    /// Remove every finished job from the list; returns how many were removed.
+    pub fn dismiss_finished(&self) -> AppResult<usize> {
+        self.db.with(|c| {
+            Ok(c.execute(
+                "DELETE FROM processing_jobs WHERE status IN ('succeeded','failed','cancelled')",
+                [],
+            )?)
+        })
+    }
+
     fn after_change(&self, id: &str) {
         if let Ok(job) = self.get(id) {
             (self.emit)(&JobEvent::Changed { job });

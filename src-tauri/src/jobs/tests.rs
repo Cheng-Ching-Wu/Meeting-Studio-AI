@@ -130,6 +130,26 @@ fn failure_is_reported_and_retry_resumes_from_checkpoint() {
     assert!(q.get(&id).is_err());
 }
 
+#[test]
+fn dismiss_finished_removes_only_finished_jobs() {
+    let (q, _dir) = queue();
+    let done = q.enqueue(JobKind::ModelDownload, None, None, &json!({})).unwrap().id;
+    let gone = q.enqueue(JobKind::ModelDownload, None, None, &json!({})).unwrap().id;
+    let waiting = q.enqueue(JobKind::ModelDownload, None, None, &json!({})).unwrap().id;
+    q.db.with(|c| {
+        c.execute("UPDATE processing_jobs SET status = 'succeeded' WHERE id = ?1", [&done])?;
+        c.execute("UPDATE processing_jobs SET status = 'cancelled' WHERE id = ?1", [&gone])?;
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(q.dismiss_finished().unwrap(), 2);
+    assert!(q.get(&done).is_err());
+    assert!(q.get(&gone).is_err());
+    assert_eq!(q.get(&waiting).unwrap().status, "queued");
+    assert_eq!(q.dismiss_finished().unwrap(), 0);
+}
+
 struct Panics;
 impl JobHandler for Panics {
     fn run(&self, _ctx: &JobContext) -> AppResult<()> {

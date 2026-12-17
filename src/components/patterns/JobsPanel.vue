@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useIntervalFn } from "@vueuse/core";
-import { AlertCircle, CheckCircle2, Loader2, RotateCcw, X, XCircle } from "@lucide/vue";
+import { AlertCircle, CheckCircle2, ListX, Loader2, RotateCcw, X, XCircle } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { elapsedMs, formatElapsed, isActive, jobLabel, stageLabel, STATUS_LABEL } from "@/lib/jobs";
@@ -23,9 +23,21 @@ function elapsed(j: JobView) {
 
 <template>
   <div class="flex max-h-[28rem] w-[26rem] flex-col">
-    <div class="border-b border-border px-4 py-3">
-      <h2 class="text-sm font-medium">背景作業</h2>
-      <p class="text-xs text-muted-foreground">需要 GPU 的作業一次執行一個，下載可同時進行。</p>
+    <div class="flex items-start gap-2 border-b border-border px-4 py-3">
+      <div class="min-w-0 flex-1">
+        <h2 class="text-sm font-medium">背景作業</h2>
+        <p class="text-xs text-muted-foreground">需要 GPU 的作業一次執行一個，下載可同時進行。</p>
+      </div>
+      <Button
+        v-if="finished.length"
+        size="sm"
+        variant="ghost"
+        class="h-7 shrink-0"
+        :title="`從清單移除 ${finished.length} 個已完成、失敗或已取消的作業`"
+        @click="store.dismissFinished()"
+      >
+        <ListX class="size-3.5" />清除已結束
+      </Button>
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto">

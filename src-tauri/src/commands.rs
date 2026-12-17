@@ -455,6 +455,12 @@ pub fn job_dismiss(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.jobs.dismiss(&id)
 }
 
+/// Remove all succeeded, failed and cancelled jobs from the list.
+#[tauri::command]
+pub fn jobs_dismiss_finished(state: State<'_, AppState>) -> AppResult<usize> {
+    state.jobs.dismiss_finished()
+}
+
 /// Read a file the user picked (format, length, duplicates) before import.
 /// Only reads the file.
 #[tauri::command]

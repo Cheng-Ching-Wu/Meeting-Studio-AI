@@ -10,7 +10,9 @@ publish = false
 [lib]
 # The `_lib` suffix avoids a bin/lib name clash on Windows (cargo#8519).
 name = "meeting_studio_ai_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only. A mobile build would also need "staticlib" (iOS) and
+# "cdylib" (Android), which add gigabytes to every debug build.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -65,6 +67,14 @@ windows = { version = "0.61", features = [
 
 [dev-dependencies]
 tempfile = "3"
+
+# Smaller debug builds: backtraces keep file and line, dependencies carry no
+# debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

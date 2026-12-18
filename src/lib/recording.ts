@@ -52,9 +52,9 @@ export const CLIP_LEVEL = 0.99;
 
 /** Below this peak the track is digitally silent (about -80 dBFS). */
 export const SILENT_PEAK = 1e-4;
-export const MIC_SILENT_MS = 30_000;
-/** The other side may simply say nothing for a while. */
-export const SYSTEM_SILENT_MS = 5 * 60_000;
+const SILENT_MS = 30_000;
+/** With only system audio enabled, the other side may simply be quiet for a while. */
+const SYSTEM_ONLY_SILENT_MS = 5 * 60_000;
 
 /** Recorded time each track last had any signal. */
 export type LastHeard = Partial<Record<RecordingTrack, number>>;
@@ -69,16 +69,17 @@ export function updateLastHeard(prev: LastHeard, view: RecordingView): LastHeard
 }
 
 export function silenceWarnings(lastHeard: LastHeard, view: RecordingView): string[] {
-  if (view.paused) return [];
-  const out: string[] = [];
-  for (const t of view.tracks) {
-    const silentFor = view.recordedMs - (lastHeard[t.track] ?? view.recordedMs);
-    if (t.track === "mic" && silentFor >= MIC_SILENT_MS)
-      out.push("麥克風已超過 30 秒完全沒有聲音，請檢查是否靜音或選錯裝置。");
-    if (t.track === "system" && silentFor >= SYSTEM_SILENT_MS)
-      out.push("系統音訊已 5 分鐘沒有聲音。如果會議的聲音從這台電腦播出，請確認選對了輸出裝置。");
-  }
-  return out;
+  const { paused, recordedMs, tracks } = view;
+  const [firstTrack] = tracks;
+  if (paused || !firstTrack) return [];
+  const onlySystem = tracks.length === 1 && firstTrack.track === "system";
+  const threshold = onlySystem ? SYSTEM_ONLY_SILENT_MS : SILENT_MS;
+  const allSilent = tracks.every(({ track }) => recordedMs - (lastHeard[track] ?? recordedMs) >= threshold);
+  if (!allSilent) return [];
+
+  const source = tracks.length === 1 ? TRACK_LABEL[firstTrack.track] : "麥克風和系統音訊";
+  const duration = onlySystem ? "5 分鐘" : "30 秒";
+  return [`${source}已連續 ${duration}沒有聲音，請檢查是否靜音或選錯裝置。`];
 }
 
 /** Whole hours that fit in `free` bytes, for the "about N hours" hint. */

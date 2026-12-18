@@ -44,11 +44,14 @@ const autoTranscribe = ref(false);
 
 /** Automatic summaries may send transcripts to a cloud model without the per-summary confirmation. */
 const summaryAutoConsent = ref(false);
+/** Minimizing while something runs opens the mini window (default on). */
+const miniOnMinimize = ref(true);
 
 const SWITCHES = {
   "recording.consent_reminder": consentReminder,
   "recording.auto_transcribe": autoTranscribe,
   "cloud_summary.auto_consent": summaryAutoConsent,
+  "window.mini_on_minimize": miniOnMinimize,
 };
 
 async function saveSwitch(key: keyof typeof SWITCHES, v: boolean) {
@@ -100,6 +103,7 @@ onMounted(async () => {
   consentReminder.value = all["recording.consent_reminder"] !== false;
   autoTranscribe.value = all["recording.auto_transcribe"] === true;
   summaryAutoConsent.value = all["cloud_summary.auto_consent"] === true;
+  miniOnMinimize.value = all["window.mini_on_minimize"] !== false;
 });
 </script>
 
@@ -129,6 +133,17 @@ onMounted(async () => {
             >
               <component :is="th.icon" class="size-4" />{{ th.label }}
             </button>
+          </div>
+          <div class="mt-4 flex items-center justify-between gap-4 text-sm">
+            <div>
+              <label for="mini-on-minimize">最小化時顯示精簡視窗</label>
+              <p class="text-xs text-muted-foreground">錄音中或有背景作業時，把主視窗最小化會在右下角顯示置頂的精簡視窗。</p>
+            </div>
+            <Switch
+              id="mini-on-minimize"
+              :model-value="miniOnMinimize"
+              @update:model-value="(v: boolean) => saveSwitch('window.mini_on_minimize', v)"
+            />
           </div>
         </CardContent>
       </Card>

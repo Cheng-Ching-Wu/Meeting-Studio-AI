@@ -3,6 +3,7 @@ import { computed, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { Cpu, ListTodo, Loader2, MemoryStick, Server, Sparkles } from "@lucide/vue";
 import JobsPanel from "@/components/patterns/JobsPanel.vue";
+import MiniWindowButton from "@/components/mini/MiniWindowButton.vue";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useJobsStore } from "@/stores/jobs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -136,6 +137,8 @@ const vram = computed(() => {
         <JobsPanel />
       </PopoverContent>
     </Popover>
+
+    <MiniWindowButton compact />
 
     <span class="ml-auto flex items-center gap-1.5">
       <MemoryStick class="size-3.5" aria-hidden="true" />

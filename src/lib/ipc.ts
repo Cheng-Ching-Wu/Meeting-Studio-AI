@@ -303,4 +303,11 @@ export const ipc = {
   /** Mix an unfinished recording into a meeting (an import job). */
   recordingFinalize: (id: string) => call<JobView>("recording_finalize", { id }),
   recordingDiscard: (id: string) => call<void>("recording_discard", { id }),
+  /** Opens the mini window and minimizes the main one. */
+  miniWindowShow: () => call<void>("mini_window_show"),
+  /** Back to the main window, which navigates to `route` when given. */
+  miniWindowExpand: (route: string | null) => call<void>("mini_window_expand", { route }),
+  miniWindowClose: (restoreMain: boolean) => call<void>("mini_window_close", { restoreMain }),
+  /** Content height of the mini window in CSS px; its bottom edge stays put. */
+  miniWindowFit: (height: number) => call<void>("mini_window_fit", { height }),
 };

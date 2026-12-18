@@ -15,6 +15,7 @@ mod jobs;
 mod location;
 mod logging;
 mod meetings;
+mod mini_window;
 mod models;
 mod ollama;
 mod overview;
@@ -244,13 +245,23 @@ pub fn run() {
         })
         // Closing the window while recording asks first (the page shows the
         // dialog and calls recording_stop_and_exit to quit).
+        .manage(mini_window::Placement::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && window.try_state::<AppState>().is_some_and(|s| s.recording.is_active())
+                && window.label() == "main"
             {
-                api.prevent_close();
-                let _ = window.emit("recording://close-requested", ());
+                if window.try_state::<AppState>().is_some_and(|s| s.recording.is_active()) {
+                    api.prevent_close();
+                    // Closed from the taskbar while minimized: show the question.
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    let _ = window.emit("recording://close-requested", ());
+                } else if let Some(mini) = window.app_handle().get_webview_window(mini_window::LABEL) {
+                    // The mini window alone would keep the app running.
+                    let _ = mini.close();
+                }
             }
+            mini_window::on_window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -390,6 +401,10 @@ pub fn run() {
             commands::recording_pending,
             commands::recording_finalize,
             commands::recording_discard,
+            mini_window::mini_window_show,
+            mini_window::mini_window_expand,
+            mini_window::mini_window_close,
+            mini_window::mini_window_fit,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

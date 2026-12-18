@@ -29,6 +29,7 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "cloud_asr.confirmed",      // bool: the first upload has been confirmed
     "cloud_asr.auto_consent",   // bool: finished recordings may upload on their own
     "cloud_summary.auto_consent", // bool: automatic summaries may send transcripts to a cloud model
+    "window.mini_on_minimize",  // bool: show the mini window when minimized while something runs (default true)
 ];
 
 fn check_key(key: &str) -> AppResult<()> {

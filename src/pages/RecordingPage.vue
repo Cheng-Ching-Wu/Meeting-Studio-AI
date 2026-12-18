@@ -8,6 +8,7 @@ import { toast } from "vue-sonner";
 import { AlertTriangle, Circle, Headphones, Loader2, Mic, Pause, Play, RefreshCw, Square, Trash2, Volume2, XCircle } from "@lucide/vue";
 import PageHeader from "@/components/patterns/PageHeader.vue";
 import LevelMeter from "@/components/recording/LevelMeter.vue";
+import MiniWindowButton from "@/components/mini/MiniWindowButton.vue";
 import Waveform from "@/components/recording/Waveform.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -264,7 +265,9 @@ function problemsOf(t: { droppedPackets: number; xruns: number; stats: { gaps: n
 
 <template>
   <div class="flex flex-col">
-    <PageHeader title="會議錄音" description="分別錄下自己的聲音（麥克風）和電腦播出的聲音（系統音訊）。錄音在背景進行，切換頁面不會中斷。" />
+    <PageHeader title="會議錄音" description="分別錄下自己的聲音（麥克風）和電腦播出的聲音（系統音訊）。錄音在背景進行，切換頁面不會中斷。">
+      <template #actions><MiniWindowButton v-if="rec.active" /></template>
+    </PageHeader>
 
     <div class="flex max-w-4xl flex-col gap-6 px-8 py-6">
       <p

@@ -64,6 +64,20 @@ pub fn price(provider: ProviderId) -> Price {
             source: "https://elevenlabs.io/pricing/api",
             known: true,
         },
+        // Gemini Transcribe 1 paid tier: audio in $0.0019/min, text out
+        // $0.0013/min, about $0.19 an hour together. The free tier costs
+        // nothing but Google may use the audio; which applies depends on the
+        // key's project. Pieces repeat a minute each (about 7% more audio).
+        ProviderId::Gemini => Price {
+            model: super::gemini::MODEL,
+            per_hour: 0.19,
+            multilingual_per_hour: None,
+            diarization_per_hour: 0.0,
+            keyterms_per_hour: 0.0,
+            as_of: "2026-12-22",
+            source: "https://aistudio.google.com/docs/pricing",
+            known: true,
+        },
         ProviderId::OpenaiCompat => Price {
             model: "",
             per_hour: 0.0,

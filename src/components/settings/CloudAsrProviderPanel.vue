@@ -22,11 +22,14 @@ const KEY_PAGES: Record<string, string> = {
   assemblyai: "https://www.assemblyai.com/dashboard/api-keys",
   deepgram: "https://console.deepgram.com/",
   elevenlabs: "https://elevenlabs.io/app/settings/api-keys",
+  gemini: "https://aistudio.google.com/apikey",
 };
 const DESCRIPTIONS: Record<string, string> = {
   assemblyai: "支援講者分離與逐字時間，含台灣華語。註冊後在 Dashboard 的 API Keys 建立金鑰。",
   deepgram: "Nova-3 模型，支援講者分離與逐字時間，速度快；中英夾雜會用多語模式（價格較高）。註冊後在 Console 的 API Keys 建立金鑰。",
   elevenlabs: "Scribe 模型，支援講者分離（最多 32 位）與逐字時間；辨識完成後會要求服務刪除逐字稿。註冊後在設定的 API Keys 建立金鑰。",
+  gemini:
+    "Gemini Transcribe 1，支援講者分離（最多 8 位）與逐字時間。分講者每次只能處理 15 分鐘，較長的會議會分段送出，每段多送前一段最後 1 分鐘來對應講者（費用約多 7%）；辨識前指定講者人數可以減少多分出來的講者，仍分錯時可在會議頁合併。注意：金鑰所屬的 Google 專案沒有啟用付費時是免費方案，Google 可能用你的錄音改進產品；啟用付費後不會。在 Google AI Studio 的 API Keys 建立金鑰。",
   openai_compat:
     "任何提供 OpenAI /audio/transcriptions 介面的服務：OpenAI、Groq，或自己架的 Whisper 伺服器。沒有講者分離，整份逐字稿只有一位講者。",
 };

@@ -1250,6 +1250,85 @@ fn a_synchronous_provider_gets_long_input_in_pieces() {
     assert!(!work.join("cloud_input.ogg").exists());
 }
 
+/// A provider with a length limit and an overlap (like Gemini) that labels
+/// the same voice differently in each piece.
+#[derive(Default)]
+struct FakeOverlap {
+    pieces: std::sync::Mutex<Vec<u64>>,
+}
+
+impl crate::cloud_asr::Provider for Arc<FakeOverlap> {
+    fn synchronous(&self) -> bool {
+        true
+    }
+    fn max_piece_ms(&self) -> Option<u64> {
+        Some(1200)
+    }
+    fn piece_overlap_ms(&self) -> u64 {
+        500
+    }
+    fn transcribe(
+        &self,
+        _: &Path,
+        _: &crate::cloud_asr::Request,
+        duration_ms: u64,
+        _: &std::sync::atomic::AtomicBool,
+    ) -> AppResult<crate::cloud_asr::Recognition> {
+        use crate::cloud_asr::{ProviderId, Recognition, Word};
+        let mut pieces = self.pieces.lock().unwrap();
+        pieces.push(duration_ms);
+        let w = |text: &str, start_ms, end_ms, speaker: &str| Word {
+            text: text.into(), start_ms, end_ms, speaker: Some(speaker.into()), confidence: None,
+        };
+        // Piece 2 starts 500 ms before the cut, so its first word is piece 1's last.
+        let words = if pieces.len() == 1 {
+            vec![w("甲。", 550, 950, "spk_1")]
+        } else {
+            vec![w("甲。", 50, 450, "spk_9"), w("乙。", 1000, 1300, "spk_9")]
+        };
+        Ok(Recognition { provider: ProviderId::Gemini, model: Some("gemini-transcribe-1".into()), language: None, audio_ms: Some(duration_ms), words })
+    }
+    fn upload(&self, _: &Path, _: &std::sync::atomic::AtomicBool) -> AppResult<String> {
+        unreachable!("synchronous providers do not upload first")
+    }
+    fn submit(&self, _: &str, _: &crate::cloud_asr::Request, _: &std::sync::atomic::AtomicBool) -> AppResult<String> {
+        unreachable!()
+    }
+    fn poll(&self, _: &str, _: &std::sync::atomic::AtomicBool) -> AppResult<crate::cloud_asr::Poll> {
+        unreachable!()
+    }
+    fn delete(&self, _: &str) -> AppResult<()> {
+        Ok(())
+    }
+    fn test(&self) -> AppResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn overlapping_pieces_keep_one_speaker_and_no_repeated_words() {
+    let fake = Arc::new(FakeOverlap::default());
+    let Some((job, meeting, db, _paths, _dir)) = cloud_run(fake.clone(), ProviderId::Gemini) else { return };
+    assert_eq!(job.status, "succeeded", "{:?}", job.error_code);
+    // Two pieces; the second also carries the 500 ms before its cut.
+    let pieces = fake.pieces.lock().unwrap().clone();
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
+    assert!((pieces[1] as i64 - 1500).abs() < 50, "{pieces:?}");
+    db.with(|c| {
+        let mut st = c.prepare(
+            "SELECT s.normalized_text, s.speaker_id FROM transcript_segments s JOIN transcript_versions v ON v.id = s.version_id
+             WHERE v.meeting_id = ?1 AND v.is_current = 1 ORDER BY s.seq",
+        )?;
+        let rows: Vec<(String, Option<String>)> = st.query_map([&meeting], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<String>(), "甲。乙。");
+        let mut speakers: Vec<_> = rows.iter().map(|r| r.1.clone()).collect();
+        speakers.dedup();
+        assert_eq!(speakers.len(), 1, "{rows:?}");
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_failed_cloud_job_starts_over_on_retry() {
     let fake = Arc::new(FakeCloud { fail: true, ..Default::default() });

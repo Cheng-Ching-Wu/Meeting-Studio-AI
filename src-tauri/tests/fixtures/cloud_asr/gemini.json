@@ -1,0 +1,26 @@
+{
+  "id": "v1_interaction-abc123",
+  "object": "interaction",
+  "status": "completed",
+  "model": "gemini-transcribe-1",
+  "created": "2026-12-22T08:00:00Z",
+  "updated": "2026-12-22T08:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "text",
+          "text": "大家好，开始开会。OK。",
+          "annotations": [
+            { "type": "word_info", "text": "大家好，", "start_offset": "0.240s", "end_offset": "0.800s", "speaker": "spk_1", "language_code": "cmn-Hans-CN", "start_index": 0, "end_index": 12 },
+            { "type": "word_info", "text": "开始", "start_offset": "0.900s", "end_offset": "1.300s", "speaker": "spk_1", "language_code": "cmn-Hans-CN", "start_index": 12, "end_index": 18 },
+            { "type": "word_info", "start_offset": "1.300s", "end_offset": "1.900s", "speaker": "spk_1", "language_code": "cmn-Hans-CN", "start_index": 18, "end_index": 27 },
+            { "type": "word_info", "text": "OK。", "start_offset": "2.400s", "end_offset": "2.800s", "speaker": "spk_2", "language_code": "en", "start_index": 27, "end_index": 32 }
+          ]
+        }
+      ]
+    }
+  ],
+  "usage": { "total_input_tokens": 125, "total_output_tokens": 12 }
+}

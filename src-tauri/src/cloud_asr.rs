@@ -10,6 +10,7 @@ pub mod assemble;
 pub mod assemblyai;
 pub mod deepgram;
 pub mod elevenlabs;
+pub mod gemini;
 mod http;
 pub mod openai_compat;
 pub mod pricing;
@@ -51,17 +52,20 @@ pub enum ProviderId {
     Deepgram,
     #[serde(rename = "elevenlabs")]
     ElevenLabs,
+    Gemini,
     OpenaiCompat,
 }
 
 impl ProviderId {
-    pub const ALL: &[ProviderId] = &[ProviderId::AssemblyAi, ProviderId::Deepgram, ProviderId::ElevenLabs, ProviderId::OpenaiCompat];
+    pub const ALL: &[ProviderId] =
+        &[ProviderId::AssemblyAi, ProviderId::Deepgram, ProviderId::ElevenLabs, ProviderId::Gemini, ProviderId::OpenaiCompat];
 
     pub fn as_str(self) -> &'static str {
         match self {
             ProviderId::AssemblyAi => "assemblyai",
             ProviderId::Deepgram => "deepgram",
             ProviderId::ElevenLabs => "elevenlabs",
+            ProviderId::Gemini => "gemini",
             ProviderId::OpenaiCompat => "openai_compat",
         }
     }
@@ -71,6 +75,7 @@ impl ProviderId {
             ProviderId::AssemblyAi => "AssemblyAI",
             ProviderId::Deepgram => "Deepgram",
             ProviderId::ElevenLabs => "ElevenLabs",
+            ProviderId::Gemini => "Google Gemini",
             ProviderId::OpenaiCompat => "OpenAI 相容端點",
         }
     }
@@ -245,6 +250,16 @@ pub trait Provider {
     fn max_upload_bytes(&self) -> Option<u64> {
         None
     }
+    /// Audio one request may carry; longer inputs are sent in pieces.
+    fn max_piece_ms(&self) -> Option<u64> {
+        None
+    }
+    /// How much of the audio before each cut a later piece repeats, so its
+    /// speakers can be matched to the earlier piece's. Zero keeps the labels
+    /// as they come back (providers that never split separated speakers).
+    fn piece_overlap_ms(&self) -> u64 {
+        0
+    }
     /// Upload the compressed input; returns a handle for `submit`.
     fn upload(&self, file: &Path, cancel: &AtomicBool) -> AppResult<String>;
     /// Start recognising an upload; returns the provider's job id.
@@ -320,6 +335,7 @@ pub fn open_with_key(provider: ProviderId, key: &str, timeout: Duration, compat:
         ProviderId::AssemblyAi => Box::new(assemblyai::AssemblyAi::new(key, timeout)?),
         ProviderId::Deepgram => Box::new(deepgram::Deepgram::new(key, timeout)?),
         ProviderId::ElevenLabs => Box::new(elevenlabs::ElevenLabs::new(key, timeout)?),
+        ProviderId::Gemini => Box::new(gemini::Gemini::new(key, timeout)?),
         ProviderId::OpenaiCompat => {
             let config = compat.ok_or_else(compat_missing)?;
             config.validate()?;
@@ -339,7 +355,9 @@ pub fn open(provider: ProviderId, timeout: Duration, compat: Option<&CompatConfi
 }
 
 /// Recognise a compressed recording with a synchronous provider. Split
-/// oversized uploads near quiet intervals and restore the global timestamps.
+/// oversized or overlong uploads near quiet intervals and restore the global
+/// timestamps. With an overlap, each later piece also repeats the audio
+/// before its cut, and its speakers are matched to the earlier piece's there.
 pub fn transcribe_file(
     provider: &dyn Provider,
     ffmpeg_dir: &Path,
@@ -350,7 +368,10 @@ pub fn transcribe_file(
 ) -> AppResult<Recognition> {
     let bytes = std::fs::metadata(compressed)?.len();
     let limit = provider.max_upload_bytes().unwrap_or(u64::MAX);
-    if bytes <= limit {
+    let overlap = provider.piece_overlap_ms();
+    // A cut can move five seconds either way to a quiet moment.
+    let max_len = provider.max_piece_ms().map_or(u64::MAX, |m| m.saturating_sub(overlap + 10_000).max(1000));
+    if bytes <= limit && provider.max_piece_ms().is_none_or(|m| duration_ms <= m) {
         return provider.transcribe(compressed, request, duration_ms, cancel);
     }
     let too_large = || AppError::coded("CLOUD_ASR_TOO_LARGE", "無法將音訊切到雲端服務允許的大小");
@@ -367,19 +388,22 @@ pub fn transcribe_file(
             Vec::new()
         }
     };
-    let mut pending = pieces(duration_ms, bytes, limit, &silence);
-    tracing::info!(pieces = pending.len(), bytes, limit, "cloud transcription in pieces");
+    let mut pending = pieces(duration_ms, bytes, limit, max_len, &silence);
+    tracing::info!(pieces = pending.len(), bytes, limit, overlap, "cloud transcription in pieces");
     pending.reverse();
     let piece = compressed.with_extension("piece.ogg");
     let mut merged: Option<Recognition> = None;
+    let mut index = 0usize;
     while let Some((start, end)) = pending.pop() {
         http::check_cancelled(cancel)?;
+        // The first piece has nothing before it to repeat.
+        let from = if merged.is_some() { start.saturating_sub(overlap) } else { start };
         let result = (|| {
-            crate::ffmpeg::encode_range_for_upload(ffmpeg_dir, compressed, &piece, start as i64, end as i64, cancel)?;
+            crate::ffmpeg::encode_range_for_upload(ffmpeg_dir, compressed, &piece, from as i64, end as i64, cancel)?;
             if std::fs::metadata(&piece)?.len() > limit {
                 return Ok(None);
             }
-            provider.transcribe(&piece, request, end - start, cancel).map(Some)
+            provider.transcribe(&piece, request, end - from, cancel).map(Some)
         })();
         let _ = std::fs::remove_file(&piece);
         let Some(mut part) = result? else {
@@ -394,21 +418,131 @@ pub fn transcribe_file(
             continue;
         };
         for w in &mut part.words {
-            w.start_ms += start;
-            w.end_ms += start;
+            w.start_ms += from;
+            w.end_ms += from;
         }
+        index += 1;
         match merged.as_mut() {
-            None => merged = Some(Recognition { audio_ms: Some(duration_ms), ..part }),
+            None => {
+                if overlap > 0 {
+                    relabel(&mut part.words, |s| Some(format!("{index}:{s}")));
+                }
+                merged = Some(Recognition { audio_ms: Some(duration_ms), ..part });
+            }
+            Some(all) if overlap > 0 => stitch(&mut all.words, part.words, from, start, index, speaker_cap(request.speakers)),
             Some(all) => all.words.extend(part.words),
         }
     }
     merged.ok_or_else(|| AppError::Internal("沒有可上傳的音訊".into()))
 }
 
-/// Start from equal stretches with 10% size headroom, then shift the
-/// internal cut points without dropping or repeating any input.
-fn pieces(duration_ms: u64, bytes: u64, limit: u64, silence: &[(u64, u64)]) -> Vec<(u64, u64)> {
-    let count = (bytes as f64 / (limit as f64 * 0.9)).ceil().max(1.0) as u64;
+fn relabel(words: &mut [Word], map: impl Fn(&str) -> Option<String>) {
+    for w in words {
+        w.speaker = w.speaker.as_deref().and_then(&map);
+    }
+}
+
+/// Speakers count as the same person when they speak at the same moments
+/// for at least this long within the overlap.
+const MIN_SHARED_MS: u64 = 300;
+
+/// The most speakers the user expects, from the speaker setting.
+fn speaker_cap(hint: SpeakerHint) -> Option<usize> {
+    match hint {
+        SpeakerHint::Exact { count } => Some(count as usize),
+        SpeakerHint::Range { max: Some(max), .. } => Some(max as usize),
+        _ => None,
+    }
+    .filter(|&n| n > 0)
+}
+
+/// Labels in the order they first appear.
+fn labels(words: &[Word]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in words.iter().filter_map(|w| w.speaker.as_ref()) {
+        if !out.contains(s) {
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
+/// Append piece `index`, recognised from `from`, to the words before it.
+/// Between `from` and `cut` both cover the same audio: a speaker of the new
+/// piece takes the label of the earlier speaker it shares the most speaking
+/// time with there (each label at most once). The earlier piece's words stay
+/// for the overlap; the new piece's start at the cut.
+///
+/// A speaker still unmatched (silent during the overlap) is then placed by
+/// elimination: when exactly one new speaker and exactly one earlier speaker
+/// are left, they are the same person. That goes wrong only when someone
+/// left while someone new joined. Past that, at most `cap` speakers exist:
+/// a further one takes the unmatched earlier speaker who spoke last. Anyone
+/// else keeps a label of their own (`index:label`), to merge by hand.
+fn stitch(all: &mut Vec<Word>, new: Vec<Word>, from: u64, cut: u64, index: usize, cap: Option<usize>) {
+    let mid = |w: &Word| w.start_ms.midpoint(w.end_ms);
+    let mut shared: Vec<((String, String), u64)> = Vec::new();
+    let before: Vec<&Word> = all.iter().filter(|o| o.speaker.is_some() && o.end_ms > from).collect();
+    for w in new.iter().filter(|w| mid(w) < cut) {
+        let Some(label) = &w.speaker else { continue };
+        for o in &before {
+            let common = w.end_ms.min(o.end_ms).saturating_sub(w.start_ms.max(o.start_ms));
+            if common == 0 {
+                continue;
+            }
+            let key = (label.clone(), o.speaker.clone().unwrap_or_default());
+            match shared.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, ms)) => *ms += common,
+                None => shared.push((key, common)),
+            }
+        }
+    }
+    // Largest shared time first; ties in a fixed order.
+    shared.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut map: Vec<(String, String)> = Vec::new();
+    for ((label, earlier), ms) in shared {
+        if ms >= MIN_SHARED_MS && map.iter().all(|(l, e)| *l != label && *e != earlier) {
+            map.push((label, earlier));
+        }
+    }
+    let matched = map.len();
+    let mut new: Vec<Word> = new.into_iter().filter(|w| mid(w) >= cut).collect();
+    let known = labels(all);
+    let left_new: Vec<String> = labels(&new).into_iter().filter(|l| map.iter().all(|(m, _)| m != l)).collect();
+    let mut left_earlier: Vec<String> = known.iter().filter(|e| map.iter().all(|(_, m)| m != *e)).cloned().collect();
+    let mut eliminated = 0;
+    let mut capped = 0;
+    if let ([label], [earlier]) = (left_new.as_slice(), left_earlier.as_slice()) {
+        map.push((label.clone(), earlier.clone()));
+        left_earlier.clear();
+        eliminated = 1;
+    } else if let Some(cap) = cap {
+        // Most recently heard first.
+        let last = |l: &String| all.iter().rev().position(|w| w.speaker.as_ref() == Some(l)).unwrap_or(usize::MAX);
+        left_earlier.sort_by_key(last);
+        let mut total = known.len();
+        for label in &left_new {
+            if total < cap {
+                total += 1;
+            } else if !left_earlier.is_empty() {
+                map.push((label.clone(), left_earlier.remove(0)));
+                capped += 1;
+            }
+        }
+    }
+    tracing::info!(piece = index, matched, eliminated, capped, "cloud pieces joined by speaker overlap");
+    relabel(&mut new, |s| {
+        Some(map.iter().find(|(l, _)| l == s).map_or_else(|| format!("{index}:{s}"), |(_, e)| e.clone()))
+    });
+    all.extend(new);
+}
+
+/// Start from equal stretches with 10% size headroom, at most `max_len`
+/// long, then shift the internal cut points without dropping or repeating
+/// any input.
+fn pieces(duration_ms: u64, bytes: u64, limit: u64, max_len: u64, silence: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let by_size = (bytes as f64 / (limit as f64 * 0.9)).ceil().max(1.0) as u64;
+    let count = by_size.max(duration_ms.div_ceil(max_len.max(1)));
     let length = duration_ms.div_ceil(count);
     let mut start = 0;
     let mut ranges = Vec::new();
@@ -479,18 +613,112 @@ mod tests {
 
     #[test]
     fn long_inputs_split_into_equal_pieces_under_the_limit() {
-        assert_eq!(pieces(60_000, 10, 100, &[]), vec![(0, 60_000)]);
+        assert_eq!(pieces(60_000, 10, 100, u64::MAX, &[]), vec![(0, 60_000)]);
         // 50 MB against 25 MB (22.5 usable): three pieces.
-        let p = pieces(7_200_000, 50_000_000, 25_000_000, &[]);
+        let p = pieces(7_200_000, 50_000_000, 25_000_000, u64::MAX, &[]);
         assert_eq!(p, vec![(0, 2_400_000), (2_400_000, 4_800_000), (4_800_000, 7_200_000)]);
-        assert_eq!(pieces(10_001, 300, 100, &[]).last().unwrap().1, 10_001);
+        assert_eq!(pieces(10_001, 300, 100, u64::MAX, &[]).last().unwrap().1, 10_001);
+    }
+
+    #[test]
+    fn long_recordings_split_by_length_too() {
+        // An hour with Gemini's limit: 14 min less the overlap and room to move the cut.
+        let max_len = gemini::MAX_PIECE_MS - gemini::OVERLAP_MS - 10_000;
+        let p = pieces(3_600_000, 1, u64::MAX, max_len, &[]);
+        assert_eq!(p.len(), 5);
+        assert!(p.iter().all(|(a, b)| b - a <= max_len), "{p:?}");
+        assert_eq!((p[0].0, p[4].1), (0, 3_600_000));
+    }
+
+    fn word(text: &str, start_ms: u64, end_ms: u64, speaker: &str) -> Word {
+        Word { text: text.into(), start_ms, end_ms, speaker: Some(speaker.into()), confidence: None }
+    }
+
+    #[test]
+    fn a_later_piece_takes_the_speakers_it_overlaps() {
+        // Piece 1 ran to the cut at 100 s; piece 2 starts 60 s before it, and
+        // labels the same two people the other way round.
+        let mut all = vec![word("a", 10_000, 12_000, "1:spk_1"), word("b", 50_000, 55_000, "1:spk_1"), word("c", 70_000, 90_000, "1:spk_2")];
+        let new = vec![
+            word("b", 50_100, 55_100, "spk_2"),
+            word("c", 70_050, 89_900, "spk_1"),
+            word("d", 101_000, 102_000, "spk_1"),
+            word("e", 103_000, 104_000, "spk_2"),
+            word("f", 105_000, 106_000, "spk_3"),
+        ];
+        stitch(&mut all, new, 40_000, 100_000, 2, None);
+        let tail: Vec<(&str, &str)> = all[3..].iter().map(|w| (w.text.as_str(), w.speaker.as_deref().unwrap())).collect();
+        // The overlap is kept once; a new voice gets a label of its own.
+        assert_eq!(all.len(), 6);
+        assert_eq!(tail, [("d", "1:spk_2"), ("e", "1:spk_1"), ("f", "2:spk_3")]);
+    }
+
+    fn speakers_after(all: &[Word], skip: usize) -> Vec<&str> {
+        all[skip..].iter().map(|w| w.speaker.as_deref().unwrap()).collect()
+    }
+
+    #[test]
+    fn the_one_speaker_left_on_each_side_is_the_same_person() {
+        // Three people; C says nothing during the overlap.
+        let mut all = vec![word("c", 10_000, 12_000, "1:C"), word("a", 60_000, 70_000, "1:A"), word("b", 75_000, 90_000, "1:B")];
+        let new = vec![
+            word("a", 60_000, 70_000, "x"),
+            word("b", 75_000, 90_000, "y"),
+            word("c", 101_000, 102_000, "z"),
+        ];
+        stitch(&mut all, new, 40_000, 100_000, 2, None);
+        assert_eq!(speakers_after(&all, 3), ["1:C"]);
+
+        // Too little shared time is no match, but elimination still pairs them.
+        let mut all = vec![word("a", 50_000, 50_200, "1:spk_1")];
+        let new = vec![word("a", 50_000, 50_200, "spk_1"), word("b", 101_000, 102_000, "spk_1")];
+        stitch(&mut all, new, 40_000, 100_000, 2, None);
+        assert_eq!(speakers_after(&all, 0), ["1:spk_1", "1:spk_1"]);
+    }
+
+    #[test]
+    fn without_a_clear_pair_new_speakers_stay_apart_unless_capped() {
+        // A and B matched; C is left earlier, and two new voices are left.
+        let earlier = vec![
+            word("c", 10_000, 12_000, "1:C"),
+            word("d", 20_000, 22_000, "1:D"),
+            word("a", 60_000, 70_000, "1:A"),
+            word("b", 75_000, 90_000, "1:B"),
+        ];
+        let new = vec![
+            word("a", 60_000, 70_000, "x"),
+            word("b", 75_000, 90_000, "y"),
+            word("p", 101_000, 102_000, "p"),
+            word("q", 103_000, 104_000, "q"),
+        ];
+        let mut all = earlier.clone();
+        stitch(&mut all, new.clone(), 40_000, 100_000, 2, None);
+        assert_eq!(speakers_after(&all, 4), ["2:p", "2:q"]);
+
+        // Four expected: both go to the earlier speakers, D (heard last) first.
+        let mut all = earlier.clone();
+        stitch(&mut all, new.clone(), 40_000, 100_000, 2, Some(4));
+        assert_eq!(speakers_after(&all, 4), ["1:D", "1:C"]);
+
+        // Five expected: room for one new person, then the cap.
+        let mut all = earlier;
+        stitch(&mut all, new, 40_000, 100_000, 2, Some(5));
+        assert_eq!(speakers_after(&all, 4), ["2:p", "1:D"]);
+    }
+
+    #[test]
+    fn the_cap_comes_from_the_speaker_setting() {
+        assert_eq!(speaker_cap(SpeakerHint::Exact { count: 3 }), Some(3));
+        assert_eq!(speaker_cap(SpeakerHint::Range { min: Some(2), max: Some(4) }), Some(4));
+        assert_eq!(speaker_cap(SpeakerHint::Range { min: Some(2), max: None }), None);
+        assert_eq!(speaker_cap(SpeakerHint::Auto), None);
     }
 
     #[test]
     fn cuts_at_nearby_silence_and_keeps_the_entire_timeline() {
         let silence = [(10_000, 12_000), (18_000, 18_800), (20_200, 21_000), (50_000, 52_000)];
         assert_eq!(
-            pieces(60_000, 250, 100, &silence),
+            pieces(60_000, 250, 100, u64::MAX, &silence),
             vec![(0, 20_600), (20_600, 40_000), (40_000, 60_000)]
         );
         // Also use a pause that extends beyond the search window.

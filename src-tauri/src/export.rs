@@ -2,7 +2,10 @@
 //! and JSON, from the current transcript version and the current summary.
 //!
 //! Rendering is pure (data in, bytes out) so the preview and the file come
-//! from the same code. Writing runs as an `export` job on the IO lane and
+//! from the same code. Word, Markdown and plain text share one layout step
+//! (`layout`), which decides what appears and in which order; each format
+//! only decides how a block looks. SRT and JSON have fixed structures of
+//! their own. Writing runs as an `export` job on the IO lane and
 //! goes through a temporary file, so a failed export never leaves half a
 //! file under the chosen name.
 
@@ -260,6 +263,58 @@ fn item_suffix(item: &summaries::ExportItem, o: &ExportOptions) -> String {
     if parts.is_empty() { String::new() } else { format!("（{}）", parts.join("；")) }
 }
 
+// -- layout ------------------------------------------------------------------
+
+/// One piece of the document, before any format is applied.
+#[derive(Debug, Clone, PartialEq)]
+enum Block {
+    Title(String),
+    /// Level 1 for a part of the document, 2 for a section inside it.
+    Heading { level: u8, text: String },
+    /// Label and value, one per line.
+    Fields(Vec<(&'static str, String)>),
+    Warning(&'static str),
+    /// Text that may hold line breaks, and a remark on its own line.
+    Text { text: String, remark: Option<String> },
+    /// Each item's text and the suffix that says where it came from.
+    Items(Vec<(String, String)>),
+    /// Each line's time and speaker (empty when neither is shown), and its text.
+    Lines(Vec<(String, String)>),
+}
+
+fn layout(doc: &Doc, o: &ExportOptions) -> Vec<Block> {
+    let heading = |level, text: &str| Block::Heading { level, text: text.into() };
+    let mut out = vec![Block::Title(doc.title.clone())];
+    if o.include_info {
+        out.push(Block::Fields(info_rows(doc)));
+        if let Some(n) = doc.notes.as_deref().filter(|n| !n.trim().is_empty()) {
+            out.push(heading(1, "備註"));
+            out.push(Block::Text { text: n.into(), remark: None });
+        }
+    }
+    if let Some(s) = doc.summary.as_ref().filter(|_| o.include_summary) {
+        out.push(heading(1, "摘要"));
+        if s.stale {
+            out.push(Block::Warning(STALE_NOTE));
+        }
+        for sec in &s.sections {
+            out.push(heading(2, &sec.title));
+            out.push(match &sec.edited_text {
+                Some(t) => Block::Text {
+                    text: t.clone(),
+                    remark: (o.speakers && !sec.speakers.is_empty()).then(|| format!("（來源講者：{}）", sec.speakers.join("、"))),
+                },
+                None => Block::Items(sec.items.iter().map(|i| (i.text.clone(), item_suffix(i, o))).collect()),
+            });
+        }
+    }
+    if o.include_transcript && !doc.lines.is_empty() {
+        out.push(heading(1, "逐字稿"));
+        out.push(Block::Lines(doc.lines.iter().map(|l| (line_head(l, o), l.text.clone())).collect()));
+    }
+    out
+}
+
 fn line_head(l: &Line, o: &ExportOptions) -> String {
     let mut head = Vec::new();
     if o.timestamps {
@@ -289,48 +344,40 @@ fn md_escape(text: &str) -> String {
 }
 
 pub fn markdown(doc: &Doc, o: &ExportOptions) -> String {
-    let mut out = format!("# {}\n\n", md_escape(&doc.title));
-    if o.include_info {
-        for (k, v) in info_rows(doc) {
-            out.push_str(&format!("- {k}：{v}\n"));
-        }
-        out.push('\n');
-        if let Some(n) = doc.notes.as_deref().filter(|n| !n.trim().is_empty()) {
-            out.push_str(&format!("## 備註\n\n{}\n\n", md_escape(n)));
-        }
-    }
-    if let Some(s) = doc.summary.as_ref().filter(|_| o.include_summary) {
-        out.push_str("## 摘要\n\n");
-        if s.stale {
-            out.push_str(&format!("> {STALE_NOTE}\n\n"));
-        }
-        for sec in &s.sections {
-            out.push_str(&format!("### {}\n\n", md_escape(&sec.title)));
-            match &sec.edited_text {
-                Some(t) => {
-                    out.push_str(&md_escape(t));
-                    if o.speakers && !sec.speakers.is_empty() {
-                        out.push_str(&format!("  \n（來源講者：{}）", sec.speakers.join("、")));
-                    }
-                    out.push_str("\n\n");
-                }
-                None => {
-                    for item in &sec.items {
-                        out.push_str(&format!("- {}{}\n", md_escape(&item.text), item_suffix(item, o)));
-                    }
-                    out.push('\n');
-                }
+    let mut out = String::new();
+    for block in layout(doc, o) {
+        match block {
+            Block::Title(t) => out.push_str(&format!("# {}\n\n", md_escape(&t))),
+            Block::Heading { level, text } => {
+                out.push_str(&format!("{} {}\n\n", if level == 1 { "##" } else { "###" }, md_escape(&text)));
             }
-        }
-    }
-    if o.include_transcript && !doc.lines.is_empty() {
-        out.push_str("## 逐字稿\n\n");
-        for l in &doc.lines {
-            let head = line_head(l, o);
-            if head.is_empty() {
-                out.push_str(&format!("{}\n\n", md_escape(&l.text)));
-            } else {
-                out.push_str(&format!("**{head}**：{}\n\n", md_escape(&l.text)));
+            Block::Fields(rows) => {
+                for (k, v) in rows {
+                    out.push_str(&format!("- {k}：{v}\n"));
+                }
+                out.push('\n');
+            }
+            Block::Warning(t) => out.push_str(&format!("> {t}\n\n")),
+            Block::Text { text, remark } => {
+                out.push_str(&md_escape(&text));
+                if let Some(r) = remark {
+                    out.push_str(&format!("  \n{r}"));
+                }
+                out.push_str("\n\n");
+            }
+            Block::Items(items) => {
+                for (text, suffix) in items {
+                    out.push_str(&format!("- {}{suffix}\n", md_escape(&text)));
+                }
+                out.push('\n');
+            }
+            Block::Lines(lines) => {
+                for (head, text) in lines {
+                    if !head.is_empty() {
+                        out.push_str(&format!("**{head}**："));
+                    }
+                    out.push_str(&format!("{}\n\n", md_escape(&text)));
+                }
             }
         }
     }
@@ -338,45 +385,36 @@ pub fn markdown(doc: &Doc, o: &ExportOptions) -> String {
 }
 
 pub fn plain_text(doc: &Doc, o: &ExportOptions) -> String {
-    let mut out = format!("{}\n", doc.title);
-    if o.include_info {
-        for (k, v) in info_rows(doc) {
-            out.push_str(&format!("{k}：{v}\n"));
-        }
-        if let Some(n) = doc.notes.as_deref().filter(|n| !n.trim().is_empty()) {
-            out.push_str(&format!("\n【備註】\n{n}\n"));
-        }
-    }
-    if let Some(s) = doc.summary.as_ref().filter(|_| o.include_summary) {
-        out.push_str("\n【摘要】\n");
-        if s.stale {
-            out.push_str(&format!("{STALE_NOTE}\n"));
-        }
-        for sec in &s.sections {
-            out.push_str(&format!("\n{}\n", sec.title));
-            match &sec.edited_text {
-                Some(t) => {
-                    out.push_str(&format!("{t}\n"));
-                    if o.speakers && !sec.speakers.is_empty() {
-                        out.push_str(&format!("（來源講者：{}）\n", sec.speakers.join("、")));
-                    }
-                }
-                None => {
-                    for item in &sec.items {
-                        out.push_str(&format!("・{}{}\n", item.text, item_suffix(item, o)));
-                    }
+    let mut out = String::new();
+    for block in layout(doc, o) {
+        match block {
+            Block::Title(t) => out.push_str(&format!("{t}\n")),
+            Block::Heading { level: 1, text } => out.push_str(&format!("\n【{text}】\n")),
+            Block::Heading { text, .. } => out.push_str(&format!("\n{text}\n")),
+            Block::Fields(rows) => {
+                for (k, v) in rows {
+                    out.push_str(&format!("{k}：{v}\n"));
                 }
             }
-        }
-    }
-    if o.include_transcript && !doc.lines.is_empty() {
-        out.push_str("\n【逐字稿】\n");
-        for l in &doc.lines {
-            let head = line_head(l, o);
-            if head.is_empty() {
-                out.push_str(&format!("{}\n", l.text));
-            } else {
-                out.push_str(&format!("{head}：{}\n", l.text));
+            Block::Warning(t) => out.push_str(&format!("{t}\n")),
+            Block::Text { text, remark } => {
+                out.push_str(&format!("{text}\n"));
+                if let Some(r) = remark {
+                    out.push_str(&format!("{r}\n"));
+                }
+            }
+            Block::Items(items) => {
+                for (text, suffix) in items {
+                    out.push_str(&format!("・{text}{suffix}\n"));
+                }
+            }
+            Block::Lines(lines) => {
+                for (head, text) in lines {
+                    if !head.is_empty() {
+                        out.push_str(&format!("{head}："));
+                    }
+                    out.push_str(&format!("{text}\n"));
+                }
             }
         }
     }
@@ -524,52 +562,43 @@ fn heading(text: &str, style: &str) -> Paragraph {
 }
 
 pub fn docx(doc: &Doc, o: &ExportOptions) -> AppResult<Vec<u8>> {
+    let run = |text: String| Run::new().fonts(fonts()).add_text(text);
     let mut d = Docx::new()
         .default_fonts(fonts())
         .default_size(22)
         .add_style(heading_style("Title", "Title", 0, 36))
         .add_style(heading_style("Heading1", "heading 1", 0, 30))
-        .add_style(heading_style("Heading2", "heading 2", 1, 26))
-        .add_paragraph(heading(&doc.title, "Title").align(AlignmentType::Left));
-    if o.include_info {
-        for (k, v) in info_rows(doc) {
-            d = d.add_paragraph(Paragraph::new().add_run(Run::new().fonts(fonts()).bold().add_text(format!("{k}："))).add_run(Run::new().fonts(fonts()).add_text(v)));
-        }
-        if let Some(n) = doc.notes.as_deref().filter(|n| !n.trim().is_empty()) {
-            d = d.add_paragraph(heading("備註", "Heading1")).add_paragraph(para(n));
-        }
-    }
-    if let Some(s) = doc.summary.as_ref().filter(|_| o.include_summary) {
-        d = d.add_paragraph(heading("摘要", "Heading1"));
-        if s.stale {
-            d = d.add_paragraph(Paragraph::new().add_run(Run::new().fonts(fonts()).color("B45309").add_text(STALE_NOTE)));
-        }
-        for sec in &s.sections {
-            d = d.add_paragraph(heading(&sec.title, "Heading2"));
-            match &sec.edited_text {
-                Some(t) => {
-                    d = d.add_paragraph(para(t));
-                    if o.speakers && !sec.speakers.is_empty() {
-                        d = d.add_paragraph(para(&format!("（來源講者：{}）", sec.speakers.join("、"))));
-                    }
-                }
-                None => {
-                    for item in &sec.items {
-                        d = d.add_paragraph(para(&format!("・{}{}", item.text, item_suffix(item, o))));
-                    }
+        .add_style(heading_style("Heading2", "heading 2", 1, 26));
+    for block in layout(doc, o) {
+        match block {
+            Block::Title(t) => d = d.add_paragraph(heading(&t, "Title").align(AlignmentType::Left)),
+            Block::Heading { level, text } => d = d.add_paragraph(heading(&text, if level == 1 { "Heading1" } else { "Heading2" })),
+            Block::Fields(rows) => {
+                for (k, v) in rows {
+                    d = d.add_paragraph(Paragraph::new().add_run(run(format!("{k}：")).bold()).add_run(run(v)));
                 }
             }
-        }
-    }
-    if o.include_transcript && !doc.lines.is_empty() {
-        d = d.add_paragraph(heading("逐字稿", "Heading1"));
-        for l in &doc.lines {
-            let head = line_head(l, o);
-            let mut p = Paragraph::new();
-            if !head.is_empty() {
-                p = p.add_run(Run::new().fonts(fonts()).bold().color("4B5563").add_text(format!("{head}　")));
+            Block::Warning(t) => d = d.add_paragraph(Paragraph::new().add_run(run(t.into()).color("B45309"))),
+            Block::Text { text, remark } => {
+                d = d.add_paragraph(para(&text));
+                if let Some(r) = remark {
+                    d = d.add_paragraph(para(&r));
+                }
             }
-            d = d.add_paragraph(p.add_run(Run::new().fonts(fonts()).add_text(l.text.clone())));
+            Block::Items(items) => {
+                for (text, suffix) in items {
+                    d = d.add_paragraph(para(&format!("・{text}{suffix}")));
+                }
+            }
+            Block::Lines(lines) => {
+                for (head, text) in lines {
+                    let mut p = Paragraph::new();
+                    if !head.is_empty() {
+                        p = p.add_run(run(format!("{head}　")).bold().color("4B5563"));
+                    }
+                    d = d.add_paragraph(p.add_run(run(text)));
+                }
+            }
         }
     }
     let mut buf = Cursor::new(Vec::new());

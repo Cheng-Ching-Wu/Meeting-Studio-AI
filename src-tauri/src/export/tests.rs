@@ -80,6 +80,25 @@ fn markdown_has_every_part_and_escapes_markup() {
     assert_eq!(bare, "# 產品週會\n\n## 逐字稿\n\n大家好，開始開會\n\n\\# 不是標題\n");
 }
 
+/// The whole output, so a change to the shared layout cannot shift anything unnoticed.
+#[test]
+fn default_output_is_fixed() {
+    let md = "# 產品週會\n\n- 日期：2026-12-14\n- 長度：1 小時 5 分\n- 講者：王小明、B\n- 標籤：產品、週會\n\n\
+        ## 備註\n\n第一行  \n第二行\n\n\
+        ## 摘要\n\n> 注意：摘要產生後逐字稿又有修改，內容可能需要更新。\n\n\
+        ### 決議\n\n- 延後一週（講者：王小明）\n\n\
+        ### 待辦\n\n通知客戶  \n（來源講者：B）\n\n\
+        ## 逐字稿\n\n**[00:00:01] 王小明**：大家好，開始開會\n\n**[01:02:05] 未指定講者**：\\# 不是標題\n";
+    assert_eq!(markdown(&doc(), &opts(Format::Md)), md);
+    let txt = "產品週會\n日期：2026-12-14\n長度：1 小時 5 分\n講者：王小明、B\n標籤：產品、週會\n\
+        \n【備註】\n第一行\n第二行\n\
+        \n【摘要】\n注意：摘要產生後逐字稿又有修改，內容可能需要更新。\n\
+        \n決議\n・延後一週（講者：王小明）\n\
+        \n待辦\n通知客戶\n（來源講者：B）\n\
+        \n【逐字稿】\n[00:00:01] 王小明：大家好，開始開會\n[01:02:05] 未指定講者：# 不是標題\n";
+    assert_eq!(plain_text(&doc(), &opts(Format::Txt)), txt.replace('\n', "\r\n"));
+}
+
 #[test]
 fn plain_text_uses_crlf() {
     let t = plain_text(&doc(), &opts(Format::Txt));

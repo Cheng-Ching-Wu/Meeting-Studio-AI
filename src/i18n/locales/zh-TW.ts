@@ -7,7 +7,7 @@ export default {
     recording: "會議錄音",
     history: "歷史會議",
     vocabulary: "專有名詞",
-    templates: "摘要範本",
+    templates: "範本",
     models: "模型管理",
     settings: "系統設定",
   },

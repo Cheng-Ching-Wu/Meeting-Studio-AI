@@ -78,6 +78,12 @@ meetings/<id>/
 | `summaries` | 摘要版本。`template_snapshot_json` 保存產生當下的範本，之後修改範本不影響舊摘要；逐字稿改動後 `is_stale` 標示需要重新產生 |
 | `summary_sources` | 摘要每一項引用的逐字稿分段，用於點擊跳轉與檢查引用是否存在 |
 
+### 匯出
+
+| 資料表 | 用途 |
+|---|---|
+| `export_templates` | 自訂的匯出範本，`definition_json` 是整份定義。內建範本不在資料庫，預設範本是設定 `export.default_template` |
+
 ### 字典
 
 | 資料表 | 用途 |

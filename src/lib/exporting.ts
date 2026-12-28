@@ -86,3 +86,37 @@ export function exportProblem(o: ExportOptions): string | null {
   const some = keys.some((k) => o[k] && (!t || hasContent(t, k))) || !!t?.blocks.some((b) => b.kind === "text");
   return some ? null : "請至少選一項要匯出的內容";
 }
+
+/** Block kinds in the template editor. */
+export const BLOCK_INFO: Record<ExportBlockKind, { label: string; title: string; hint: string }> = {
+  info: { label: "會議資訊", title: "會議資訊", hint: "日期、長度、講者、標籤" },
+  decisions: { label: "決議", title: "決議事項", hint: "摘要裡已確認的決議" },
+  summary: { label: "摘要", title: "摘要", hint: "摘要的各個區塊；另外放了「決議」時不重複列出" },
+  notes: { label: "備註", title: "備註", hint: "會議的備註" },
+  transcript: { label: "逐字稿", title: "逐字稿", hint: "目前版本的逐字稿" },
+  text: { label: "固定文字", title: "說明", hint: "每次匯出都相同的文字" },
+};
+
+/** The kinds that can still be added: each once, fixed text any number of times. */
+export function addableBlocks(blocks: { kind: ExportBlockKind }[]): ExportBlockKind[] {
+  return (Object.keys(BLOCK_INFO) as ExportBlockKind[]).filter((k) => k === "text" || !blocks.some((b) => b.kind === k));
+}
+
+// What the export dialog opens with. It also reads and writes these keys itself.
+export const OPTIONS_KEY = "export.options";
+export const TEMPLATE_KEY = "export.template";
+
+export const rememberedTemplate = () => localStorage.getItem(TEMPLATE_KEY) ?? "";
+
+export function rememberTemplate(t: ExportTemplate) {
+  let options: Partial<ExportOptions> = {};
+  try {
+    options = JSON.parse(localStorage.getItem(OPTIONS_KEY) ?? "{}");
+  } catch {
+    // Unreadable: the dialog fills in its defaults.
+  }
+  localStorage.setItem(OPTIONS_KEY, JSON.stringify({ ...options, ...templateDefaults(t) }));
+  localStorage.setItem(TEMPLATE_KEY, t.id);
+}
+
+export const forgetTemplate = () => localStorage.removeItem(TEMPLATE_KEY);

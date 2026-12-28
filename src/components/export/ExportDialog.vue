@@ -4,6 +4,7 @@
 import { computed, ref, watch } from "vue";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useLocalStorage, watchDebounced } from "@vueuse/core";
+import { useRouter } from "vue-router";
 import { toast } from "vue-sonner";
 import { AlertTriangle, Download, Loader2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,9 @@ import {
   exportProblem,
   hasContent,
   isAdjusted,
+  OPTIONS_KEY,
   previewViews,
+  TEMPLATE_KEY,
   templateDefaults,
   templateInput,
   usesTemplate,
@@ -30,15 +33,16 @@ import type { ExportOptions, ExportPreview, ExportTemplate, JobView } from "@/ty
 const props = defineProps<{ meetingId: string | null }>();
 const emit = defineEmits<{ close: [] }>();
 const jobs = useJobsStore();
+const router = useRouter();
 
 // Remembered between exports; merged so new options get their defaults.
-const stored = useLocalStorage<Partial<ExportOptions>>("export.options", {});
+const stored = useLocalStorage<Partial<ExportOptions>>(OPTIONS_KEY, {});
 const options = ref<ExportOptions>({ ...DEFAULT_EXPORT, ...stored.value });
 watch(options, (o) => (stored.value = { ...o }), { deep: true });
 
 const templates = ref<ExportTemplate[]>([]);
 const templatesError = ref<string | null>(null);
-const templateId = useLocalStorage("export.template", "");
+const templateId = useLocalStorage(TEMPLATE_KEY, "");
 const template = computed(() => templates.value.find((t) => t.id === templateId.value) ?? templates.value.find((t) => t.isDefault));
 const templated = computed(() => usesTemplate(options.value.format));
 const adjusted = computed(() => templated.value && !!template.value && isAdjusted(options.value, template.value));
@@ -47,6 +51,11 @@ const request = computed<ExportOptions>(() => ({
   ...options.value,
   template: templated.value && template.value ? templateInput(template.value) : undefined,
 }));
+
+function manageTemplates() {
+  emit("close");
+  void router.push({ name: "templates", query: { tab: "export" } });
+}
 
 function pickTemplate(t: ExportTemplate) {
   templateId.value = t.id;
@@ -57,6 +66,10 @@ async function loadTemplates() {
   try {
     templates.value = await ipc.exportTemplatesList();
     templatesError.value = null;
+    // Nothing chosen yet, or the last one was deleted: start from the default.
+    // Options saved before templates existed fit the standard one as they are.
+    const known = templates.value.some((t) => t.id === templateId.value);
+    if (!known && template.value && (templateId.value || template.value.id !== "standard")) pickTemplate(template.value);
   } catch (e) {
     templatesError.value = e instanceof IpcError ? e.message : "無法讀取匯出範本";
   }
@@ -181,6 +194,7 @@ const content = computed(() => CONTENT.filter((c) => !templated.value || !templa
               <input type="radio" name="export-template" class="mt-1 accent-primary" :value="t.id" :checked="t.id === template?.id" @change="pickTemplate(t)" />
               <span>{{ t.name }}<span class="block text-xs text-muted-foreground">{{ t.description }}</span></span>
             </label>
+            <Button size="xs" variant="outline" class="mt-1 self-start" @click="manageTemplates">管理範本</Button>
             <p v-if="!templated" class="text-xs text-muted-foreground">SRT 與 JSON 的格式固定，不套用範本。</p>
             <p v-if="templatesError" role="alert" class="text-xs text-destructive">{{ templatesError }}</p>
           </fieldset>

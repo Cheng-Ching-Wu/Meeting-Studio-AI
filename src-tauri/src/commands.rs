@@ -14,6 +14,7 @@ use crate::backup::{self, BackupInfo, BackupRequest, RestoreResult};
 use crate::error::{AppError, AppResult};
 use crate::overview::{self, OverviewStats};
 use crate::audio_export::{self, AudioExportOptions, AudioExportRequest, Content};
+use crate::export::template::{Template as ExportTemplate, TemplateInput as ExportTemplateInput};
 use crate::export::{self, ExportOptions, ExportPreview, ExportRequest};
 use crate::hardware::{self, HardwareReport, ResourceUsage};
 use crate::jobs::{JobKind, JobView};
@@ -660,17 +661,56 @@ pub async fn meetings_delete(state: State<'_, AppState>, ids: Vec<String>) -> Ap
     blocking("刪除會議", move || manage::delete(&paths, &db, &ids)).await
 }
 
-/// The export templates to choose from.
 #[tauri::command]
-pub fn export_templates_list() -> Vec<export::template::Template> {
-    export::template::builtins()
+pub async fn export_templates_list(state: State<'_, AppState>) -> AppResult<Vec<ExportTemplate>> {
+    let db = state.db.clone();
+    blocking("匯出範本讀取", move || db.with(|c| export::template::list(c))).await
+}
+
+#[tauri::command]
+pub async fn export_template_save(state: State<'_, AppState>, id: Option<String>, input: ExportTemplateInput) -> AppResult<ExportTemplate> {
+    let db = state.db.clone();
+    blocking("匯出範本儲存", move || db.with(|c| export::template::save(c, id.as_deref(), input))).await
+}
+
+#[tauri::command]
+pub async fn export_template_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("匯出範本刪除", move || db.with(|c| export::template::delete(c, &id))).await
+}
+
+#[tauri::command]
+pub async fn export_template_set_default(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("匯出範本預設", move || db.with(|c| export::template::set_default(c, &id))).await
+}
+
+#[tauri::command]
+pub async fn export_template_import(state: State<'_, AppState>, path: String) -> AppResult<ExportTemplate> {
+    let db = state.db.clone();
+    blocking("匯出範本匯入", move || {
+        let input = export::template::read_file(std::path::Path::new(&path))?;
+        db.with(|c| export::template::save(c, None, input))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn export_template_export(state: State<'_, AppState>, id: String, path: String) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking("匯出範本匯出", move || {
+        let template = db.with(|c| export::template::get(c, &id))?;
+        export::template::write_template(std::path::Path::new(&path), &template.definition)
+    })
+    .await
 }
 
 /// What the export will contain, with the suggested file name (F-11).
+/// Without a meeting, a made-up one shows what a template looks like.
 #[tauri::command]
-pub async fn export_preview(state: State<'_, AppState>, meeting_id: String, options: ExportOptions) -> AppResult<ExportPreview> {
+pub async fn export_preview(state: State<'_, AppState>, meeting_id: Option<String>, options: ExportOptions) -> AppResult<ExportPreview> {
     let db = state.db.clone();
-    blocking("匯出預覽", move || db.with(|c| export::preview(c, &meeting_id, &options))).await
+    blocking("匯出預覽", move || db.with(|c| export::preview(c, meeting_id.as_deref(), &options))).await
 }
 
 /// Queues the export; the path comes from the save dialog.

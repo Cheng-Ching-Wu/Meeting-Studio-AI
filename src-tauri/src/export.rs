@@ -30,6 +30,7 @@ use crate::meetings::speakers::display_name;
 use crate::meetings::view;
 use crate::summaries::{self, ExportSection, ExportSummary};
 
+mod sample;
 pub mod template;
 
 use template::{BlockKind, LineStyle, ListStyle, Look, TemplateInput};
@@ -112,7 +113,7 @@ impl ExportOptions {
             Format::Json => !self.include_info && !self.include_summary && !self.include_transcript,
             _ => {
                 let t = self.template();
-                t.validate()?;
+                t.check()?;
                 !t.blocks.iter().any(|b| self.includes(b.kind))
             }
         };
@@ -1023,9 +1024,13 @@ fn clip(blocks: Vec<Block>, max: usize) -> (Vec<Block>, bool) {
     (out, false)
 }
 
-pub fn preview(c: &Connection, meeting_id: &str, o: &ExportOptions) -> AppResult<ExportPreview> {
+/// Without a meeting, the preview shows a made-up one.
+pub fn preview(c: &Connection, meeting_id: Option<&str>, o: &ExportOptions) -> AppResult<ExportPreview> {
     o.validate()?;
-    let doc = load(c, meeting_id)?;
+    let doc = match meeting_id {
+        Some(id) => load(c, id)?,
+        None => sample::doc(),
+    };
     let (blocks, clipped) = match o.format {
         Format::Docx | Format::Md => clip(layout(&doc, o), PREVIEW_CHARS),
         _ => (vec![], false),

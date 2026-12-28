@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExportTemplate } from "@/types/backend";
-import { applicableOptions, DEFAULT_EXPORT, exportProblem, isAdjusted, previewViews, templateDefaults, templateInput } from "./exporting";
+import { addableBlocks, applicableOptions, DEFAULT_EXPORT, exportProblem, isAdjusted, OPTIONS_KEY, previewViews, rememberedTemplate, rememberTemplate, templateDefaults, templateInput } from "./exporting";
 
 const brief: ExportTemplate = {
   id: "brief", isBuiltin: true, isDefault: false, name: "摘要速覽", description: "",
@@ -38,5 +38,20 @@ describe("exporting", () => {
     expect(previewViews("docx")).toEqual({ layout: true, raw: false });
     expect(previewViews("md")).toEqual({ layout: true, raw: true });
     expect(previewViews("txt")).toEqual({ layout: false, raw: true });
+  });
+
+  it("offers each block once, and fixed text always", () => {
+    expect(addableBlocks([{ kind: "info" }, { kind: "text" }, { kind: "summary" }])).toEqual(["decisions", "notes", "transcript", "text"]);
+  });
+
+  it("remembers a template with its options and keeps the format", () => {
+    localStorage.setItem(OPTIONS_KEY, JSON.stringify({ format: "md", speakers: true, includeSummary: false }));
+    rememberTemplate(brief);
+    expect(rememberedTemplate()).toBe("brief");
+    expect(JSON.parse(localStorage.getItem(OPTIONS_KEY)!)).toMatchObject({ format: "md", speakers: false, includeSummary: true });
+    localStorage.setItem(OPTIONS_KEY, "broken");
+    rememberTemplate(brief);
+    expect(JSON.parse(localStorage.getItem(OPTIONS_KEY)!)).toEqual(templateDefaults(brief));
+    localStorage.clear();
   });
 });

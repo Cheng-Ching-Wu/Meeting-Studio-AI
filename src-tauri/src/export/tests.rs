@@ -244,13 +244,13 @@ fn loads_current_version_with_names_and_previews() {
         assert_eq!(d.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["改過的", "第二段"]);
         assert_eq!(d.speakers.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["王小明", "講者 B"], "C has no lines");
         assert!(d.summary.is_none());
-        let p = preview(c, "m", &opts(Format::Docx))?;
+        let p = preview(c, Some("m"), &opts(Format::Docx))?;
         assert_eq!(p.file_name, "2026-12-14 週會.docx");
         assert!(p.text.is_empty() && p.blocks.contains(&Block::Lines(vec![
             ("[00:00:00] 王小明".into(), "改過的".into()),
             ("[00:00:01] 講者 B".into(), "第二段".into()),
         ])));
-        let p = preview(c, "m", &opts(Format::Md))?;
+        let p = preview(c, Some("m"), &opts(Format::Md))?;
         assert!(p.text.contains("**[00:00:00] 王小明**：改過的") && !p.blocks.is_empty());
         assert!(p.notes.iter().any(|n| n.contains("還沒有摘要")));
         assert!(!p.has_summary && p.has_transcript);
@@ -279,7 +279,7 @@ fn builtin_templates_are_valid_and_standard_changes_nothing() {
     let all = template::builtins();
     assert_eq!(all.iter().filter(|t| t.is_default).map(|t| t.id.as_str()).collect::<Vec<_>>(), [template::STANDARD_ID]);
     for t in &all {
-        t.definition.validate().unwrap();
+        t.definition.check().unwrap();
     }
     assert_eq!(markdown(&doc(), &with("standard", Format::Md)), markdown(&doc(), &opts(Format::Md)));
     assert_eq!(plain_text(&doc(), &with("standard", Format::Txt)), plain_text(&doc(), &opts(Format::Txt)));
@@ -360,7 +360,7 @@ fn template_checks_and_old_jobs() {
     assert!(bad.validate().is_err(), "nothing of the template is left");
     let mut twice = template::standard();
     twice.blocks.push(twice.blocks[0].clone());
-    assert!(twice.validate().is_err());
+    assert!(twice.check().is_err());
     // A job queued before templates existed can still be read.
     let old: ExportRequest = serde_json::from_value(json!({
         "meetingId": "m", "path": "C:/a.md", "options": { "format": "md", "includeSummary": false }
@@ -382,6 +382,75 @@ fn preview_blocks_are_clipped_and_have_a_stable_shape() {
     assert!(!clip(vec![Block::Lines(rows(2))], 25).1);
     assert_eq!(serde_json::to_value(Block::Heading { level: 1, text: "a".into() }).unwrap(), json!({ "kind": "heading", "value": { "level": 1, "text": "a" } }));
     assert_eq!(serde_json::to_value(Block::Fields(vec![("日期", "x".into())])).unwrap(), json!({ "kind": "fields", "value": [["日期", "x"]] }));
+}
+
+#[test]
+fn custom_templates_are_saved_defaulted_and_deleted() {
+    use template::{delete, list, save, set_default};
+    let db = Db::open_in_memory().unwrap();
+    db.with(|c| {
+        assert_eq!(list(c)?.len(), 4);
+        assert_eq!(save(c, Some("formal"), template::standard()).unwrap_err().code(), "TEMPLATE_BUILTIN");
+        assert_eq!(delete(c, "formal").unwrap_err().code(), "TEMPLATE_BUILTIN");
+        assert!(matches!(save(c, Some("nope"), template::standard()), Err(AppError::NotFound(_))));
+
+        let mut input = template::standard();
+        input.name = "  團隊範本 ".into();
+        input.blocks.reverse();
+        let mine = save(c, None, input.clone())?;
+        assert_eq!((mine.definition.name.as_str(), mine.is_builtin, mine.is_default), ("團隊範本", false, false));
+        assert_eq!(mine.definition.blocks, input.blocks, "the order is kept");
+        input.name = "改名".into();
+        assert_eq!(save(c, Some(&mine.id), input)?.id, mine.id);
+
+        let default = |c: &Connection| -> AppResult<Vec<String>> { Ok(list(c)?.into_iter().filter(|t| t.is_default).map(|t| t.id).collect()) };
+        set_default(c, "formal")?;
+        assert_eq!(default(c)?, ["formal"]);
+        set_default(c, &mine.id)?;
+        assert_eq!(default(c)?, [mine.id.clone()]);
+        assert!(set_default(c, "nope").is_err());
+        delete(c, &mine.id)?;
+        assert_eq!(default(c)?, [template::STANDARD_ID], "back to the standard one");
+        assert_eq!(list(c)?.len(), 4);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn template_files_round_trip_and_refuse_other_json() {
+    use template::{read_file, write_template};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let formal = template::builtins().remove(1).definition;
+    write_template(&path, &formal).unwrap();
+    assert_eq!(read_file(&path).unwrap(), formal);
+    assert!(write_template(&dir.path().join("t.txt"), &formal).is_err());
+    let good = std::fs::read_to_string(&path).unwrap();
+    for bad in [
+        good.replace("\"schemaVersion\": 1", "\"schemaVersion\": 2"),
+        good.replace("\"fontPt\": 11", "\"fontPt\": 99"),
+        good.replace("\"look\": \"formal\"", "\"look\": \"other\""),
+        // A summary template's file.
+        r#"{"schemaVersion":1,"template":{"name":"x","sections":[]}}"#.into(),
+    ] {
+        assert_ne!(bad, good);
+        std::fs::write(&path, bad).unwrap();
+        assert_eq!(read_file(&path).unwrap_err().code(), "INVALID_INPUT");
+    }
+}
+
+#[test]
+fn every_builtin_previews_the_sample_without_warnings() {
+    let db = Db::open_in_memory().unwrap();
+    db.with(|c| {
+        for t in template::builtins() {
+            let p = preview(c, None, &with(&t.id, Format::Docx))?;
+            assert!(p.notes.is_empty() && !p.truncated && p.blocks.len() > 2, "{}", t.id);
+        }
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// Writes one Word file per template for looking at in Word:

@@ -8,6 +8,8 @@ use crate::error::{AppError, AppResult};
 
 /// Keys the frontend may read and write.
 pub const ALLOWED_KEYS: &[&str] = &[
+    // The export template the export dialog starts with (an id).
+    crate::export::template::DEFAULT_KEY,
     "appearance.theme",        // "dark" | "light" | "system"
     "appearance.locale",       // "zh-TW"
     "onboarding.completed",    // bool

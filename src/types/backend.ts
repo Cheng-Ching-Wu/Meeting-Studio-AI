@@ -918,11 +918,47 @@ export interface ExportOptions {
   citations: boolean;
   /** SRT: characters per line; a cue holds two lines. */
   srtLineChars: number;
+  /** The chosen template's definition; without one, the standard layout. */
+  template?: ExportTemplateInput;
 }
 
+export type ExportBlockKind = "info" | "notes" | "decisions" | "summary" | "transcript" | "text";
+
+export interface ExportTemplateInput {
+  name: string;
+  description: string;
+  blocks: { kind: ExportBlockKind; title: string; text: string }[];
+  look: "plain" | "formal";
+  infoStyle: "list" | "table";
+  decisionStyle: "list" | "table";
+  lineStyle: "segments" | "merged" | "table";
+  /** What the dialog starts with; the export follows its own options. */
+  speakers: boolean;
+  timestamps: boolean;
+  citations: boolean;
+  fontPt: number;
+  pageNumbers: boolean;
+}
+
+export interface ExportTemplate extends ExportTemplateInput {
+  id: string;
+  isBuiltin: boolean;
+  isDefault: boolean;
+}
+
+/** One piece of the exported document, for the layout preview. */
+export type ExportBlock =
+  | { kind: "title" | "warning"; value: string }
+  | { kind: "heading"; value: { level: number; text: string } }
+  | { kind: "fields" | "items" | "lines"; value: [string, string][] }
+  | { kind: "text"; value: { text: string; remark: string | null } }
+  | { kind: "table"; value: { head: string[]; rowNames: boolean; middle: boolean; widths: number[]; rows: string[][] } };
+
 export interface ExportPreview {
-  /** For Word, the same content shown as Markdown. */
+  /** Empty for Word. */
   text: string;
+  /** For Word and Markdown. */
+  blocks: ExportBlock[];
   truncated: boolean;
   fileName: string;
   notes: string[];

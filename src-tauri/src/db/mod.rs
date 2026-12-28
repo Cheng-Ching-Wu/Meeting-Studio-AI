@@ -23,6 +23,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0006_import_parts", IMPORT_PARTS_SQL),
     ("0007_chatgpt_accounts", CHATGPT_ACCOUNTS_SQL),
     ("0008_restore_cloud_summary_models", include_str!("../../migrations/0008_restore_cloud_summary_models.sql")),
+    ("0009_export_templates", include_str!("../../migrations/0009_export_templates.sql")),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

@@ -25,12 +25,13 @@ fn doc() -> Doc {
             is_edited: false,
             sections: vec![
                 ExportSection {
+                    key: "decision".into(),
                     title: "決議".into(),
                     items: vec![ExportItem { text: "延後一週".into(), speakers: vec!["王小明".into()], cited_ms: vec![1_500, 62_000] }],
                     edited_text: None,
                     speakers: vec![],
                 },
-                ExportSection { title: "待辦".into(), items: vec![], edited_text: Some("通知客戶".into()), speakers: vec!["B".into()] },
+                ExportSection { key: "follow_up".into(), title: "待辦".into(), items: vec![], edited_text: Some("通知客戶".into()), speakers: vec!["B".into()] },
             ],
         }),
         audio_layout: "tracks".into(),
@@ -78,6 +79,25 @@ fn markdown_has_every_part_and_escapes_markup() {
     }
     let bare = markdown(&doc(), &ExportOptions { include_info: false, include_summary: false, timestamps: false, speakers: false, ..opts(Format::Md) });
     assert_eq!(bare, "# 產品週會\n\n## 逐字稿\n\n大家好，開始開會\n\n\\# 不是標題\n");
+}
+
+/// The whole output, so a change to the shared layout cannot shift anything unnoticed.
+#[test]
+fn default_output_is_fixed() {
+    let md = "# 產品週會\n\n- 日期：2026-12-14\n- 長度：1 小時 5 分\n- 講者：王小明、B\n- 標籤：產品、週會\n\n\
+        ## 備註\n\n第一行  \n第二行\n\n\
+        ## 摘要\n\n> 注意：摘要產生後逐字稿又有修改，內容可能需要更新。\n\n\
+        ### 決議\n\n- 延後一週（講者：王小明）\n\n\
+        ### 待辦\n\n通知客戶  \n（來源講者：B）\n\n\
+        ## 逐字稿\n\n**[00:00:01] 王小明**：大家好，開始開會\n\n**[01:02:05] 未指定講者**：\\# 不是標題\n";
+    assert_eq!(markdown(&doc(), &opts(Format::Md)), md);
+    let txt = "產品週會\n日期：2026-12-14\n長度：1 小時 5 分\n講者：王小明、B\n標籤：產品、週會\n\
+        \n【備註】\n第一行\n第二行\n\
+        \n【摘要】\n注意：摘要產生後逐字稿又有修改，內容可能需要更新。\n\
+        \n決議\n・延後一週（講者：王小明）\n\
+        \n待辦\n通知客戶\n（來源講者：B）\n\
+        \n【逐字稿】\n[00:00:01] 王小明：大家好，開始開會\n[01:02:05] 未指定講者：# 不是標題\n";
+    assert_eq!(plain_text(&doc(), &opts(Format::Txt)), txt.replace('\n', "\r\n"));
 }
 
 #[test]
@@ -224,13 +244,222 @@ fn loads_current_version_with_names_and_previews() {
         assert_eq!(d.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["改過的", "第二段"]);
         assert_eq!(d.speakers.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["王小明", "講者 B"], "C has no lines");
         assert!(d.summary.is_none());
-        let p = preview(c, "m", &opts(Format::Docx))?;
+        let p = preview(c, Some("m"), &opts(Format::Docx))?;
         assert_eq!(p.file_name, "2026-12-14 週會.docx");
-        assert!(p.text.contains("**[00:00:00] 王小明**：改過的"));
+        assert!(p.text.is_empty() && p.blocks.contains(&Block::Lines(vec![
+            ("[00:00:00] 王小明".into(), "改過的".into()),
+            ("[00:00:01] 講者 B".into(), "第二段".into()),
+        ])));
+        let p = preview(c, Some("m"), &opts(Format::Md))?;
+        assert!(p.text.contains("**[00:00:00] 王小明**：改過的") && !p.blocks.is_empty());
         assert!(p.notes.iter().any(|n| n.contains("還沒有摘要")));
         assert!(!p.has_summary && p.has_transcript);
         assert!(matches!(load(c, "nope"), Err(AppError::NotFound(_))));
         Ok(())
     })
     .unwrap();
+}
+
+// -- templates ---------------------------------------------------------------
+
+fn with(id: &str, format: Format) -> ExportOptions {
+    let t = template::builtins().into_iter().find(|t| t.id == id).unwrap().definition;
+    ExportOptions { speakers: t.speakers, timestamps: t.timestamps, citations: t.citations, template: Some(t), ..opts(format) }
+}
+
+fn part(bytes: Vec<u8>, name: &str) -> Option<String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name(name).ok()?.read_to_string(&mut xml).unwrap();
+    Some(xml)
+}
+
+#[test]
+fn builtin_templates_are_valid_and_standard_changes_nothing() {
+    let all = template::builtins();
+    assert_eq!(all.iter().filter(|t| t.is_default).map(|t| t.id.as_str()).collect::<Vec<_>>(), [template::STANDARD_ID]);
+    for t in &all {
+        t.definition.check().unwrap();
+    }
+    assert_eq!(markdown(&doc(), &with("standard", Format::Md)), markdown(&doc(), &opts(Format::Md)));
+    assert_eq!(plain_text(&doc(), &with("standard", Format::Txt)), plain_text(&doc(), &opts(Format::Txt)));
+}
+
+#[test]
+fn formal_minutes_put_decisions_first_and_only_once() {
+    let mut d = doc();
+    d.summary.as_mut().unwrap().sections[0].items[0].text = "延後|一週\n再確認".into();
+    let md = markdown(&d, &ExportOptions { citations: true, ..with("formal", Format::Md) });
+    assert!(md.contains("| 項目 | 內容 |\n| --- | --- |\n| 日期 | 2026-12-14 |\n"), "{md}");
+    assert!(md.contains("## 決議事項\n\n> 注意"), "{md}");
+    assert!(md.contains("| 編號 | 決議 | 講者 | 引用時間 |\n| --- | --- | --- | --- |\n| 1 | 延後\\|一週<br>再確認 | 王小明 | 00:00:01、00:01:02 |\n\n## 討論摘要\n\n### 待辦"), "{md}");
+    assert!(!md.contains("### 決議") && !md.contains("逐字稿\n\n**"));
+    assert_eq!(md.matches("注意：").count(), 1);
+    let txt = plain_text(&doc(), &with("formal", Format::Txt));
+    assert!(txt.contains("日期：2026-12-14\r\n") && txt.contains("・延後一週（講者：王小明）\r\n"), "{txt}");
+}
+
+#[test]
+fn formal_word_file_has_tables_colours_and_page_numbers() {
+    let bytes = docx(&doc(), &with("formal", Format::Docx)).unwrap();
+    let body = part(bytes.clone(), "word/document.xml").unwrap();
+    assert_eq!(body.matches("<w:tbl>").count(), 2);
+    assert!(body.contains(r#"w:fill="1F3A5F""#) && body.contains(r#"w:val="double""#));
+    let footer = part(bytes.clone(), "word/footer1.xml").unwrap();
+    assert!(footer.contains("PAGE") && footer.contains("NUMPAGES"), "{footer}");
+    assert!(part(bytes, "word/styles.xml").unwrap().contains("1F3A5F"));
+    assert!(part(docx(&doc(), &opts(Format::Docx)).unwrap(), "word/footer1.xml").is_none());
+}
+
+#[test]
+fn missing_parts_leave_no_empty_headings() {
+    let mut d = doc();
+    d.notes = None;
+    d.summary.as_mut().unwrap().sections.remove(1);
+    let md = markdown(&d, &with("formal", Format::Md));
+    assert!(!md.contains("討論摘要") && !md.contains("備註"), "{md}");
+    d.summary.as_mut().unwrap().sections[0].items.clear();
+    assert!(!markdown(&d, &with("formal", Format::Md)).contains("##"));
+    d.summary = None;
+    assert!(!markdown(&d, &with("brief", Format::Md)).contains("##"));
+}
+
+#[test]
+fn an_edited_decision_section_is_text_not_a_table() {
+    let mut d = doc();
+    let sec = &mut d.summary.as_mut().unwrap().sections[0];
+    sec.items.clear();
+    sec.edited_text = Some("改寫過的決議".into());
+    let md = markdown(&d, &with("formal", Format::Md));
+    assert!(md.contains("改寫過的決議") && !md.contains("編號"));
+}
+
+#[test]
+fn merging_joins_only_one_speakers_neighbours() {
+    let line = |id: Option<&str>, text: &str| Line { start_ms: 0, end_ms: 1, speaker_id: id.map(Into::into), speaker: id.map(Into::into), text: text.into() };
+    let long = "長".repeat(MERGED_CHARS);
+    let lines = [line(Some("a"), "好的。"), line(Some("a"), "OK,"), line(Some("a"), "next"), line(Some("b"), "是"), line(None, "一"), line(None, "二"), line(Some("a"), &long), line(Some("a"), "完")];
+    let got: Vec<String> = merge_lines(&lines).into_iter().map(|l| l.text).collect();
+    assert_eq!(got, ["好的。OK, next", "是", "一", "二", long.as_str(), "完"]);
+}
+
+#[test]
+fn transcript_table_follows_the_shown_columns() {
+    let mut t = template::standard();
+    t.line_style = LineStyle::Table;
+    let o = ExportOptions { template: Some(t), timestamps: false, ..opts(Format::Md) };
+    assert!(markdown(&doc(), &o).contains("| 講者 | 內容 |\n| --- | --- |\n| 王小明 | 大家好，開始開會 |\n"));
+    assert!(docx(&doc(), &ExportOptions { format: Format::Docx, speakers: false, ..o }).is_ok());
+}
+
+#[test]
+fn template_checks_and_old_jobs() {
+    let mut bad = with("formal", Format::Docx);
+    bad.include_info = false;
+    bad.include_summary = false;
+    assert!(bad.validate().is_err(), "nothing of the template is left");
+    let mut twice = template::standard();
+    twice.blocks.push(twice.blocks[0].clone());
+    assert!(twice.check().is_err());
+    // A job queued before templates existed can still be read.
+    let old: ExportRequest = serde_json::from_value(json!({
+        "meetingId": "m", "path": "C:/a.md", "options": { "format": "md", "includeSummary": false }
+    }))
+    .unwrap();
+    assert!(old.options.template.is_none() && !old.options.include_summary);
+    // The template goes through a job's JSON unchanged.
+    let o = with("formal", Format::Docx);
+    let back: ExportOptions = serde_json::from_value(serde_json::to_value(&o).unwrap()).unwrap();
+    assert_eq!(back.template, o.template);
+}
+
+#[test]
+fn preview_blocks_are_clipped_and_have_a_stable_shape() {
+    let rows = |n: usize| (0..n).map(|_| (String::new(), "字".repeat(10))).collect::<Vec<_>>();
+    let (b, cut) = clip(vec![Block::Title("t".into()), Block::Lines(rows(5)), Block::Title("x".into())], 25);
+    assert!(cut);
+    assert_eq!(b, [Block::Title("t".into()), Block::Lines(rows(3))]);
+    assert!(!clip(vec![Block::Lines(rows(2))], 25).1);
+    assert_eq!(serde_json::to_value(Block::Heading { level: 1, text: "a".into() }).unwrap(), json!({ "kind": "heading", "value": { "level": 1, "text": "a" } }));
+    assert_eq!(serde_json::to_value(Block::Fields(vec![("日期", "x".into())])).unwrap(), json!({ "kind": "fields", "value": [["日期", "x"]] }));
+}
+
+#[test]
+fn custom_templates_are_saved_defaulted_and_deleted() {
+    use template::{delete, list, save, set_default};
+    let db = Db::open_in_memory().unwrap();
+    db.with(|c| {
+        assert_eq!(list(c)?.len(), 4);
+        assert_eq!(save(c, Some("formal"), template::standard()).unwrap_err().code(), "TEMPLATE_BUILTIN");
+        assert_eq!(delete(c, "formal").unwrap_err().code(), "TEMPLATE_BUILTIN");
+        assert!(matches!(save(c, Some("nope"), template::standard()), Err(AppError::NotFound(_))));
+
+        let mut input = template::standard();
+        input.name = "  團隊範本 ".into();
+        input.blocks.reverse();
+        let mine = save(c, None, input.clone())?;
+        assert_eq!((mine.definition.name.as_str(), mine.is_builtin, mine.is_default), ("團隊範本", false, false));
+        assert_eq!(mine.definition.blocks, input.blocks, "the order is kept");
+        input.name = "改名".into();
+        assert_eq!(save(c, Some(&mine.id), input)?.id, mine.id);
+
+        let default = |c: &Connection| -> AppResult<Vec<String>> { Ok(list(c)?.into_iter().filter(|t| t.is_default).map(|t| t.id).collect()) };
+        set_default(c, "formal")?;
+        assert_eq!(default(c)?, ["formal"]);
+        set_default(c, &mine.id)?;
+        assert_eq!(default(c)?, [mine.id.clone()]);
+        assert!(set_default(c, "nope").is_err());
+        delete(c, &mine.id)?;
+        assert_eq!(default(c)?, [template::STANDARD_ID], "back to the standard one");
+        assert_eq!(list(c)?.len(), 4);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn template_files_round_trip_and_refuse_other_json() {
+    use template::{read_file, write_template};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let formal = template::builtins().remove(1).definition;
+    write_template(&path, &formal).unwrap();
+    assert_eq!(read_file(&path).unwrap(), formal);
+    assert!(write_template(&dir.path().join("t.txt"), &formal).is_err());
+    let good = std::fs::read_to_string(&path).unwrap();
+    for bad in [
+        good.replace("\"schemaVersion\": 1", "\"schemaVersion\": 2"),
+        good.replace("\"fontPt\": 11", "\"fontPt\": 99"),
+        good.replace("\"look\": \"formal\"", "\"look\": \"other\""),
+        // A summary template's file.
+        r#"{"schemaVersion":1,"template":{"name":"x","sections":[]}}"#.into(),
+    ] {
+        assert_ne!(bad, good);
+        std::fs::write(&path, bad).unwrap();
+        assert_eq!(read_file(&path).unwrap_err().code(), "INVALID_INPUT");
+    }
+}
+
+#[test]
+fn every_builtin_previews_the_sample_without_warnings() {
+    let db = Db::open_in_memory().unwrap();
+    db.with(|c| {
+        for t in template::builtins() {
+            let p = preview(c, None, &with(&t.id, Format::Docx))?;
+            assert!(p.notes.is_empty() && !p.truncated && p.blocks.len() > 2, "{}", t.id);
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Writes one Word file per template for looking at in Word:
+/// `EXPORT_SAMPLES=<folder> cargo test --lib word_samples -- --ignored`.
+#[test]
+#[ignore = "writes files to look at by hand"]
+fn word_samples() {
+    let dir = PathBuf::from(std::env::var("EXPORT_SAMPLES").expect("EXPORT_SAMPLES"));
+    for t in template::builtins() {
+        std::fs::write(dir.join(format!("{}.docx", t.id)), docx(&doc(), &with(&t.id, Format::Docx)).unwrap()).unwrap();
+    }
 }

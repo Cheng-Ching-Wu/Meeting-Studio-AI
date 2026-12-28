@@ -1,6 +1,6 @@
 // Export dialog helpers (F-11).
 
-import type { ExportFormat, ExportOptions } from "@/types/backend";
+import type { ExportBlockKind, ExportFormat, ExportOptions, ExportTemplate, ExportTemplateInput } from "@/types/backend";
 
 export const EXPORT_FORMATS: { value: ExportFormat; label: string; hint: string; filter: string }[] = [
   { value: "docx", label: "Word", hint: "可直接編輯、列印或寄出", filter: "Word 文件" },
@@ -32,10 +32,57 @@ export function applicableOptions(format: ExportFormat) {
   };
 }
 
+/** Which previews a format has. */
+export function previewViews(format: ExportFormat) {
+  return { layout: format === "docx" || format === "md", raw: format !== "docx" };
+}
+
+export const usesTemplate = (format: ExportFormat) => format !== "srt" && format !== "json";
+
+type ContentKey = "includeInfo" | "includeSummary" | "includeTranscript";
+const CONTENT_BLOCKS: Record<ContentKey, ExportBlockKind[]> = {
+  includeInfo: ["info", "notes"],
+  includeSummary: ["summary", "decisions"],
+  includeTranscript: ["transcript"],
+};
+
+/** Whether a template has anything the content option turns on or off. */
+export function hasContent(t: ExportTemplateInput, key: ContentKey): boolean {
+  return t.blocks.some((b) => CONTENT_BLOCKS[key].includes(b.kind));
+}
+
+/** The options a template starts with. */
+export function templateDefaults(t: ExportTemplateInput) {
+  return {
+    includeInfo: true,
+    includeSummary: true,
+    includeTranscript: true,
+    speakers: t.speakers,
+    timestamps: t.timestamps,
+    citations: t.citations,
+  };
+}
+
+/** Whether this export differs from what its template starts with. */
+export function isAdjusted(o: ExportOptions, t: ExportTemplateInput): boolean {
+  return Object.entries(templateDefaults(t)).some(([k, v]) => {
+    if (k in CONTENT_BLOCKS && !hasContent(t, k as ContentKey)) return false;
+    return o[k as keyof ExportOptions] !== v;
+  });
+}
+
+/** The template without its identity, as sent with an export. */
+export function templateInput({ id: _id, isBuiltin: _builtin, isDefault: _default, ...input }: ExportTemplate): ExportTemplateInput {
+  return input;
+}
+
 /** Why the export cannot start yet, if it cannot. */
 export function exportProblem(o: ExportOptions): string | null {
   if (o.format === "srt") {
     return Number.isInteger(o.srtLineChars) && o.srtLineChars >= 8 && o.srtLineChars <= 60 ? null : "字幕每行字數請設定在 8 到 60 之間";
   }
-  return o.includeInfo || o.includeSummary || o.includeTranscript ? null : "請至少選一項要匯出的內容";
+  const t = usesTemplate(o.format) ? o.template : undefined;
+  const keys = Object.keys(CONTENT_BLOCKS) as ContentKey[];
+  const some = keys.some((k) => o[k] && (!t || hasContent(t, k))) || !!t?.blocks.some((b) => b.kind === "text");
+  return some ? null : "請至少選一項要匯出的內容";
 }

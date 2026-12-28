@@ -692,6 +692,9 @@ pub struct ExportSummary {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSection {
+    /// The summary template's section key; not part of the JSON export.
+    #[serde(skip)]
+    pub key: String,
     pub title: String,
     pub items: Vec<ExportItem>,
     /// Set when the section was rewritten by hand; `items` is then empty.
@@ -720,6 +723,7 @@ pub fn for_export(c: &Connection, meeting_id: &str) -> AppResult<Option<ExportSu
         .iter()
         .map(|section| match &section.edited_text {
             Some(text) => ExportSection {
+                key: section.key.clone(),
                 title: section.title.clone(),
                 items: vec![],
                 edited_text: Some(text.clone()),
@@ -729,6 +733,7 @@ pub fn for_export(c: &Connection, meeting_id: &str) -> AppResult<Option<ExportSu
                 },
             },
             None => ExportSection {
+                key: section.key.clone(),
                 title: section.title.clone(),
                 edited_text: None,
                 speakers: vec![],

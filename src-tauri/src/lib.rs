@@ -315,6 +315,7 @@ pub fn run() {
             commands::meeting_duplicate,
             commands::meetings_delete_preview,
             commands::meetings_delete,
+            commands::export_templates_list,
             commands::export_preview,
             commands::export_start,
             commands::export_reveal,

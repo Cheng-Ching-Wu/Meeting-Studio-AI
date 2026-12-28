@@ -660,6 +660,12 @@ pub async fn meetings_delete(state: State<'_, AppState>, ids: Vec<String>) -> Ap
     blocking("刪除會議", move || manage::delete(&paths, &db, &ids)).await
 }
 
+/// The export templates to choose from.
+#[tauri::command]
+pub fn export_templates_list() -> Vec<export::template::Template> {
+    export::template::builtins()
+}
+
 /// What the export will contain, with the suggested file name (F-11).
 #[tauri::command]
 pub async fn export_preview(state: State<'_, AppState>, meeting_id: String, options: ExportOptions) -> AppResult<ExportPreview> {
